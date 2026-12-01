@@ -1,6 +1,6 @@
 window.BENCHMARK_DATA = {
   "lastUpdate": 1796166871326,
-  "repoUrl": "https://github.com/cplieger/ci",
+  "repoUrl": "https://github.com/cplieger/plex-language-sync",
   "entries": {
     "Benchmark": [
       {
@@ -2235,10 +2235,10 @@ window.BENCHMARK_DATA = {
             "username": "web-flow",
             "email": "noreply@github.com"
           },
-          "id": "4df9f5ca9ba20dac638a228f854196891cb50a91",
-          "message": "chore(deps): update cplieger/ci digest to c135e35 (#1284)\n\nCo-authored-by: tribble-trouble[bot] <338123824+tribble-trouble[bot]@users.noreply.github.com>",
-          "timestamp": "2026-12-01T19:28:16Z",
-          "url": "https://github.com/cplieger/ci/commit/4df9f5ca9ba20dac638a228f854196891cb50a91"
+          "id": "4e12c42016d6bd8a423a87b7d2a2a61f40ea59b2",
+          "message": "chore(sync): synced file(s) with cplieger/ci (#1176)\n\nCo-authored-by: tribble-trouble[bot] <338123824+tribble-trouble[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-01T19:58:40Z",
+          "url": "https://github.com/cplieger/plex-language-sync/commit/4e12c42016d6bd8a423a87b7d2a2a61f40ea59b2"
         },
         "date": 1796166870939,
         "tool": "customSmallerIsBetter",
