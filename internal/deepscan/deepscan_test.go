@@ -1396,6 +1396,109 @@ func TestScheduler_CanceledItemReadIsDebugAndSpendsNoBudget(t *testing.T) {
 	})
 }
 
+// TestProcessRecentHistory_CancelledReadCountsAsAFailedItem pins that a read
+// reporting context.Canceled while the pass context is still alive reaches the
+// pass accounting the breaker shares: both counters answer that error the same
+// way, so a replay degraded or aborted by cancelled reads names its cause on a
+// line the default configuration emits instead of reporting a count nothing
+// explains. Not parallel: captureSlog mutates the process-global default logger.
+func TestProcessRecentHistory_CancelledReadCountsAsAFailedItem(t *testing.T) {
+	const cancelled = `error="context canceled"`
+
+	newScheduler := func(items []plex.HistoryItem) *Scheduler {
+		plx := &fakeapi.Plex{HistoryItems: items, EpisodeErr: context.Canceled}
+		sched := New(
+			Config{Enable: true},
+			&Deps{
+				Plex:       plx,
+				Cache:      fakeapi.NewCache(),
+				UserClient: func(_ string) EpisodeReader { return plx },
+				Sync:       &fakeSyncer{},
+				SaveCache:  nil,
+			},
+		)
+		sched.workers = 1
+		return sched
+	}
+
+	t.Run("the aggregate counts and names them", func(t *testing.T) {
+		// 3 failures < breaker threshold (5), and one serial worker, so
+		// failed_items is deterministic and the feeder never aborts.
+		items := []plex.HistoryItem{
+			{RatingKey: "1", Type: plex.TypeEpisode},
+			{RatingKey: "2", Type: plex.TypeEpisode},
+			{RatingKey: "3", Type: plex.TypeEpisode},
+		}
+		sched := newScheduler(items)
+
+		out := captureSlog(t, func() {
+			sched.processRecentHistory(t.Context(), time.Now().Unix())
+		})
+
+		line := logLineWith(t, out, "scheduler: recent-history replay incomplete, some items failed to fetch")
+		if !strings.Contains(line, "failed_items="+strconv.Itoa(len(items))) {
+			t.Errorf("aggregate WARN must count every cancelled read among failed_items (want %d); line: %q",
+				len(items), line)
+		}
+		if !strings.Contains(line, cancelled) {
+			t.Errorf("aggregate WARN carries no cause, so the cancelled reads are a dead end; line: %q", line)
+		}
+	})
+
+	t.Run("the abort names them", func(t *testing.T) {
+		items := make([]plex.HistoryItem, 100)
+		for i := range items {
+			items[i] = plex.HistoryItem{RatingKey: strconv.Itoa(i), Type: plex.TypeEpisode}
+		}
+		sched := newScheduler(items)
+
+		out := captureSlog(t, func() {
+			sched.processRecentHistory(t.Context(), time.Now().Unix())
+		})
+
+		line := logLineWith(t, out, "scheduler: aborting history processing after consecutive failures")
+		if !strings.Contains(line, cancelled) {
+			t.Errorf("breaker-abort WARN carries no cause for the reads that tripped it; line: %q", line)
+		}
+	})
+}
+
+// TestFeedHistory_AbortOmitsTheErrorKeyWithNoCauseFiled pins that the abort WARN
+// never renders error=<nil>: a nil cause on the line that announces the abort
+// reads as "the cause is not known", which is worse for whoever is paged than a
+// line carrying its count alone. Not parallel: captureSlog mutates the
+// process-global default logger.
+func TestFeedHistory_AbortOmitsTheErrorKeyWithNoCauseFiled(t *testing.T) {
+	plx := &fakeapi.Plex{}
+	sched := New(
+		Config{Enable: true},
+		&Deps{
+			Plex:       plx,
+			Cache:      fakeapi.NewCache(),
+			UserClient: func(_ string) EpisodeReader { return plx },
+			Sync:       &fakeSyncer{},
+			SaveCache:  nil,
+		},
+	)
+	var consecutiveErrors atomic.Int32
+	consecutiveErrors.Store(maxConsecutiveErrors) // the breaker has just tripped
+	var faults itemFaults                         // with nothing filed, so there is no cause to name
+	work := make(chan plex.HistoryItem, 1)
+
+	out := captureSlog(t, func() {
+		sched.feedHistory(t.Context(), work,
+			[]plex.HistoryItem{{RatingKey: "1", Type: plex.TypeEpisode}}, &consecutiveErrors, &faults)
+	})
+
+	line := logLineWith(t, out, "scheduler: aborting history processing after consecutive failures")
+	if strings.Contains(line, "error=") {
+		t.Errorf("abort WARN carries an error key with no cause filed; line: %q", line)
+	}
+	if !strings.Contains(line, "consecutive_errors="+strconv.Itoa(maxConsecutiveErrors)) {
+		t.Errorf("abort WARN must still carry its count; line: %q", line)
+	}
+}
+
 // blockingDeepAnalysisPlex wraps fakeapi.Plex and makes the first History call
 // block until released, signalling once it has been entered. It is the seam that
 // lets a test hold the singleflight winner inside deepAnalysisCore long enough for

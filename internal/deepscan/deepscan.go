@@ -285,29 +285,35 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 
 // itemFaults is one pass's per-item read-failure accounting on one path: the
 // count its summary line reports, the first error as that line's cause, and the
-// Warn budget maxItemFaultWarns bounds. Shared across the workers of a pass.
+// reportable failures the Warn budget maxItemFaultWarns bounds. Shared across
+// the workers of a pass.
 type itemFaults struct {
 	first error
 	mu    sync.Mutex
 	count int32
+	warns int32
 }
 
 // record files one failure and returns the level to report it at, Warn while
 // the pass is inside its budget and Debug after. A context.Canceled read is a
-// graceful stop rather than a fault: it reports at Debug and spends no budget,
-// so a shutdown landing inside a pass neither warns once per in-flight item nor
-// pushes a real cause out of the budget.
+// graceful stop rather than a fault to page on: it reports at Debug and spends
+// no budget, so a shutdown landing inside a pass neither warns once per
+// in-flight item nor pushes a real cause out of the budget. It is still a read
+// that failed, so it counts: the breaker counts it too, and a count without a
+// cause leaves a degraded pass unexplained at every level the default
+// configuration emits.
 func (f *itemFaults) record(err error) slog.Level {
-	if errors.Is(err, context.Canceled) {
-		return slog.LevelDebug
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.count++
 	if f.first == nil {
 		f.first = err
 	}
-	if f.count <= maxItemFaultWarns {
+	if errors.Is(err, context.Canceled) {
+		return slog.LevelDebug
+	}
+	f.warns++
+	if f.warns <= maxItemFaultWarns {
 		return slog.LevelWarn
 	}
 	return slog.LevelDebug
@@ -408,9 +414,13 @@ func (s *Scheduler) feedHistory(
 			return false, fed
 		}
 		if n := consecutiveErrors.Load(); n >= maxConsecutiveErrors {
-			_, cause := faults.summary()
-			slog.Warn("scheduler: aborting history processing after consecutive failures",
-				"consecutive_errors", n, "error", cause)
+			// error=<nil> reads as "cause unknown", so the key is omitted
+			// instead: the breaker counts what faults counts, so a trip has one.
+			abort := []any{"consecutive_errors", n}
+			if _, cause := faults.summary(); cause != nil {
+				abort = append(abort, "error", cause)
+			}
+			slog.Warn("scheduler: aborting history processing after consecutive failures", abort...)
 			return false, fed
 		}
 		if item.Type != plex.TypeEpisode {
