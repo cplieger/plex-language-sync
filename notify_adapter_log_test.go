@@ -89,8 +89,9 @@ func TestHandlePlayEvent_sanitizesNotificationValuesInLogs(t *testing.T) {
 
 // TestPlayEventEmptyAnswerIsReported pins the zero-row contract on the play
 // path: a read that succeeds and carries no rows says nothing about the
-// episode, so the event is skipped AND reported, where it was once a silent
-// skip on the belief the episode was gone.
+// episode, so the event is skipped AND reported at WARN, the level the
+// default configuration emits, where it was once a silent skip on the belief
+// the episode was gone.
 func TestPlayEventEmptyAnswerIsReported(t *testing.T) {
 	rec := capture.Default(t)
 	_, client := newPlayServer(t)
@@ -99,7 +100,10 @@ func TestPlayEventEmptyAnswerIsReported(t *testing.T) {
 	adapter.OnPlay(t.Context(), notify.PlayEvent{State: "playing", RatingKey: "9999", ClientIdentifier: "mac-A"})
 
 	if !rec.HasAttr(capture.Message("play event: failed to fetch episode"), "key", "9999") {
-		t.Errorf("a zero-row answer was not reported; got %v", rec.Messages())
+		t.Fatalf("a zero-row answer was not reported; got %v", rec.Messages())
+	}
+	if got := rec.CountLevel(slog.LevelWarn, "play event: failed to fetch episode"); got != 1 {
+		t.Errorf("the report ran at WARN %d times, want 1: LOG_LEVEL=info drops anything lower", got)
 	}
 }
 

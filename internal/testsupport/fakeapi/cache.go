@@ -217,13 +217,6 @@ func (c *Cache) RecordApplied(userID, ratingKey string, a streams.Applied) {
 	c.applied[userID][ratingKey] = a
 }
 
-// ForgetApplied drops the record for one episode and user, if any.
-func (c *Cache) ForgetApplied(userID, ratingKey string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.applied[userID], ratingKey)
-}
-
 // UserTokens returns a defensive copy of the userID → accessToken map.
 func (c *Cache) UserTokens() map[string]string {
 	c.mu.Lock()

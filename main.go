@@ -608,7 +608,10 @@ func (n *notifyAdapter) handlePlayEvent(ctx context.Context, ev notify.PlayEvent
 	}
 	episode, err := userClient.Episode(ctx, plex.RatingKey(ev.RatingKey))
 	if err != nil {
-		slog.Debug("play event: failed to fetch episode",
+		// WARN, like the nil-client skip above: the event is dropped, and a
+		// read carrying no rows says nothing about the episode, so an
+		// unreachable server must not read as idle at the default level.
+		slog.Warn("play event: failed to fetch episode",
 			"key", textsafe.SanitizeSingleLine(ev.RatingKey), "user", username, "error", err)
 		return
 	}

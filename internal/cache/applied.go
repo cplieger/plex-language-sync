@@ -41,20 +41,6 @@ func (c *Cache) RecordApplied(userID, ratingKey string, a streams.Applied) {
 	c.data.Applied[userID][ratingKey] = a
 }
 
-// ForgetApplied drops the record for one episode and user, if any.
-func (c *Cache) ForgetApplied(userID, ratingKey string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	perUser, ok := c.data.Applied[userID]
-	if !ok {
-		return
-	}
-	delete(perUser, ratingKey)
-	if len(perUser) == 0 {
-		delete(c.data.Applied, userID)
-	}
-}
-
 // appliedCount returns the number of records across every user.
 func appliedCount(m map[string]map[string]streams.Applied) int {
 	n := 0

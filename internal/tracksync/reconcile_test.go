@@ -296,6 +296,15 @@ func recordFor(c *fakeapi.Cache, key, lang string, anchor streams.Anchor, at int
 	c.RecordIntent("alice", key, streams.NewIntent(streams.Pair{Audio: &audio}, anchor, at))
 }
 
+// add puts ep in l's library as an episode a later scan found, so a choice
+// the app applied before this call never reached it and recorded nothing.
+func (l *observeLib) add(ep streams.Episode) {
+	l.plx.ShowEpisodesByShow[obsShow] = append(l.plx.ShowEpisodesByShow[obsShow], ep)
+	l.plx.SeasonEpisodesByKey[ep.ParentRatingKey] = append(l.plx.SeasonEpisodesByKey[ep.ParentRatingKey], ep)
+	stored := ep
+	l.plx.EpisodeByKey[ep.RatingKey] = &stored
+}
+
 func TestReconcileProtectsOtherTarget(t *testing.T) {
 	t.Parallel()
 	e1, e4, e6 := triAudio(1, 1), triAudio(1, 4), triAudio(1, 6)
@@ -305,10 +314,14 @@ func TestReconcileProtectsOtherTarget(t *testing.T) {
 	}{{"with the record of the app's write", true}, {"with no record", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			l := newObserveLib(t, allShow, e1, e4, e6)
+			lib := []streams.Episode{e1, e4, e6}
+			if !tc.keepRecord {
+				lib = lib[:2]
+			}
+			l := newObserveLib(t, allShow, lib...)
 			l.play(t, e1, audioOf(&e1, "jpn"))
 			if !tc.keepRecord {
-				l.cache.ForgetApplied("alice", e6.RatingKey)
+				l.add(e6)
 			}
 			l.view(e6, 1100, audioOf(&e6, "eng"))
 			l.clock = 2000
@@ -316,8 +329,12 @@ func TestReconcileProtectsOtherTarget(t *testing.T) {
 
 			l.reconcile(t, e4)
 
-			if got := l.writesOn(partOf(&e6)); len(got) != 1 {
-				t.Errorf("writes on E6 = %+v, want only the first choice's, none from the replay", got)
+			wantWrites := 1
+			if !tc.keepRecord {
+				wantWrites = 0
+			}
+			if got := l.writesOn(partOf(&e6)); len(got) != wantWrites {
+				t.Errorf("writes on E6 = %+v, want %d from the first choice and none from the replay", got, wantWrites)
 			}
 			if got := l.plx.Writes()[from:]; len(got) != 0 {
 				t.Errorf("the replay wrote %+v, want nothing", got)

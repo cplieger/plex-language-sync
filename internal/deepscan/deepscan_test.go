@@ -953,9 +953,10 @@ func TestProcessRecentHistory_BreakerAbortLogsInviolateWarn(t *testing.T) {
 
 // TestProcessRecentlyAddedEpisode_GenericFetchErrorSkipsSync pins the
 // fetch-error contract: a failed Episode() fetch during the
-// recently-added sweep must Debug-log the failure and must NOT call the
-// Syncer (a fetch failure must never propagate to a sync write). Not parallel:
-// captureSlog mutates the process-global default logger.
+// recently-added sweep must report the failure at WARN, the level the
+// default configuration emits, and must NOT call the Syncer (a fetch failure
+// must never propagate to a sync write). Not parallel: captureSlog mutates
+// the process-global default logger.
 func TestProcessRecentlyAddedEpisode_GenericFetchErrorSkipsSync(t *testing.T) {
 	plx := &fakeapi.Plex{EpisodeErr: errors.New("boom")}
 	c := fakeapi.NewCache()
@@ -977,16 +978,17 @@ func TestProcessRecentlyAddedEpisode_GenericFetchErrorSkipsSync(t *testing.T) {
 	if syncer.seedCalls.Load() != 0 {
 		t.Errorf("SeedEpisode called %d times after fetch error; want 0", syncer.seedCalls.Load())
 	}
-	if !strings.Contains(out, "scheduler: failed to fetch recently added episode") {
-		t.Errorf("a fetch error must be logged at debug; log: %q", out)
+	if !strings.Contains(out, `level=WARN msg="scheduler: failed to fetch recently added episode, not seeded"`) {
+		t.Errorf("a fetch error must be reported at WARN; log: %q", out)
 	}
 }
 
 // TestProcessRecentlyAddedEpisode_EmptyAnswerSkipsSyncAndLogs pins the
 // zero-row contract: an answer carrying no rows says nothing about the
 // episode, so the sweep skips it like any other unreadable item AND reports
-// it, where it once stayed silent on the belief the episode had vanished.
-// Not parallel: captureSlog mutates the process-global default logger.
+// it at the level the default configuration emits, where it once stayed
+// silent on the belief the episode had vanished. Not parallel: captureSlog
+// mutates the process-global default logger.
 func TestProcessRecentlyAddedEpisode_EmptyAnswerSkipsSyncAndLogs(t *testing.T) {
 	plx := &fakeapi.Plex{} // no EpisodeByKey entry -> Episode returns plex.ErrEmptyAnswer
 	c := fakeapi.NewCache()
@@ -1003,13 +1005,63 @@ func TestProcessRecentlyAddedEpisode_EmptyAnswerSkipsSyncAndLogs(t *testing.T) {
 	)
 	ep := &streams.Episode{RatingKey: "404"}
 	out := captureSlog(t, func() {
-		sched.processRecentlyAddedEpisode(t.Context(), ep)
+		ok := sched.processRecentlyAddedEpisode(t.Context(), ep)
+		if ok {
+			t.Error("processRecentlyAddedEpisode = true on a zero-row answer, want false so the pass counts the failure")
+		}
 	})
 	if syncer.seedCalls.Load() != 0 {
 		t.Errorf("SeedEpisode called %d times after a zero-row answer; want 0", syncer.seedCalls.Load())
 	}
-	if !strings.Contains(out, "scheduler: failed to fetch recently added episode") {
-		t.Errorf("a zero-row answer must be reported at debug; log: %q", out)
+	if !strings.Contains(out, `level=WARN msg="scheduler: failed to fetch recently added episode, not seeded"`) {
+		t.Errorf("a zero-row answer must be reported at WARN; log: %q", out)
+	}
+	if strings.Contains(out, "no longer") || strings.Contains(out, "gone") {
+		t.Errorf("the report must not claim the episode is absent; log: %q", out)
+	}
+}
+
+// TestProcessRecentlyAdded_AllZeroRowAnswersIsIncomplete pins the pass
+// verdict a zero-row sweep must produce: every episode of the window
+// answering with no rows means the sweep did none of its work, so it reports
+// complete=false (the field PlexLanguageSyncDeepScanStalled reads) and the
+// aggregate WARN carries the counts. Not parallel: captureSlog mutates the
+// process-global default logger.
+func TestProcessRecentlyAdded_AllZeroRowAnswersIsIncomplete(t *testing.T) {
+	var listed []streams.Episode
+	for i := range maxConsecutiveErrors + 2 {
+		listed = append(listed, streams.Episode{RatingKey: strconv.Itoa(500 + i)})
+	}
+	// No EpisodeByKey entries, so every by-key read answers with no rows.
+	plx := &fakeapi.Plex{
+		Sections:           []plex.Section{{Key: "1", Title: "TV"}},
+		RecentlyAddedBySec: map[string][]streams.Episode{"1": listed},
+	}
+	syncer := &fakeSyncer{}
+	sched := New(
+		Config{Enable: true},
+		&Deps{
+			Plex:       plx,
+			Cache:      fakeapi.NewCache(),
+			UserClient: func(_ string) EpisodeReader { return plx },
+			Sync:       syncer,
+			SaveCache:  nil,
+		},
+	)
+
+	var complete bool
+	out := captureSlog(t, func() {
+		complete = sched.processRecentlyAdded(t.Context(), time.Now().Unix())
+	})
+
+	if complete {
+		t.Error("processRecentlyAdded = true with every episode answering no rows, want false")
+	}
+	if !strings.Contains(out, "scheduler: recently-added sweep incomplete, some episodes failed to fetch") {
+		t.Errorf("missing the aggregate per-item WARN; log: %q", out)
+	}
+	if syncer.seedCalls.Load() != 0 {
+		t.Errorf("SeedEpisode called %d times; want 0", syncer.seedCalls.Load())
 	}
 }
 

@@ -430,40 +430,82 @@ func (s *Scheduler) processRecentlyAdded(ctx context.Context, sinceUnix int64) b
 	// processing runs concurrently.
 	work := make(chan streams.Episode)
 	var wg sync.WaitGroup
+	var tally sweepTally
 
 	for range s.workerCount() {
-		wg.Go(func() { s.recentlyAddedWorker(ctx, work) })
+		wg.Go(func() { s.recentlyAddedWorker(ctx, work, &tally) })
 	}
-	fedAll := s.feedRecentlyAdded(ctx, work, sections, sinceUnix)
+	fedAll, fed := s.feedRecentlyAdded(ctx, work, sections, sinceUnix, &tally)
 	close(work)
 	wg.Wait()
-	// Complete iff every non-ignored section was fetched and fully fed
-	// (no per-section fetch failure, no ctx cancel).
-	return fedAll && ctx.Err() == nil
+	if failed := tally.failed.Load(); failed > 0 && ctx.Err() == nil {
+		slog.Warn("scheduler: recently-added sweep incomplete, some episodes failed to fetch",
+			"failed_items", failed, "total_items", fed)
+	}
+	// Complete iff every non-ignored section was fed AND the sweep read at
+	// least one episode it fed: a pass that read none of them did none of
+	// its work, and the deadman alert reads this field. Scattered failures
+	// beside a success do not block completion, as in the history replay.
+	readSomething := fed == 0 || tally.read.Load() > 0
+	return fedAll && readSomething && ctx.Err() == nil
 }
 
+// sweepTally is one recently-added pass's shared item accounting: the
+// consecutive failures the breaker trips on, every failure for the pass
+// summary, and the reads that succeeded, which the pass verdict needs
+// because a drained item after a breaker abort is neither.
+type sweepTally struct {
+	consecutive atomic.Int32
+	failed      atomic.Int32
+	read        atomic.Int32
+}
+
+func (t *sweepTally) success() {
+	t.consecutive.Store(0)
+	t.read.Add(1)
+}
+
+func (t *sweepTally) failure() {
+	t.consecutive.Add(1)
+	t.failed.Add(1)
+}
+
+func (t *sweepTally) tripped() bool { return t.consecutive.Load() >= maxConsecutiveErrors }
+
 // recentlyAddedWorker drains work until it closes, handling each
-// recently-added episode for all users. Returns promptly once the
-// context is cancelled.
-func (s *Scheduler) recentlyAddedWorker(ctx context.Context, work <-chan streams.Episode) {
+// recently-added episode for all users. A failed metadata read feeds the
+// same breaker and pass accounting as the history replay's, and a success
+// resets the consecutive count. Returns promptly once the context is
+// cancelled.
+func (s *Scheduler) recentlyAddedWorker(ctx context.Context, work <-chan streams.Episode, tally *sweepTally) {
 	for ep := range work {
 		if ctx.Err() != nil {
 			return
 		}
-		s.processRecentlyAddedEpisode(ctx, &ep)
+		if tally.tripped() {
+			// Continue draining the channel so the feeder goroutine can
+			// exit; do no further work.
+			continue
+		}
+		if s.processRecentlyAddedEpisode(ctx, &ep) {
+			tally.success()
+			continue
+		}
+		tally.failure()
 	}
 }
 
 // feedRecentlyAdded iterates sections sequentially (one RecentlyAdded
 // fetch per non-ignored section) and pushes each returned episode into
-// work for the pool. Preserves the earlier skip rules (ignored
-// libraries, per-section fetch-failure skip) and the section/episode
-// ordering.
-func (s *Scheduler) feedRecentlyAdded(ctx context.Context, work chan<- streams.Episode, sections []plex.Section, sinceUnix int64) bool {
+// work for the pool, returning how many it pushed. Preserves the earlier
+// skip rules (ignored libraries, per-section fetch-failure skip) and the
+// section/episode ordering, and stops feeding once the shared breaker has
+// seen maxConsecutiveErrors item failures without an intervening success.
+func (s *Scheduler) feedRecentlyAdded(ctx context.Context, work chan<- streams.Episode, sections []plex.Section, sinceUnix int64, tally *sweepTally) (fedAll bool, fed int) {
 	var total, failed int
 	for _, section := range sections {
 		if ctx.Err() != nil {
-			return false
+			return false, fed
 		}
 		if s.cfg.Ignore != nil && s.cfg.Ignore.IgnoreLibrary(section.Title) {
 			continue
@@ -476,8 +518,11 @@ func (s *Scheduler) feedRecentlyAdded(ctx context.Context, work chan<- streams.E
 				"section", textsafe.SanitizeSingleLine(section.Title), "error", err)
 			continue
 		}
-		if !feedEpisodes(ctx, work, episodes) {
-			return false
+		pushed, ok := feedEpisodes(ctx, work, episodes, tally)
+		fed += pushed
+		if !ok {
+			logSweepAbort(ctx, tally)
+			return false, fed
 		}
 	}
 	if failed > 0 && ctx.Err() == nil {
@@ -486,45 +531,65 @@ func (s *Scheduler) feedRecentlyAdded(ctx context.Context, work chan<- streams.E
 	}
 	// A per-section fetch failure leaves that section's window unswept, so
 	// the pass is incomplete even though the loop ran to the end.
-	return failed == 0 && ctx.Err() == nil
+	return failed == 0 && ctx.Err() == nil, fed
 }
 
-// feedEpisodes pushes every episode into work in order, returning false
-// if ctx was cancelled before all were sent (signalling the caller to
-// stop the sweep).
-func feedEpisodes(ctx context.Context, work chan<- streams.Episode, episodes []streams.Episode) bool {
+// logSweepAbort reports a feed the item-failure breaker stopped. A feed that
+// stopped on a cancelled context is the shutdown path and says nothing.
+func logSweepAbort(ctx context.Context, tally *sweepTally) {
+	if ctx.Err() != nil || !tally.tripped() {
+		return
+	}
+	slog.Warn("scheduler: aborting recently-added sweep after consecutive failures",
+		"consecutive_errors", tally.consecutive.Load())
+}
+
+// feedEpisodes pushes every episode into work in order, returning how many
+// it pushed and whether it pushed them all. It stops early when ctx is
+// cancelled or the shared item-failure breaker has tripped, which signals
+// the caller to stop the sweep.
+func feedEpisodes(ctx context.Context, work chan<- streams.Episode, episodes []streams.Episode, tally *sweepTally) (int, bool) {
 	for i := range episodes {
+		if tally.tripped() {
+			return i, false
+		}
 		select {
 		case work <- episodes[i]:
 		case <-ctx.Done():
-			return false
+			return i, false
 		}
 	}
-	return true
+	return len(episodes), true
 }
 
 // processRecentlyAddedEpisode seeds one recently added episode for every
-// user, from the admin reader's copy of it.
-func (s *Scheduler) processRecentlyAddedEpisode(ctx context.Context, ep *streams.Episode) {
+// user, from the admin reader's copy of it. Reports false when that read
+// failed, which the pass counts: a read carrying no rows says nothing about
+// the episode, so the sweep neither seeds it nor concludes it is gone.
+func (s *Scheduler) processRecentlyAddedEpisode(ctx context.Context, ep *streams.Episode) bool {
 	full, fetchErr := s.plex.Episode(ctx, plex.RatingKey(ep.RatingKey))
 	if fetchErr != nil {
-		slog.Debug("scheduler: failed to fetch recently added episode",
+		// WARN: the section listing of this same pass returned the episode,
+		// so a read that cannot produce it is a fault, and the level the app
+		// installs by default must carry it.
+		slog.Warn("scheduler: failed to fetch recently added episode, not seeded",
 			"key", textsafe.SanitizeSingleLine(ep.RatingKey), "error", fetchErr)
-		return
+		return false
 	}
 	if s.cfg.Ignore != nil && s.cfg.Ignore.ShouldSkipEpisode(ctx, full) {
-		return
+		return true
 	}
 
 	// Marked only after the fetch and the ignore check, so a failed fetch is
 	// retried on the next pass; CheckAndMark lets one worker through.
 	cacheKey := cache.KeyPrefixScheduler + ep.RatingKey
 	if !s.cache.CheckAndMark(cacheKey) {
-		return
+		return true
 	}
 
 	slog.Info("scheduler: processing recently added episode",
 		"episode", ep.ShortName())
 
 	s.sync.SeedEpisode(ctx, full, "scheduler")
+	return true
 }
