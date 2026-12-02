@@ -293,8 +293,14 @@ type itemFaults struct {
 }
 
 // record files one failure and returns the level to report it at, Warn while
-// the pass is inside its budget and Debug after.
+// the pass is inside its budget and Debug after. A context.Canceled read is a
+// graceful stop rather than a fault: it reports at Debug and spends no budget,
+// so a shutdown landing inside a pass neither warns once per in-flight item nor
+// pushes a real cause out of the budget.
 func (f *itemFaults) record(err error) slog.Level {
+	if errors.Is(err, context.Canceled) {
+		return slog.LevelDebug
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.count++
@@ -345,7 +351,7 @@ func (s *Scheduler) processRecentHistory(ctx context.Context, sinceUnix int64) (
 	for range s.workerCount() {
 		wg.Go(func() { s.historyWorker(ctx, work, &consecutiveErrors, &faults, &passUnknown) })
 	}
-	fedAll, fed := s.feedHistory(ctx, work, history, &consecutiveErrors)
+	fedAll, fed := s.feedHistory(ctx, work, history, &consecutiveErrors, &faults)
 	close(work)
 	wg.Wait()
 	// A degraded replay is visible at WARN with the cause of its first
@@ -382,20 +388,29 @@ func (s *Scheduler) historyWorker(ctx context.Context, work <-chan plex.HistoryI
 	}
 }
 
-// feedHistory pushes episode history items into work, applying the same
-// pre-filters the sequential implementation used (skip non-episode types
-// and ignored libraries so workers are never woken for a no-op) and the
-// same circuit breaker: once maxConsecutiveErrors accumulates without an
-// intervening success it logs the abort WARN and stops feeding. Returns how
-// many items it pushed, the denominator the failure count is measured against.
-func (s *Scheduler) feedHistory(ctx context.Context, work chan<- plex.HistoryItem, history []plex.HistoryItem, consecutiveErrors *atomic.Int32) (fedAll bool, fed int) {
+// feedHistory pushes episode history items into work, skipping non-episode
+// types and ignored libraries so workers are never woken for a no-op, under the
+// shared circuit breaker: once maxConsecutiveErrors accumulates without an
+// intervening success it logs the abort WARN, carrying the first fault's cause,
+// and stops feeding. Returns how many items it pushed, the denominator the
+// failure count is measured against; on an abort the workers drain the last
+// pushes without attempting them, so fed bounds the attempts rather than
+// counting them.
+func (s *Scheduler) feedHistory(
+	ctx context.Context,
+	work chan<- plex.HistoryItem,
+	history []plex.HistoryItem,
+	consecutiveErrors *atomic.Int32,
+	faults *itemFaults,
+) (fedAll bool, fed int) {
 	for _, item := range history {
 		if ctx.Err() != nil {
 			return false, fed
 		}
 		if n := consecutiveErrors.Load(); n >= maxConsecutiveErrors {
+			_, cause := faults.summary()
 			slog.Warn("scheduler: aborting history processing after consecutive failures",
-				"consecutive_errors", n)
+				"consecutive_errors", n, "error", cause)
 			return false, fed
 		}
 		if item.Type != plex.TypeEpisode {

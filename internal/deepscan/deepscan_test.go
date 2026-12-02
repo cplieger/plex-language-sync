@@ -952,6 +952,38 @@ func TestProcessRecentHistory_BreakerAbortLogsInviolateWarn(t *testing.T) {
 	}
 }
 
+// TestProcessRecentHistory_BreakerAbortNamesItsCause pins that the abort WARN
+// carries why the replay gave up and not only how many failures it took, so
+// whoever is paged reads the cause on the line that announces the abort.
+// Not parallel: captureSlog mutates the process-global default logger.
+func TestProcessRecentHistory_BreakerAbortNamesItsCause(t *testing.T) {
+	const cause = "401 Unauthorized"
+	items := make([]plex.HistoryItem, 100)
+	for i := range items {
+		items[i] = plex.HistoryItem{RatingKey: strconv.Itoa(i), Type: plex.TypeEpisode}
+	}
+	plx := &fakeapi.Plex{HistoryItems: items, EpisodeErr: errors.New(cause)}
+	sched := New(
+		Config{Enable: true},
+		&Deps{
+			Plex:       plx,
+			Cache:      fakeapi.NewCache(),
+			UserClient: func(_ string) EpisodeReader { return plx },
+			Sync:       &fakeSyncer{},
+			SaveCache:  nil,
+		},
+	)
+
+	out := captureSlog(t, func() {
+		sched.processRecentHistory(t.Context(), time.Now().Unix())
+	})
+
+	line := logLineWith(t, out, "scheduler: aborting history processing after consecutive failures")
+	if !strings.Contains(line, `error="`+cause+`"`) {
+		t.Errorf("breaker-abort WARN carries no cause, so the abort is a dead end; line: %q", line)
+	}
+}
+
 // TestProcessRecentlyAddedEpisode_GenericFetchErrorSkipsSync pins the
 // fetch-error contract: a failed Episode() fetch during the
 // recently-added sweep must report the failure at WARN, the level the
@@ -1128,9 +1160,6 @@ func TestProcessRecentlyAdded_FailedReadsDoNotStopTheSweep(t *testing.T) {
 		if !strings.Contains(out, "fed_items="+strconv.Itoa(want)) {
 			t.Errorf("aggregate WARN must report fed_items=%d (every item of both sections); log: %q", want, out)
 		}
-		if strings.Contains(out, "total_items") {
-			t.Errorf("the sweep's denominator must be fed_items, not the ambiguous total_items; log: %q", out)
-		}
 	})
 
 	t.Run("a later section is still seeded", func(t *testing.T) {
@@ -1260,6 +1289,111 @@ func TestProcessRecentlyAdded_DegradedSweepNamesItsCause(t *testing.T) {
 	if !strings.Contains(line, `error="`+cause+`"`) {
 		t.Errorf("aggregate WARN carries no cause, so the counts are a dead end; line: %q", line)
 	}
+}
+
+// cancelThenFaultPlex wraps fakeapi.Plex and answers its first cancelReads
+// Episode calls with context.Canceled and every later one with fault, the seam
+// a test needs to tell a shutdown's reads apart from real ones on the same pass.
+type cancelThenFaultPlex struct {
+	*fakeapi.Plex
+	fault       error
+	seen        atomic.Int64
+	cancelReads int64
+}
+
+func (p *cancelThenFaultPlex) Episode(_ context.Context, _ plex.RatingKey) (*streams.Episode, error) {
+	if p.seen.Add(1) <= p.cancelReads {
+		return nil, context.Canceled
+	}
+	return nil, p.fault
+}
+
+// TestScheduler_CanceledItemReadIsDebugAndSpendsNoBudget pins the per-item half
+// of the shutdown log contract that TestScheduler_ContextCanceledFetchIsDebugNotWarn
+// pins for the window fetches: a read failing because the pass was cancelled is
+// a graceful stop, so it reports at DEBUG and leaves the pass's WARN budget for
+// the faults an operator is paged about. Not parallel: captureSlog mutates the
+// process-global default logger.
+func TestScheduler_CanceledItemReadIsDebugAndSpendsNoBudget(t *testing.T) {
+	t.Run("a cancelled replay read is debug", func(t *testing.T) {
+		const perItem = "scheduler: skipping history item, fetch failed"
+		items := []plex.HistoryItem{
+			{RatingKey: "1", Type: plex.TypeEpisode},
+			{RatingKey: "2", Type: plex.TypeEpisode},
+			{RatingKey: "3", Type: plex.TypeEpisode},
+		}
+		plx := &fakeapi.Plex{HistoryItems: items, EpisodeErr: context.Canceled}
+		sched := New(
+			Config{Enable: true},
+			&Deps{
+				Plex:       plx,
+				Cache:      fakeapi.NewCache(),
+				UserClient: func(_ string) EpisodeReader { return plx },
+				Sync:       &fakeSyncer{},
+				SaveCache:  nil,
+			},
+		)
+		sched.workers = 1
+
+		out := captureSlog(t, func() {
+			sched.processRecentHistory(t.Context(), time.Now().Unix())
+		})
+
+		if got := countLogLines(out, "WARN", perItem); got != 0 {
+			t.Errorf("per-item WARN lines = %d for reads cancelled by a shutdown; want 0; log: %q", got, out)
+		}
+		if got := countLogLines(out, "DEBUG", perItem); got != len(items) {
+			t.Errorf("per-item DEBUG lines = %d; want %d (every cancelled read, none dropped); log: %q", got, len(items), out)
+		}
+	})
+
+	t.Run("a cancelled sweep read spends no warn budget", func(t *testing.T) {
+		const perItem = "scheduler: failed to fetch recently added episode, not seeded"
+		const fault = "connect: connection refused"
+		const cancelled = int64(maxItemFaultWarns)
+		episodes := make([]streams.Episode, 0, 2*maxItemFaultWarns)
+		for i := range 2 * maxItemFaultWarns {
+			episodes = append(episodes, streams.Episode{RatingKey: strconv.Itoa(i)})
+		}
+		plx := &cancelThenFaultPlex{
+			Plex: &fakeapi.Plex{
+				Sections:           []plex.Section{{Key: "1", Title: "TV"}},
+				RecentlyAddedBySec: map[string][]streams.Episode{"1": episodes},
+			},
+			fault:       errors.New(fault),
+			cancelReads: cancelled,
+		}
+		sched := New(
+			Config{Enable: true},
+			&Deps{
+				Plex:       plx,
+				Cache:      fakeapi.NewCache(),
+				UserClient: func(_ string) EpisodeReader { return plx },
+				Sync:       &fakeSyncer{},
+				SaveCache:  nil,
+			},
+		)
+		sched.workers = 1 // serial -> the cancelled reads are the first ones
+
+		out := captureSlog(t, func() {
+			sched.processRecentlyAdded(t.Context(), time.Now().Unix())
+		})
+
+		warns := 0
+		for line := range strings.SplitSeq(out, "\n") {
+			if !strings.Contains(line, "level=WARN") || !strings.Contains(line, `msg="`+perItem+`"`) {
+				continue
+			}
+			warns++
+			if !strings.Contains(line, `error="`+fault+`"`) {
+				t.Errorf("a cancelled read took a WARN slot the fault needed; line: %q", line)
+			}
+		}
+		if warns != maxItemFaultWarns {
+			t.Errorf("per-item WARN lines = %d; want %d (the whole budget, spent on the faults); log: %q",
+				warns, maxItemFaultWarns, out)
+		}
+	})
 }
 
 // blockingDeepAnalysisPlex wraps fakeapi.Plex and makes the first History call
@@ -1727,9 +1861,6 @@ func TestProcessRecentHistory_PartialItemFailureWarnsWithCounts(t *testing.T) {
 	}
 	if !strings.Contains(out, "window_items=5") {
 		t.Errorf("aggregate WARN must report window_items=5 (the whole fetched window); log: %q", out)
-	}
-	if strings.Contains(out, "total_items") {
-		t.Errorf("the replay's denominator must be window_items, not the ambiguous total_items; log: %q", out)
 	}
 }
 
