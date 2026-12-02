@@ -3,7 +3,6 @@ package tracksync
 import (
 	"cmp"
 	"context"
-	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -117,13 +116,7 @@ func (r *applyRun) target(ctx context.Context, listed *streams.Episode) (bool, e
 		}
 	}
 	ep, err := r.client.Episode(ctx, plex.RatingKey(listed.RatingKey))
-	switch {
-	case errors.Is(err, plex.ErrNotFound):
-		r.cache.ForgetApplied(r.userID, listed.RatingKey)
-		slog.Debug("episode no longer in the library, record dropped",
-			"key", textsafe.SanitizeSingleLine(listed.RatingKey), "user", r.username)
-		return false, nil
-	case err != nil:
+	if err != nil {
 		return false, r.failed(ctx, "failed to reload episode", listed, err)
 	}
 	// The read is the user's own, so its part and view decide when the list

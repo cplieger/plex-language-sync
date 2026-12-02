@@ -952,7 +952,7 @@ func TestProcessRecentHistory_BreakerAbortLogsInviolateWarn(t *testing.T) {
 }
 
 // TestProcessRecentlyAddedEpisode_GenericFetchErrorSkipsSync pins the
-// non-ErrNotFound fetch-error contract: a failed Episode() fetch during the
+// fetch-error contract: a failed Episode() fetch during the
 // recently-added sweep must Debug-log the failure and must NOT call the
 // Syncer (a fetch failure must never propagate to a sync write). Not parallel:
 // captureSlog mutates the process-global default logger.
@@ -978,18 +978,17 @@ func TestProcessRecentlyAddedEpisode_GenericFetchErrorSkipsSync(t *testing.T) {
 		t.Errorf("SeedEpisode called %d times after fetch error; want 0", syncer.seedCalls.Load())
 	}
 	if !strings.Contains(out, "scheduler: failed to fetch recently added episode") {
-		t.Errorf("non-ErrNotFound fetch error must be logged at debug; log: %q", out)
+		t.Errorf("a fetch error must be logged at debug; log: %q", out)
 	}
 }
 
-// TestProcessRecentlyAddedEpisode_NotFoundSkipsSyncSilently pins the
-// ErrNotFound contract: a not-found episode during the recently-added sweep
-// is a SILENT skip (no fetch-failure debug line) and must NOT call the Syncer.
-// The errors.Is(ErrNotFound) guard exists to suppress log-spam on the common
-// "episode vanished mid-sweep" race. Not parallel: captureSlog mutates the
-// process-global default logger.
-func TestProcessRecentlyAddedEpisode_NotFoundSkipsSyncSilently(t *testing.T) {
-	plx := &fakeapi.Plex{} // no EpisodeByKey entry -> Episode returns plex.ErrNotFound
+// TestProcessRecentlyAddedEpisode_EmptyAnswerSkipsSyncAndLogs pins the
+// zero-row contract: an answer carrying no rows says nothing about the
+// episode, so the sweep skips it like any other unreadable item AND reports
+// it, where it once stayed silent on the belief the episode had vanished.
+// Not parallel: captureSlog mutates the process-global default logger.
+func TestProcessRecentlyAddedEpisode_EmptyAnswerSkipsSyncAndLogs(t *testing.T) {
+	plx := &fakeapi.Plex{} // no EpisodeByKey entry -> Episode returns plex.ErrEmptyAnswer
 	c := fakeapi.NewCache()
 	syncer := &fakeSyncer{}
 	sched := New(
@@ -1007,10 +1006,10 @@ func TestProcessRecentlyAddedEpisode_NotFoundSkipsSyncSilently(t *testing.T) {
 		sched.processRecentlyAddedEpisode(t.Context(), ep)
 	})
 	if syncer.seedCalls.Load() != 0 {
-		t.Errorf("SeedEpisode called %d times after ErrNotFound; want 0", syncer.seedCalls.Load())
+		t.Errorf("SeedEpisode called %d times after a zero-row answer; want 0", syncer.seedCalls.Load())
 	}
-	if strings.Contains(out, "scheduler: failed to fetch recently added episode") {
-		t.Errorf("ErrNotFound must be a silent skip, but a fetch-failure debug line was logged; log: %q", out)
+	if !strings.Contains(out, "scheduler: failed to fetch recently added episode") {
+		t.Errorf("a zero-row answer must be reported at debug; log: %q", out)
 	}
 }
 

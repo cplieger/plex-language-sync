@@ -23,7 +23,8 @@ func (c *Client) ShowSections(ctx context.Context) ([]Section, error) {
 }
 
 // Episode fetches episode (or any library item) metadata by rating key.
-// Returns ErrNotFound when the item is missing. /library/metadata/{key} is
+// Returns ErrEmptyAnswer when the read succeeds and carries no rows, which
+// is not a claim the item is missing. /library/metadata/{key} is
 // type-agnostic; ShowMetadata wraps this variant for show-level lookups.
 func (c *Client) Episode(ctx context.Context, rk RatingKey) (*streams.Episode, error) {
 	path, err := plexapi.MetadataPath(rk)
@@ -35,7 +36,7 @@ func (c *Client) Episode(ctx context.Context, rk RatingKey) (*streams.Episode, e
 		return nil, err
 	}
 	if len(eps) == 0 {
-		return nil, ErrNotFound
+		return nil, ErrEmptyAnswer
 	}
 	return &eps[0], nil
 }
@@ -59,6 +60,7 @@ func (c *Client) SeasonEpisodes(ctx context.Context, rk RatingKey) ([]streams.Ep
 }
 
 // ShowMetadata fetches the show-level metadata (labels) for a show.
+// Returns ErrEmptyAnswer when the read succeeds and carries no rows.
 // /library/metadata/{key} returns whatever type the key points to, so this
 // delegates to the same endpoint as Episode but decodes into *Show.
 // Split off from Episode: a show response does not
@@ -75,7 +77,7 @@ func (c *Client) ShowMetadata(ctx context.Context, rk RatingKey) (*Show, error) 
 		return nil, err
 	}
 	if len(shows) == 0 {
-		return nil, ErrNotFound
+		return nil, ErrEmptyAnswer
 	}
 	return &shows[0], nil
 }

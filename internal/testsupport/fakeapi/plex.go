@@ -57,8 +57,9 @@ func (f *Plex) Writes() []Write {
 	return slices.Clone(f.writes)
 }
 
-// Episode returns the episode identified by key, or plex.ErrNotFound if
-// EpisodeByKey has no matching entry.
+// Episode returns the episode identified by key, or plex.ErrEmptyAnswer if
+// EpisodeByKey has no matching entry, modelling the real client's zero-row
+// answer. Set EpisodeErr for any other failure.
 func (f *Plex) Episode(_ context.Context, key plex.RatingKey) (*streams.Episode, error) {
 	f.record("Episode:" + key.String())
 	if f.EpisodeErr != nil {
@@ -68,7 +69,7 @@ func (f *Plex) Episode(_ context.Context, key plex.RatingKey) (*streams.Episode,
 	defer f.mu.Unlock()
 	ep, ok := f.EpisodeByKey[key.String()]
 	if !ok {
-		return nil, plex.ErrNotFound
+		return nil, plex.ErrEmptyAnswer
 	}
 	return ep, nil
 }
@@ -93,14 +94,15 @@ func (f *Plex) SeasonEpisodes(_ context.Context, key plex.RatingKey) ([]streams.
 }
 
 // ShowMetadata returns the show metadata stored under key in ShowMetadataByKey,
-// or plex.ErrNotFound if no entry exists.
+// or plex.ErrEmptyAnswer if no entry exists, modelling the real client's
+// zero-row answer.
 func (f *Plex) ShowMetadata(_ context.Context, key plex.RatingKey) (*plex.Show, error) {
 	f.record("ShowMetadata:" + key.String())
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	show, ok := f.ShowMetadataByKey[key.String()]
 	if !ok {
-		return nil, plex.ErrNotFound
+		return nil, plex.ErrEmptyAnswer
 	}
 	return show, nil
 }

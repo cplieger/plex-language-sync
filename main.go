@@ -608,10 +608,8 @@ func (n *notifyAdapter) handlePlayEvent(ctx context.Context, ev notify.PlayEvent
 	}
 	episode, err := userClient.Episode(ctx, plex.RatingKey(ev.RatingKey))
 	if err != nil {
-		if !errors.Is(err, plex.ErrNotFound) {
-			slog.Debug("play event: failed to fetch episode",
-				"key", textsafe.SanitizeSingleLine(ev.RatingKey), "user", username, "error", err)
-		}
+		slog.Debug("play event: failed to fetch episode",
+			"key", textsafe.SanitizeSingleLine(ev.RatingKey), "user", username, "error", err)
 		return
 	}
 	if episode.Type != plex.TypeEpisode {

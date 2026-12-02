@@ -508,10 +508,8 @@ func feedEpisodes(ctx context.Context, work chan<- streams.Episode, episodes []s
 func (s *Scheduler) processRecentlyAddedEpisode(ctx context.Context, ep *streams.Episode) {
 	full, fetchErr := s.plex.Episode(ctx, plex.RatingKey(ep.RatingKey))
 	if fetchErr != nil {
-		if !errors.Is(fetchErr, plex.ErrNotFound) {
-			slog.Debug("scheduler: failed to fetch recently added episode",
-				"key", textsafe.SanitizeSingleLine(ep.RatingKey), "error", fetchErr)
-		}
+		slog.Debug("scheduler: failed to fetch recently added episode",
+			"key", textsafe.SanitizeSingleLine(ep.RatingKey), "error", fetchErr)
 		return
 	}
 	if s.cfg.Ignore != nil && s.cfg.Ignore.ShouldSkipEpisode(ctx, full) {
