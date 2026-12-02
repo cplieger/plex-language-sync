@@ -1065,6 +1065,103 @@ func TestProcessRecentlyAdded_AllZeroRowAnswersIsIncomplete(t *testing.T) {
 	}
 }
 
+// TestProcessRecentlyAdded_FailedReadsDoNotStopTheSweep pins the sweep's
+// contract against the history replay's: the sweep visits every section it was
+// going to visit, however many item reads fail in a row, because a run of
+// failures is ordinary (episodes deleted between the section listing and the
+// by-key read). A serial pool makes the counts deterministic and puts
+// maxConsecutiveErrors failures behind the feeder before the later section is
+// reached. Not parallel: captureSlog mutates the process-global default logger.
+func TestProcessRecentlyAdded_FailedReadsDoNotStopTheSweep(t *testing.T) {
+	// One more than the replay's breaker threshold needs, so a sweep carrying
+	// that breaker would stop inside the first section.
+	failing := make([]streams.Episode, 0, maxConsecutiveErrors+2)
+	for i := range maxConsecutiveErrors + 2 {
+		failing = append(failing, streams.Episode{RatingKey: strconv.Itoa(500 + i)})
+	}
+	sections := []plex.Section{{Key: "1", Title: "TV"}, {Key: "2", Title: "Anime"}}
+
+	t.Run("every section is still read", func(t *testing.T) {
+		// No EpisodeByKey entries at all, so every by-key read in both
+		// sections answers with no rows.
+		plx := &fakeapi.Plex{
+			Sections: sections,
+			RecentlyAddedBySec: map[string][]streams.Episode{
+				"1": failing,
+				"2": {{RatingKey: "201"}, {RatingKey: "202"}},
+			},
+		}
+		sched := New(
+			Config{Enable: true},
+			&Deps{
+				Plex:       plx,
+				Cache:      fakeapi.NewCache(),
+				UserClient: func(_ string) EpisodeReader { return plx },
+				Sync:       &fakeSyncer{},
+				SaveCache:  nil,
+			},
+		)
+		sched.workers = 1
+
+		var complete bool
+		out := captureSlog(t, func() {
+			complete = sched.processRecentlyAdded(t.Context(), time.Now().Unix())
+		})
+
+		calls := plx.CallNames()
+		if !slices.Contains(calls, "RecentlyAdded:2") {
+			t.Errorf("the second section was never listed after a run of failed reads; calls: %v", calls)
+		}
+		for _, key := range []string{"Episode:201", "Episode:202"} {
+			if !slices.Contains(calls, key) {
+				t.Errorf("%s was never read, so the second section went unswept; calls: %v", key, calls)
+			}
+		}
+		if complete {
+			t.Error("processRecentlyAdded = true with every episode answering no rows, want false")
+		}
+		want := len(failing) + 2
+		if !strings.Contains(out, "failed_items="+strconv.Itoa(want)) {
+			t.Errorf("aggregate WARN must report failed_items=%d (every item of both sections); log: %q", want, out)
+		}
+		if !strings.Contains(out, "fed_items="+strconv.Itoa(want)) {
+			t.Errorf("aggregate WARN must report fed_items=%d (every item of both sections); log: %q", want, out)
+		}
+		if strings.Contains(out, "total_items") {
+			t.Errorf("the sweep's denominator must be fed_items, not the ambiguous total_items; log: %q", out)
+		}
+	})
+
+	t.Run("a later section is still seeded", func(t *testing.T) {
+		plx := &fakeapi.Plex{
+			Sections: sections,
+			RecentlyAddedBySec: map[string][]streams.Episode{
+				"1": failing,
+				"2": {{RatingKey: "301"}},
+			},
+			EpisodeByKey: map[string]*streams.Episode{"301": {RatingKey: "301"}},
+		}
+		syncer := &fakeSyncer{}
+		sched := New(
+			Config{Enable: true},
+			&Deps{
+				Plex:       plx,
+				Cache:      fakeapi.NewCache(),
+				UserClient: func(_ string) EpisodeReader { return plx },
+				Sync:       syncer,
+				SaveCache:  nil,
+			},
+		)
+		sched.workers = 1
+
+		sched.processRecentlyAdded(t.Context(), time.Now().Unix())
+
+		if got := syncer.seedCalls.Load(); got != 1 {
+			t.Errorf("SeedEpisode called %d times; want 1 (the readable episode of the later section)", got)
+		}
+	})
+}
+
 // blockingDeepAnalysisPlex wraps fakeapi.Plex and makes the first History call
 // block until released, signalling once it has been entered. It is the seam that
 // lets a test hold the singleflight winner inside deepAnalysisCore long enough for
@@ -1526,8 +1623,11 @@ func TestProcessRecentHistory_PartialItemFailureWarnsWithCounts(t *testing.T) {
 	if !strings.Contains(out, "failed_items=3") {
 		t.Errorf("aggregate WARN must report failed_items=3; log: %q", out)
 	}
-	if !strings.Contains(out, "total_items=3") {
-		t.Errorf("aggregate WARN must report total_items=3; log: %q", out)
+	if !strings.Contains(out, "window_items=3") {
+		t.Errorf("aggregate WARN must report window_items=3; log: %q", out)
+	}
+	if strings.Contains(out, "total_items") {
+		t.Errorf("the replay's denominator must be window_items, not the ambiguous total_items; log: %q", out)
 	}
 }
 

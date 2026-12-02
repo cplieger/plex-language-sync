@@ -1,6 +1,7 @@
 // Package deepscan owns the periodic deep-analysis pass (recent-history replay
-// plus recently-added sweep) over a bounded worker pool whose circuit breaker
-// aborts after consecutive per-item failures. It runs on a Go-duration interval
+// plus recently-added sweep) over a bounded worker pool. The replay's circuit
+// breaker aborts it after consecutive per-item failures; the sweep has none,
+// because its job is to visit every section. It runs on a Go-duration interval
 // (default 24h), so it reads no wall-clock time, and a scheduler.Stamp file
 // keeps a cold restart from double-running. TestDeepScanStalledRuleMatchesCompletePassesOnly
 // binds "deep analysis completed" and its complete field to alerts/logql.yaml,
@@ -32,9 +33,12 @@ import (
 // Plex server for faster nightly catch-up.
 const deepAnalysisConcurrency = 4
 
-// maxConsecutiveErrors is the circuit-breaker threshold shared across
-// all workers — once this many per-item failures accumulate without an
-// intervening success, the rest of the pass is aborted.
+// maxConsecutiveErrors is the history replay's circuit-breaker threshold,
+// shared across its workers — once this many per-item failures accumulate
+// without an intervening success, the rest of the replay is aborted. The
+// recently-added sweep deliberately carries no such threshold: an abort there
+// would leave later sections unswept, which hides what they would have said
+// and starts the next pass from an incomplete picture.
 const maxConsecutiveErrors = 5
 
 // maxDeepAnalysisLookback caps the dynamic look-back window. The window
@@ -309,7 +313,7 @@ func (s *Scheduler) processRecentHistory(ctx context.Context, sinceUnix int64) (
 	// do not raise a false alarm.
 	if n := totalErrors.Load(); n > 0 && ctx.Err() == nil {
 		slog.Warn("scheduler: recent-history replay incomplete, some items failed to fetch",
-			"failed_items", n, "total_items", len(history))
+			"failed_items", n, "window_items", len(history))
 	}
 	// Complete iff every item was fed (breaker did not abort, ctx not
 	// cancelled). Scattered per-item fetch failures that did not trip the
@@ -435,12 +439,12 @@ func (s *Scheduler) processRecentlyAdded(ctx context.Context, sinceUnix int64) b
 	for range s.workerCount() {
 		wg.Go(func() { s.recentlyAddedWorker(ctx, work, &tally) })
 	}
-	fedAll, fed := s.feedRecentlyAdded(ctx, work, sections, sinceUnix, &tally)
+	fedAll, fed := s.feedRecentlyAdded(ctx, work, sections, sinceUnix)
 	close(work)
 	wg.Wait()
 	if failed := tally.failed.Load(); failed > 0 && ctx.Err() == nil {
 		slog.Warn("scheduler: recently-added sweep incomplete, some episodes failed to fetch",
-			"failed_items", failed, "total_items", fed)
+			"failed_items", failed, "fed_items", fed)
 	}
 	// Complete iff every non-ignored section was fed AND the sweep read at
 	// least one episode it fed: a pass that read none of them did none of
@@ -450,42 +454,27 @@ func (s *Scheduler) processRecentlyAdded(ctx context.Context, sinceUnix int64) b
 	return fedAll && readSomething && ctx.Err() == nil
 }
 
-// sweepTally is one recently-added pass's shared item accounting: the
-// consecutive failures the breaker trips on, every failure for the pass
-// summary, and the reads that succeeded, which the pass verdict needs
-// because a drained item after a breaker abort is neither.
+// sweepTally is one recently-added pass's shared item accounting: every
+// failure for the pass summary, and the reads that succeeded, which the pass
+// verdict needs because a worker that returned on a cancelled context leaves
+// a fed item neither.
 type sweepTally struct {
-	consecutive atomic.Int32
-	failed      atomic.Int32
-	read        atomic.Int32
+	failed atomic.Int32
+	read   atomic.Int32
 }
 
-func (t *sweepTally) success() {
-	t.consecutive.Store(0)
-	t.read.Add(1)
-}
+func (t *sweepTally) success() { t.read.Add(1) }
 
-func (t *sweepTally) failure() {
-	t.consecutive.Add(1)
-	t.failed.Add(1)
-}
-
-func (t *sweepTally) tripped() bool { return t.consecutive.Load() >= maxConsecutiveErrors }
+func (t *sweepTally) failure() { t.failed.Add(1) }
 
 // recentlyAddedWorker drains work until it closes, handling each
-// recently-added episode for all users. A failed metadata read feeds the
-// same breaker and pass accounting as the history replay's, and a success
-// resets the consecutive count. Returns promptly once the context is
-// cancelled.
+// recently-added episode for all users. A failed metadata read feeds the pass
+// accounting, which the pass verdict and the aggregate summary read. Returns
+// promptly once the context is cancelled.
 func (s *Scheduler) recentlyAddedWorker(ctx context.Context, work <-chan streams.Episode, tally *sweepTally) {
 	for ep := range work {
 		if ctx.Err() != nil {
 			return
-		}
-		if tally.tripped() {
-			// Continue draining the channel so the feeder goroutine can
-			// exit; do no further work.
-			continue
 		}
 		if s.processRecentlyAddedEpisode(ctx, &ep) {
 			tally.success()
@@ -499,9 +488,10 @@ func (s *Scheduler) recentlyAddedWorker(ctx context.Context, work <-chan streams
 // fetch per non-ignored section) and pushes each returned episode into
 // work for the pool, returning how many it pushed. Preserves the earlier
 // skip rules (ignored libraries, per-section fetch-failure skip) and the
-// section/episode ordering, and stops feeding once the shared breaker has
-// seen maxConsecutiveErrors item failures without an intervening success.
-func (s *Scheduler) feedRecentlyAdded(ctx context.Context, work chan<- streams.Episode, sections []plex.Section, sinceUnix int64, tally *sweepTally) (fedAll bool, fed int) {
+// section/episode ordering. Per-item failures never stop it: the sweep's
+// contract is to visit every section, so a run of failed reads is reported
+// rather than acted on.
+func (s *Scheduler) feedRecentlyAdded(ctx context.Context, work chan<- streams.Episode, sections []plex.Section, sinceUnix int64) (fedAll bool, fed int) {
 	var total, failed int
 	for _, section := range sections {
 		if ctx.Err() != nil {
@@ -518,10 +508,9 @@ func (s *Scheduler) feedRecentlyAdded(ctx context.Context, work chan<- streams.E
 				"section", textsafe.SanitizeSingleLine(section.Title), "error", err)
 			continue
 		}
-		pushed, ok := feedEpisodes(ctx, work, episodes, tally)
+		pushed, ok := feedEpisodes(ctx, work, episodes)
 		fed += pushed
 		if !ok {
-			logSweepAbort(ctx, tally)
 			return false, fed
 		}
 	}
@@ -534,25 +523,11 @@ func (s *Scheduler) feedRecentlyAdded(ctx context.Context, work chan<- streams.E
 	return failed == 0 && ctx.Err() == nil, fed
 }
 
-// logSweepAbort reports a feed the item-failure breaker stopped. A feed that
-// stopped on a cancelled context is the shutdown path and says nothing.
-func logSweepAbort(ctx context.Context, tally *sweepTally) {
-	if ctx.Err() != nil || !tally.tripped() {
-		return
-	}
-	slog.Warn("scheduler: aborting recently-added sweep after consecutive failures",
-		"consecutive_errors", tally.consecutive.Load())
-}
-
 // feedEpisodes pushes every episode into work in order, returning how many
-// it pushed and whether it pushed them all. It stops early when ctx is
-// cancelled or the shared item-failure breaker has tripped, which signals
-// the caller to stop the sweep.
-func feedEpisodes(ctx context.Context, work chan<- streams.Episode, episodes []streams.Episode, tally *sweepTally) (int, bool) {
+// it pushed and whether it pushed them all. It stops early only when ctx is
+// cancelled, which signals the caller to stop the sweep.
+func feedEpisodes(ctx context.Context, work chan<- streams.Episode, episodes []streams.Episode) (int, bool) {
 	for i := range episodes {
-		if tally.tripped() {
-			return i, false
-		}
 		select {
 		case work <- episodes[i]:
 		case <-ctx.Done():
