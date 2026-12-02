@@ -41,6 +41,15 @@ const deepAnalysisConcurrency = 4
 // and starts the next pass from an incomplete picture.
 const maxConsecutiveErrors = 5
 
+// maxItemFaultWarns is how many per-item read failures one pass reports at Warn
+// on each path, the replay and the sweep alike. The first few carry their cause
+// at the level the app installs by default, so a wrong base URL or a dead
+// server cannot look like silence while the pass is still running; the rest are
+// Debug and reach the default level only through the pass summary, so an
+// ordinary deleted episode repeated across a 30-day window cannot write one
+// warning per item.
+const maxItemFaultWarns = 3
+
 // maxDeepAnalysisLookback caps the dynamic look-back window. The window
 // origin is the previous COMPLETED run, so a large DEEP_SCAN_INTERVAL or a
 // long outage would otherwise grow it without bound — and History /
@@ -274,6 +283,38 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 		"unknown_users", unknownUsers)
 }
 
+// itemFaults is one pass's per-item read-failure accounting on one path: the
+// count its summary line reports, the first error as that line's cause, and the
+// Warn budget maxItemFaultWarns bounds. Shared across the workers of a pass.
+type itemFaults struct {
+	first error
+	mu    sync.Mutex
+	count int32
+}
+
+// record files one failure and returns the level to report it at, Warn while
+// the pass is inside its budget and Debug after.
+func (f *itemFaults) record(err error) slog.Level {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.count++
+	if f.first == nil {
+		f.first = err
+	}
+	if f.count <= maxItemFaultWarns {
+		return slog.LevelWarn
+	}
+	return slog.LevelDebug
+}
+
+// summary returns the failure count and the first error, for the pass's
+// aggregate line. The error is nil only when the count is zero.
+func (f *itemFaults) summary() (int32, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.count, f.first
+}
+
 // processRecentHistory hands each item of the last window of play history
 // to the Syncer's Reconcile, across deepAnalysisConcurrency workers. The
 // workers share the maxConsecutiveErrors breaker through an atomic counter
@@ -296,24 +337,24 @@ func (s *Scheduler) processRecentHistory(ctx context.Context, sinceUnix int64) (
 	work := make(chan plex.HistoryItem)
 	var wg sync.WaitGroup
 	var consecutiveErrors atomic.Int32
-	var totalErrors atomic.Int32
+	var faults itemFaults
 	// passUnknown holds the distinct unknown userIDs of this pass, shared
 	// across workers.
 	var passUnknown sync.Map
 
 	for range s.workerCount() {
-		wg.Go(func() { s.historyWorker(ctx, work, &consecutiveErrors, &totalErrors, &passUnknown) })
+		wg.Go(func() { s.historyWorker(ctx, work, &consecutiveErrors, &faults, &passUnknown) })
 	}
-	fedAll := s.feedHistory(ctx, work, history, &consecutiveErrors)
+	fedAll, fed := s.feedHistory(ctx, work, history, &consecutiveErrors)
 	close(work)
 	wg.Wait()
-	// Mirror feedRecentlyAdded's partial-failure summary so a degraded
-	// history replay is visible at WARN. ctx.Err()==nil guard mirrors
-	// feedRecentlyAdded so in-flight context.Canceled fetches on shutdown
-	// do not raise a false alarm.
-	if n := totalErrors.Load(); n > 0 && ctx.Err() == nil {
+	// A degraded replay is visible at WARN with the cause of its first
+	// failure: counts alone leave whoever is paged unable to tell a rejected
+	// per-user token from a deleted item. The ctx.Err()==nil guard keeps
+	// in-flight context.Canceled fetches on shutdown from raising a false alarm.
+	if n, cause := faults.summary(); n > 0 && ctx.Err() == nil {
 		slog.Warn("scheduler: recent-history replay incomplete, some items failed to fetch",
-			"failed_items", n, "window_items", len(history))
+			"failed_items", n, "fed_items", fed, "window_items", len(history), "error", cause)
 	}
 	// Complete iff every item was fed (breaker did not abort, ctx not
 	// cancelled). Scattered per-item fetch failures that did not trip the
@@ -327,7 +368,7 @@ func (s *Scheduler) processRecentHistory(ctx context.Context, sinceUnix int64) (
 // item via processHistoryItem. It does no further work once the context
 // is cancelled (returning) or the shared circuit breaker has tripped
 // (continuing to drain so the feeder can finish and close the channel).
-func (s *Scheduler) historyWorker(ctx context.Context, work <-chan plex.HistoryItem, consecutiveErrors, totalErrors *atomic.Int32, passUnknown *sync.Map) {
+func (s *Scheduler) historyWorker(ctx context.Context, work <-chan plex.HistoryItem, consecutiveErrors *atomic.Int32, faults *itemFaults, passUnknown *sync.Map) {
 	for item := range work {
 		if ctx.Err() != nil {
 			return
@@ -337,7 +378,7 @@ func (s *Scheduler) historyWorker(ctx context.Context, work <-chan plex.HistoryI
 			// exit; do no further work.
 			continue
 		}
-		s.processHistoryItem(ctx, item, consecutiveErrors, totalErrors, passUnknown)
+		s.processHistoryItem(ctx, item, consecutiveErrors, faults, passUnknown)
 	}
 }
 
@@ -345,16 +386,17 @@ func (s *Scheduler) historyWorker(ctx context.Context, work <-chan plex.HistoryI
 // pre-filters the sequential implementation used (skip non-episode types
 // and ignored libraries so workers are never woken for a no-op) and the
 // same circuit breaker: once maxConsecutiveErrors accumulates without an
-// intervening success it logs the abort WARN and stops feeding.
-func (s *Scheduler) feedHistory(ctx context.Context, work chan<- plex.HistoryItem, history []plex.HistoryItem, consecutiveErrors *atomic.Int32) bool {
+// intervening success it logs the abort WARN and stops feeding. Returns how
+// many items it pushed, the denominator the failure count is measured against.
+func (s *Scheduler) feedHistory(ctx context.Context, work chan<- plex.HistoryItem, history []plex.HistoryItem, consecutiveErrors *atomic.Int32) (fedAll bool, fed int) {
 	for _, item := range history {
 		if ctx.Err() != nil {
-			return false
+			return false, fed
 		}
 		if n := consecutiveErrors.Load(); n >= maxConsecutiveErrors {
 			slog.Warn("scheduler: aborting history processing after consecutive failures",
 				"consecutive_errors", n)
-			return false
+			return false, fed
 		}
 		if item.Type != plex.TypeEpisode {
 			continue
@@ -364,21 +406,23 @@ func (s *Scheduler) feedHistory(ctx context.Context, work chan<- plex.HistoryIte
 		}
 		select {
 		case work <- item:
+			fed++
 		case <-ctx.Done():
-			return false
+			return false, fed
 		}
 	}
-	return true
+	return true, fed
 }
 
 // processHistoryItem replays one history item: it fetches the episode
 // through the user's client, to resolve its show and season, and hands it
 // to the Syncer's Reconcile. Success resets the shared error counter; a
-// fetch failure increments it.
+// fetch failure is recorded, which both the breaker and the pass summary read.
 func (s *Scheduler) processHistoryItem(
 	ctx context.Context,
 	item plex.HistoryItem,
-	consecutiveErrors, totalErrors *atomic.Int32,
+	consecutiveErrors *atomic.Int32,
+	faults *itemFaults,
 	passUnknown *sync.Map,
 ) {
 	userID := strconv.Itoa(int(item.AccountID))
@@ -394,8 +438,7 @@ func (s *Scheduler) processHistoryItem(
 	ep, fetchErr := userClient.Episode(ctx, plex.RatingKey(item.RatingKey))
 	if fetchErr != nil {
 		consecutiveErrors.Add(1)
-		totalErrors.Add(1)
-		slog.Debug("scheduler: skipping history item, fetch failed",
+		slog.Log(ctx, faults.record(fetchErr), "scheduler: skipping history item, fetch failed",
 			"key", textsafe.SanitizeSingleLine(item.RatingKey), "user", userID, "error", fetchErr)
 		return
 	}
@@ -442,9 +485,9 @@ func (s *Scheduler) processRecentlyAdded(ctx context.Context, sinceUnix int64) b
 	fedAll, fed := s.feedRecentlyAdded(ctx, work, sections, sinceUnix)
 	close(work)
 	wg.Wait()
-	if failed := tally.failed.Load(); failed > 0 && ctx.Err() == nil {
+	if failed, cause := tally.faults.summary(); failed > 0 && ctx.Err() == nil {
 		slog.Warn("scheduler: recently-added sweep incomplete, some episodes failed to fetch",
-			"failed_items", failed, "fed_items", fed)
+			"failed_items", failed, "fed_items", fed, "error", cause)
 	}
 	// Complete iff every non-ignored section was fed AND the sweep read at
 	// least one episode it fed: a pass that read none of them did none of
@@ -454,18 +497,16 @@ func (s *Scheduler) processRecentlyAdded(ctx context.Context, sinceUnix int64) b
 	return fedAll && readSomething && ctx.Err() == nil
 }
 
-// sweepTally is one recently-added pass's shared item accounting: every
-// failure for the pass summary, and the reads that succeeded, which the pass
+// sweepTally is one recently-added pass's shared item accounting: the per-item
+// read faults its summary reports, and the reads that succeeded, which the pass
 // verdict needs because a worker that returned on a cancelled context leaves
 // a fed item neither.
 type sweepTally struct {
-	failed atomic.Int32
+	faults itemFaults
 	read   atomic.Int32
 }
 
 func (t *sweepTally) success() { t.read.Add(1) }
-
-func (t *sweepTally) failure() { t.failed.Add(1) }
 
 // recentlyAddedWorker drains work until it closes, handling each
 // recently-added episode for all users. A failed metadata read feeds the pass
@@ -476,11 +517,9 @@ func (s *Scheduler) recentlyAddedWorker(ctx context.Context, work <-chan streams
 		if ctx.Err() != nil {
 			return
 		}
-		if s.processRecentlyAddedEpisode(ctx, &ep) {
+		if s.processRecentlyAddedEpisode(ctx, &ep, &tally.faults) {
 			tally.success()
-			continue
 		}
-		tally.failure()
 	}
 }
 
@@ -541,13 +580,12 @@ func feedEpisodes(ctx context.Context, work chan<- streams.Episode, episodes []s
 // user, from the admin reader's copy of it. Reports false when that read
 // failed, which the pass counts: a read carrying no rows says nothing about
 // the episode, so the sweep neither seeds it nor concludes it is gone.
-func (s *Scheduler) processRecentlyAddedEpisode(ctx context.Context, ep *streams.Episode) bool {
+func (s *Scheduler) processRecentlyAddedEpisode(ctx context.Context, ep *streams.Episode, faults *itemFaults) bool {
 	full, fetchErr := s.plex.Episode(ctx, plex.RatingKey(ep.RatingKey))
 	if fetchErr != nil {
-		// WARN: the section listing of this same pass returned the episode,
-		// so a read that cannot produce it is a fault, and the level the app
-		// installs by default must carry it.
-		slog.Warn("scheduler: failed to fetch recently added episode, not seeded",
+		// The section listing of this same pass returned the episode, so a read
+		// that cannot produce it is a fault the default level must carry.
+		slog.Log(ctx, faults.record(fetchErr), "scheduler: failed to fetch recently added episode, not seeded",
 			"key", textsafe.SanitizeSingleLine(ep.RatingKey), "error", fetchErr)
 		return false
 	}

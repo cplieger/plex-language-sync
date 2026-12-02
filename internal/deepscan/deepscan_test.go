@@ -265,11 +265,12 @@ func TestHistoryWorker_TrippedBreakerDrainsWithoutFetching(t *testing.T) {
 	work <- plex.HistoryItem{AccountID: 1, RatingKey: "2", Type: plex.TypeEpisode}
 	close(work)
 
-	var consecutiveErrors, totalErrors atomic.Int32
+	var consecutiveErrors atomic.Int32
+	var faults itemFaults
 	consecutiveErrors.Store(maxConsecutiveErrors) // the breaker has just tripped
 	var unknownUsers sync.Map
 
-	sched.historyWorker(t.Context(), work, &consecutiveErrors, &totalErrors, &unknownUsers)
+	sched.historyWorker(t.Context(), work, &consecutiveErrors, &faults, &unknownUsers)
 
 	if got := plx.Calls.Load(); got != 0 {
 		t.Errorf("historyWorker made %d Plex calls with the counter at the %d-error threshold; want 0 (drain, do not work)",
@@ -278,8 +279,8 @@ func TestHistoryWorker_TrippedBreakerDrainsWithoutFetching(t *testing.T) {
 	if got := len(work); got != 0 {
 		t.Errorf("historyWorker left %d items queued; want 0 (the drain is what releases the feeder)", got)
 	}
-	if got := totalErrors.Load(); got != 0 {
-		t.Errorf("totalErrors = %d after a drain-only pass; want 0 (no fetch was attempted, so nothing failed)", got)
+	if got, _ := faults.summary(); got != 0 {
+		t.Errorf("recorded faults = %d after a drain-only pass; want 0 (no fetch was attempted, so nothing failed)", got)
 	}
 }
 
@@ -308,7 +309,7 @@ func TestProcessRecentlyAddedEpisode_DedupSkipsProcessed(t *testing.T) {
 		},
 	)
 	ep := &streams.Episode{RatingKey: "100"}
-	sched.processRecentlyAddedEpisode(t.Context(), ep)
+	sched.processRecentlyAddedEpisode(t.Context(), ep, &itemFaults{})
 	// Dedup marks on success (after the fetch), so a fetch DOES occur on an
 	// already-deduped key (a redundant idempotent read); the guarantee is
 	// "not PROCESSED", not "not fetched". The CheckAndMark guard still skips
@@ -345,14 +346,14 @@ func TestProcessRecentlyAddedEpisode_TransientFetchFailureRetries(t *testing.T) 
 	ep := &streams.Episode{RatingKey: "100"}
 
 	// First pass: fetch fails transiently → not processed, key left unmarked.
-	sched.processRecentlyAddedEpisode(t.Context(), ep)
+	sched.processRecentlyAddedEpisode(t.Context(), ep, &itemFaults{})
 	if syncer.seedCalls.Load() != 0 {
 		t.Fatalf("processed despite a fetch failure; want 0")
 	}
 
 	// Recover: the key was never marked, so the retry processes the episode.
 	plx.EpisodeErr = nil
-	sched.processRecentlyAddedEpisode(t.Context(), ep)
+	sched.processRecentlyAddedEpisode(t.Context(), ep, &itemFaults{})
 	if got := syncer.seedCalls.Load(); got != 1 {
 		t.Errorf("retry after transient failure processed %d times; want 1 (key must not have been marked on failure)", got)
 	}
@@ -378,7 +379,7 @@ func TestProcessRecentlyAddedEpisode_SkipsIgnoredShow(t *testing.T) {
 		},
 	)
 	ep := &streams.Episode{RatingKey: "100", GrandparentRatingKey: "42"}
-	sched.processRecentlyAddedEpisode(t.Context(), ep)
+	sched.processRecentlyAddedEpisode(t.Context(), ep, &itemFaults{})
 	if syncer.seedCalls.Load() != 0 {
 		t.Errorf("SeedEpisode called when show should have been skipped")
 	}
@@ -404,7 +405,7 @@ func TestProcessRecentlyAddedEpisode_HappyPathDelegates(t *testing.T) {
 		},
 	)
 	ep := &streams.Episode{RatingKey: "100", GrandparentRatingKey: "42"}
-	sched.processRecentlyAddedEpisode(t.Context(), ep)
+	sched.processRecentlyAddedEpisode(t.Context(), ep, &itemFaults{})
 	if syncer.seedCalls.Load() != 1 {
 		t.Errorf("SeedEpisode called %d times; want 1", syncer.seedCalls.Load())
 	}
@@ -973,7 +974,7 @@ func TestProcessRecentlyAddedEpisode_GenericFetchErrorSkipsSync(t *testing.T) {
 	)
 	ep := &streams.Episode{RatingKey: "100"}
 	out := captureSlog(t, func() {
-		sched.processRecentlyAddedEpisode(t.Context(), ep)
+		sched.processRecentlyAddedEpisode(t.Context(), ep, &itemFaults{})
 	})
 	if syncer.seedCalls.Load() != 0 {
 		t.Errorf("SeedEpisode called %d times after fetch error; want 0", syncer.seedCalls.Load())
@@ -1005,7 +1006,7 @@ func TestProcessRecentlyAddedEpisode_EmptyAnswerSkipsSyncAndLogs(t *testing.T) {
 	)
 	ep := &streams.Episode{RatingKey: "404"}
 	out := captureSlog(t, func() {
-		ok := sched.processRecentlyAddedEpisode(t.Context(), ep)
+		ok := sched.processRecentlyAddedEpisode(t.Context(), ep, &itemFaults{})
 		if ok {
 			t.Error("processRecentlyAddedEpisode = true on a zero-row answer, want false so the pass counts the failure")
 		}
@@ -1160,6 +1161,105 @@ func TestProcessRecentlyAdded_FailedReadsDoNotStopTheSweep(t *testing.T) {
 			t.Errorf("SeedEpisode called %d times; want 1 (the readable episode of the later section)", got)
 		}
 	})
+}
+
+// countLogLines returns how many captured lines report msg at level.
+func countLogLines(out, level, msg string) int {
+	return strings.Count(out, `level=`+level+` msg="`+msg+`"`)
+}
+
+// logLineWith returns the first captured line reporting msg, so an assertion
+// reads that line's own attributes instead of the whole log.
+func logLineWith(t *testing.T, out, msg string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.Contains(line, `msg="`+msg+`"`) {
+			return line
+		}
+	}
+	t.Fatalf("no log line reports %q; log: %q", msg, out)
+	return ""
+}
+
+// TestProcessRecentlyAdded_PerItemWarnsAreBoundedOnAFailingWindow pins what a
+// dead server's sweep emits: over a window where every by-key read fails, the
+// first maxItemFaultWarns failures are reported at WARN, the level the default
+// configuration emits, and every later one at DEBUG. Both halves matter — a
+// wrong base URL must reach an operator while the pass is still running, and
+// the size of the window must not turn into one warning per episode. Not
+// parallel: captureSlog mutates the process-global default logger.
+func TestProcessRecentlyAdded_PerItemWarnsAreBoundedOnAFailingWindow(t *testing.T) {
+	const perSection = 25
+	sections := []plex.Section{{Key: "1", Title: "TV"}, {Key: "2", Title: "Anime"}}
+	listed := make(map[string][]streams.Episode, len(sections))
+	for _, section := range sections {
+		eps := make([]streams.Episode, 0, perSection)
+		for i := range perSection {
+			eps = append(eps, streams.Episode{RatingKey: section.Key + "-" + strconv.Itoa(i)})
+		}
+		listed[section.Key] = eps
+	}
+	plx := &fakeapi.Plex{
+		Sections:           sections,
+		RecentlyAddedBySec: listed,
+		EpisodeErr:         errors.New("connect: connection refused"),
+	}
+	sched := New(
+		Config{Enable: true},
+		&Deps{
+			Plex:       plx,
+			Cache:      fakeapi.NewCache(),
+			UserClient: func(_ string) EpisodeReader { return plx },
+			Sync:       &fakeSyncer{},
+			SaveCache:  nil,
+		},
+	)
+
+	out := captureSlog(t, func() {
+		sched.processRecentlyAdded(t.Context(), time.Now().Unix())
+	})
+
+	const perItem = "scheduler: failed to fetch recently added episode, not seeded"
+	window := perSection * len(sections)
+	if got := countLogLines(out, "WARN", perItem); got != maxItemFaultWarns {
+		t.Errorf("per-item WARN lines = %d over a %d-episode all-failing window; want %d (the whole pass budget)",
+			got, window, maxItemFaultWarns)
+	}
+	if got, want := countLogLines(out, "DEBUG", perItem), window-maxItemFaultWarns; got != want {
+		t.Errorf("per-item DEBUG lines = %d; want %d (every failure past the WARN budget, none dropped)", got, want)
+	}
+}
+
+// TestProcessRecentlyAdded_DegradedSweepNamesItsCause pins that the sweep's
+// aggregate line carries why it degraded and not only how much: with the
+// per-item detail bounded, the summary is where an operator reads the cause.
+// Not parallel: captureSlog mutates the process-global default logger.
+func TestProcessRecentlyAdded_DegradedSweepNamesItsCause(t *testing.T) {
+	const cause = "connect: connection refused"
+	plx := &fakeapi.Plex{
+		Sections:           []plex.Section{{Key: "1", Title: "TV"}},
+		RecentlyAddedBySec: map[string][]streams.Episode{"1": {{RatingKey: "500"}, {RatingKey: "501"}}},
+		EpisodeErr:         errors.New(cause),
+	}
+	sched := New(
+		Config{Enable: true},
+		&Deps{
+			Plex:       plx,
+			Cache:      fakeapi.NewCache(),
+			UserClient: func(_ string) EpisodeReader { return plx },
+			Sync:       &fakeSyncer{},
+			SaveCache:  nil,
+		},
+	)
+
+	out := captureSlog(t, func() {
+		sched.processRecentlyAdded(t.Context(), time.Now().Unix())
+	})
+
+	line := logLineWith(t, out, "scheduler: recently-added sweep incomplete, some episodes failed to fetch")
+	if !strings.Contains(line, `error="`+cause+`"`) {
+		t.Errorf("aggregate WARN carries no cause, so the counts are a dead end; line: %q", line)
+	}
 }
 
 // blockingDeepAnalysisPlex wraps fakeapi.Plex and makes the first History call
@@ -1587,20 +1687,19 @@ func TestScheduler_ContextCanceledFetchIsDebugNotWarn(t *testing.T) {
 }
 
 // TestProcessRecentHistory_PartialItemFailureWarnsWithCounts pins the aggregate
-// replay-incomplete WARN on the history path: when some history items fail their
-// per-user Episode fetch (below the circuit-breaker threshold, so the pass runs
-// to completion), processRecentHistory emits one WARN reporting failed/total item
-// counts. This mirrors the recently-added path's
-// TestFeedRecentlyAdded_PartialSectionFailureWarnsWithCounts; the history-path
-// WARN has no assertion pinning its key + attributes. A single worker
-// makes failed_items deterministic and keeps the consecutive-error total (3)
-// below maxConsecutiveErrors (5), so the breaker never trips and all items are
-// processed. Not parallel: captureSlog mutates the process-global default logger.
+// replay-incomplete WARN: each of its three counts must be readable on its own,
+// so the window holds two movies the replay never feeds and a line collapsing
+// the fed count onto the window count cannot pass. A single worker makes the
+// counts deterministic and keeps the consecutive-error total (3) below
+// maxConsecutiveErrors (5), so every fed item is processed. Not parallel:
+// captureSlog mutates the process-global default logger.
 func TestProcessRecentHistory_PartialItemFailureWarnsWithCounts(t *testing.T) {
 	items := []plex.HistoryItem{
 		{RatingKey: "1", Type: "episode"},
 		{RatingKey: "2", Type: "episode"},
 		{RatingKey: "3", Type: "episode"},
+		{RatingKey: "4", Type: "movie"},
+		{RatingKey: "5", Type: "movie"},
 	}
 	plx := &fakeapi.Plex{HistoryItems: items, EpisodeErr: errors.New("fetch boom")}
 	sched := New(
@@ -1621,13 +1720,91 @@ func TestProcessRecentHistory_PartialItemFailureWarnsWithCounts(t *testing.T) {
 		t.Errorf("missing aggregate replay-incomplete WARN on partial item failure; log: %q", out)
 	}
 	if !strings.Contains(out, "failed_items=3") {
-		t.Errorf("aggregate WARN must report failed_items=3; log: %q", out)
+		t.Errorf("aggregate WARN must report failed_items=3 (the episodes whose fetch failed); log: %q", out)
 	}
-	if !strings.Contains(out, "window_items=3") {
-		t.Errorf("aggregate WARN must report window_items=3; log: %q", out)
+	if !strings.Contains(out, "fed_items=3") {
+		t.Errorf("aggregate WARN must report fed_items=3 (the episodes fed to workers), so the failures have a denominator; log: %q", out)
+	}
+	if !strings.Contains(out, "window_items=5") {
+		t.Errorf("aggregate WARN must report window_items=5 (the whole fetched window); log: %q", out)
 	}
 	if strings.Contains(out, "total_items") {
 		t.Errorf("the replay's denominator must be window_items, not the ambiguous total_items; log: %q", out)
+	}
+}
+
+// TestProcessRecentHistory_DegradedPassNamesItsCause pins that the replay's
+// aggregate line carries why it degraded and not only how much: with the
+// per-item detail bounded, the summary is where an operator reads the cause.
+// Not parallel: captureSlog mutates the process-global default logger.
+func TestProcessRecentHistory_DegradedPassNamesItsCause(t *testing.T) {
+	const cause = "401 Unauthorized"
+	items := []plex.HistoryItem{
+		{RatingKey: "1", Type: plex.TypeEpisode},
+		{RatingKey: "2", Type: plex.TypeEpisode},
+	}
+	plx := &fakeapi.Plex{HistoryItems: items, EpisodeErr: errors.New(cause)}
+	sched := New(
+		Config{Enable: true},
+		&Deps{
+			Plex:       plx,
+			Cache:      fakeapi.NewCache(),
+			UserClient: func(_ string) EpisodeReader { return plx },
+			Sync:       &fakeSyncer{},
+			SaveCache:  nil,
+		},
+	)
+	sched.workers = 1
+
+	out := captureSlog(t, func() {
+		sched.processRecentHistory(t.Context(), time.Now().Unix())
+	})
+
+	line := logLineWith(t, out, "scheduler: recent-history replay incomplete, some items failed to fetch")
+	if !strings.Contains(line, `error="`+cause+`"`) {
+		t.Errorf("aggregate WARN carries no cause, so the counts are a dead end; line: %q", line)
+	}
+}
+
+// TestProcessRecentHistory_PerItemWarnsAreBoundedOnAFailingWindow pins the
+// replay's answer to the sweep's question, which must be the same answer: over a
+// window where every per-user read fails, the first maxItemFaultWarns failures
+// are reported at WARN, the level the default configuration emits, and every
+// later one at DEBUG. The breaker caps how many items such a pass reaches, so
+// only the WARN budget is exact here; what matters is that the cause reaches the
+// default level at once and cannot scale with the window. Not parallel:
+// captureSlog mutates the process-global default logger.
+func TestProcessRecentHistory_PerItemWarnsAreBoundedOnAFailingWindow(t *testing.T) {
+	items := make([]plex.HistoryItem, 100)
+	for i := range items {
+		items[i] = plex.HistoryItem{AccountID: 1, RatingKey: strconv.Itoa(i), Type: plex.TypeEpisode}
+	}
+	plx := &fakeapi.Plex{HistoryItems: items, EpisodeErr: errors.New("connect: connection refused")}
+	sched := New(
+		Config{Enable: true},
+		&Deps{
+			Plex:       plx,
+			Cache:      fakeapi.NewCache(),
+			UserClient: func(_ string) EpisodeReader { return plx },
+			Sync:       &fakeSyncer{},
+			SaveCache:  nil,
+		},
+	)
+	sched.workers = 1
+
+	out := captureSlog(t, func() {
+		sched.processRecentHistory(t.Context(), time.Now().Unix())
+	})
+
+	const perItem = "scheduler: skipping history item, fetch failed"
+	if got := countLogLines(out, "WARN", perItem); got != maxItemFaultWarns {
+		t.Errorf("per-item WARN lines = %d over a 100-item all-failing window; want %d (the whole pass budget)",
+			got, maxItemFaultWarns)
+	}
+	// The breaker stops the replay once maxConsecutiveErrors failures are
+	// recorded, so at least that many minus the WARN budget went to DEBUG.
+	if got, atLeast := countLogLines(out, "DEBUG", perItem), maxConsecutiveErrors-maxItemFaultWarns; got < atLeast {
+		t.Errorf("per-item DEBUG lines = %d; want at least %d (the failures past the WARN budget, none dropped)", got, atLeast)
 	}
 }
 
@@ -2056,7 +2233,7 @@ func TestDeepscanLogs_sanitizePlexValues(t *testing.T) {
 			Plex: plx, Cache: fakeapi.NewCache(), Sync: &fakeSyncer{},
 			UserClient: func(string) EpisodeReader { return plx },
 		})
-		sched.processRecentlyAddedEpisode(t.Context(), &streams.Episode{RatingKey: hostile})
+		sched.processRecentlyAddedEpisode(t.Context(), &streams.Episode{RatingKey: hostile}, &itemFaults{})
 		if !rec.HasAttr("scheduler: failed to fetch recently added episode", "key", want) {
 			t.Errorf("key was not logged as %q: %v", want, rec.Records())
 		}
