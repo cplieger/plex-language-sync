@@ -288,7 +288,7 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 // reportable failures the Warn budget maxItemFaultWarns bounds. Shared across
 // the workers of a pass.
 type itemFaults struct {
-	first error
+	cause error
 	mu    sync.Mutex
 	count int32
 	warns int32
@@ -307,8 +307,8 @@ func (f *itemFaults) record(err error) slog.Level {
 	defer f.mu.Unlock()
 	f.count++
 	cancelled := errors.Is(err, context.Canceled)
-	if f.first == nil || (!cancelled && errors.Is(f.first, context.Canceled)) {
-		f.first = err
+	if f.cause == nil || (!cancelled && errors.Is(f.cause, context.Canceled)) {
+		f.cause = err
 	}
 	if cancelled {
 		return slog.LevelDebug
@@ -320,12 +320,13 @@ func (f *itemFaults) record(err error) slog.Level {
 	return slog.LevelDebug
 }
 
-// summary returns the failure count and the first error, for the pass's
-// aggregate line. The error is nil only when the count is zero.
+// summary returns the failure count and the cause the pass reports, for the
+// pass's aggregate line: a real fault in preference to a cancellation, and the
+// first of several real faults. The error is nil only when the count is zero.
 func (f *itemFaults) summary() (int32, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.count, f.first
+	return f.count, f.cause
 }
 
 // processRecentHistory hands each item of the last window of play history
@@ -361,9 +362,9 @@ func (s *Scheduler) processRecentHistory(ctx context.Context, sinceUnix int64) (
 	fedAll, fed := s.feedHistory(ctx, work, history, &consecutiveErrors, &faults)
 	close(work)
 	wg.Wait()
-	// A degraded replay is visible at WARN with the cause of its first
-	// failure: counts alone leave whoever is paged unable to tell a rejected
-	// per-user token from a deleted item. The ctx.Err()==nil guard keeps
+	// A degraded replay is visible at WARN with the cause the pass reports, a
+	// real fault where it has one: counts alone leave whoever is paged unable
+	// to tell a rejected per-user token from a deleted item. The ctx.Err()==nil guard keeps
 	// in-flight context.Canceled fetches on shutdown from raising a false alarm.
 	if n, cause := faults.summary(); n > 0 && ctx.Err() == nil {
 		slog.Warn("scheduler: recent-history replay incomplete, some items failed to fetch",

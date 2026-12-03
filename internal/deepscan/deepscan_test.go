@@ -1308,6 +1308,23 @@ func (p *cancelThenFaultPlex) Episode(_ context.Context, _ plex.RatingKey) (*str
 	return nil, p.fault
 }
 
+// twoFaultPlex wraps fakeapi.Plex and answers its first Episode call with first
+// and every later one with second, the seam a test needs to tell two genuine
+// faults of the same pass apart.
+type twoFaultPlex struct {
+	*fakeapi.Plex
+	first  error
+	second error
+	seen   atomic.Int64
+}
+
+func (p *twoFaultPlex) Episode(_ context.Context, _ plex.RatingKey) (*streams.Episode, error) {
+	if p.seen.Add(1) == 1 {
+		return nil, p.first
+	}
+	return nil, p.second
+}
+
 // TestScheduler_CanceledItemReadIsDebugAndSpendsNoBudget pins the per-item half
 // of the shutdown log contract that TestScheduler_ContextCanceledFetchIsDebugNotWarn
 // pins for the window fetches: a read failing because the pass was cancelled is
@@ -1463,11 +1480,13 @@ func TestProcessRecentHistory_CancelledReadCountsAsAFailedItem(t *testing.T) {
 	})
 }
 
-// TestScheduler_MixedPassNamesTheRealFault pins which cause the two lines an
+// TestScheduler_MixedPassNamesTheRealFault pins which cause the three lines an
 // operator is paged with name when one pass files both a cancelled read and a
 // genuine fault: the fault, because a cancellation is the one failure this
 // design classifies as not worth paging about, so letting it hold the cause
 // slot leaves the failure that degraded the pass on the per-item lines alone.
+// A second genuine fault does not move the cause either, so the line names the
+// same error for the whole pass.
 // Not parallel: captureSlog mutates the process-global default logger.
 func TestScheduler_MixedPassNamesTheRealFault(t *testing.T) {
 	const fault = "connect: connection refused"
@@ -1536,6 +1555,75 @@ func TestScheduler_MixedPassNamesTheRealFault(t *testing.T) {
 		line := logLineWith(t, out, "scheduler: aborting history processing after consecutive failures")
 		if !strings.Contains(line, `error="`+fault+`"`) {
 			t.Errorf("breaker-abort WARN names the cancelled read rather than the fault that tripped it; line: %q", line)
+		}
+	})
+
+	t.Run("the replay aggregate names the fault", func(t *testing.T) {
+		// 3 failures < breaker threshold (5), so the pass degrades without
+		// aborting and the aggregate WARN is the line an operator reads.
+		items := []plex.HistoryItem{
+			{RatingKey: "1", Type: plex.TypeEpisode},
+			{RatingKey: "2", Type: plex.TypeEpisode},
+			{RatingKey: "3", Type: plex.TypeEpisode},
+		}
+		plx := &cancelThenFaultPlex{
+			Plex:        &fakeapi.Plex{HistoryItems: items},
+			fault:       errors.New(fault),
+			cancelReads: 1,
+		}
+		sched := New(
+			Config{Enable: true},
+			&Deps{
+				Plex:       plx,
+				Cache:      fakeapi.NewCache(),
+				UserClient: func(_ string) EpisodeReader { return plx },
+				Sync:       &fakeSyncer{},
+				SaveCache:  nil,
+			},
+		)
+		sched.workers = 1 // serial -> the cancelled read is the first one
+
+		out := captureSlog(t, func() {
+			sched.processRecentHistory(t.Context(), time.Now().Unix())
+		})
+
+		line := logLineWith(t, out, "scheduler: recent-history replay incomplete, some items failed to fetch")
+		if !strings.Contains(line, `error="`+fault+`"`) {
+			t.Errorf("aggregate WARN names the cancelled read over the fault that degraded the pass; line: %q", line)
+		}
+	})
+
+	t.Run("a second fault does not displace the first", func(t *testing.T) {
+		const first = "401 Unauthorized"
+		items := []plex.HistoryItem{
+			{RatingKey: "1", Type: plex.TypeEpisode},
+			{RatingKey: "2", Type: plex.TypeEpisode},
+			{RatingKey: "3", Type: plex.TypeEpisode},
+		}
+		plx := &twoFaultPlex{
+			Plex:   &fakeapi.Plex{HistoryItems: items},
+			first:  errors.New(first),
+			second: errors.New(fault),
+		}
+		sched := New(
+			Config{Enable: true},
+			&Deps{
+				Plex:       plx,
+				Cache:      fakeapi.NewCache(),
+				UserClient: func(_ string) EpisodeReader { return plx },
+				Sync:       &fakeSyncer{},
+				SaveCache:  nil,
+			},
+		)
+		sched.workers = 1 // serial -> the first fault is filed first
+
+		out := captureSlog(t, func() {
+			sched.processRecentHistory(t.Context(), time.Now().Unix())
+		})
+
+		line := logLineWith(t, out, "scheduler: recent-history replay incomplete, some items failed to fetch")
+		if !strings.Contains(line, `error="`+first+`"`) {
+			t.Errorf("aggregate WARN reports the last fault, so the cause moves while the pass runs; line: %q", line)
 		}
 	})
 }
