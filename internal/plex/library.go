@@ -23,23 +23,12 @@ func (c *Client) ShowSections(ctx context.Context) ([]Section, error) {
 }
 
 // Episode fetches episode (or any library item) metadata by rating key.
-// Returns ErrNotFound when the server answers 404, and ErrEmptyAnswer when
-// the read succeeds and carries no rows, which is not a claim the item is
-// missing. /library/metadata/{key} is type-agnostic; ShowMetadata wraps this
-// variant for show-level lookups.
+// The library validates the key, builds the single-item path and returns
+// the row carrying that key; an answer that does not hold it is its
+// *plexapi.UnknownAnswerError, which says this server did not answer for
+// the key, never that the item is gone.
 func (c *Client) Episode(ctx context.Context, rk RatingKey) (*streams.Episode, error) {
-	path, err := plexapi.MetadataPath(rk)
-	if err != nil {
-		return nil, err
-	}
-	eps, err := c.fetchMetadata[streams.Episode](ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	if len(eps) == 0 {
-		return nil, ErrEmptyAnswer
-	}
-	return &eps[0], nil
+	return c.fetchByKey[streams.Episode](ctx, rk)
 }
 
 // ShowEpisodes returns every episode in a show (allLeaves).
@@ -61,24 +50,11 @@ func (c *Client) SeasonEpisodes(ctx context.Context, rk RatingKey) ([]streams.Ep
 }
 
 // ShowMetadata fetches the show-level metadata (labels) for a show.
-// Returns ErrNotFound on a 404, and ErrEmptyAnswer when the read succeeds
-// and carries no rows. /library/metadata/{key} returns whatever type the key
-// points to, so this delegates to the same endpoint as Episode but decodes
-// into *Show: a show response has no Media/Part/Stream, and its one consumer
-// reads only Label.
+// /library/metadata/{key} returns whatever type the key points to, so this
+// is Episode's read decoded into *Show: a show response has no
+// Media/Part/Stream, and its one consumer reads only Label.
 func (c *Client) ShowMetadata(ctx context.Context, rk RatingKey) (*Show, error) {
-	path, err := plexapi.MetadataPath(rk)
-	if err != nil {
-		return nil, err
-	}
-	shows, err := c.fetchMetadata[Show](ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	if len(shows) == 0 {
-		return nil, ErrEmptyAnswer
-	}
-	return &shows[0], nil
+	return c.fetchByKey[Show](ctx, rk)
 }
 
 // RecentlyAdded fetches recently added episodes from a library section,

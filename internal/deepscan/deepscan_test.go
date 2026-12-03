@@ -1016,14 +1016,13 @@ func TestProcessRecentlyAddedEpisode_GenericFetchErrorSkipsSync(t *testing.T) {
 	}
 }
 
-// TestProcessRecentlyAddedEpisode_EmptyAnswerSkipsSyncAndLogs pins the
-// zero-row contract: an answer carrying no rows says nothing about the
+// TestProcessRecentlyAddedEpisode_UnknownAnswerSkipsSyncAndLogs pins what an
+// answer that did not carry the episode may do: it says nothing about the
 // episode, so the sweep skips it like any other unreadable item AND reports
-// it at the level the default configuration emits, where it once stayed
-// silent on the belief the episode had vanished. Not parallel: captureSlog
+// it at the level the default configuration emits. Not parallel: captureSlog
 // mutates the process-global default logger.
-func TestProcessRecentlyAddedEpisode_EmptyAnswerSkipsSyncAndLogs(t *testing.T) {
-	plx := &fakeapi.Plex{} // no EpisodeByKey entry -> Episode returns plex.ErrEmptyAnswer
+func TestProcessRecentlyAddedEpisode_UnknownAnswerSkipsSyncAndLogs(t *testing.T) {
+	plx := &fakeapi.Plex{} // no EpisodeByKey entry, so the read answers for no key
 	c := fakeapi.NewCache()
 	syncer := &fakeSyncer{}
 	sched := New(
@@ -1040,32 +1039,31 @@ func TestProcessRecentlyAddedEpisode_EmptyAnswerSkipsSyncAndLogs(t *testing.T) {
 	out := captureSlog(t, func() {
 		ok := sched.processRecentlyAddedEpisode(t.Context(), ep, &itemFaults{})
 		if ok {
-			t.Error("processRecentlyAddedEpisode = true on a zero-row answer, want false so the pass counts the failure")
+			t.Error("processRecentlyAddedEpisode = true on an answer without the episode, want false so the pass counts the failure")
 		}
 	})
 	if syncer.seedCalls.Load() != 0 {
-		t.Errorf("SeedEpisode called %d times after a zero-row answer; want 0", syncer.seedCalls.Load())
+		t.Errorf("SeedEpisode called %d times after an answer without the episode; want 0", syncer.seedCalls.Load())
 	}
 	if !strings.Contains(out, `level=WARN msg="scheduler: failed to fetch recently added episode, not seeded"`) {
-		t.Errorf("a zero-row answer must be reported at WARN; log: %q", out)
+		t.Errorf("an answer without the episode must be reported at WARN; log: %q", out)
 	}
 	if strings.Contains(out, "no longer") || strings.Contains(out, "gone") {
 		t.Errorf("the report must not claim the episode is absent; log: %q", out)
 	}
 }
 
-// TestProcessRecentlyAdded_AllZeroRowAnswersIsIncomplete pins the pass
-// verdict a zero-row sweep must produce: every episode of the window
-// answering with no rows means the sweep did none of its work, so it reports
-// complete=false (the field PlexLanguageSyncDeepScanStalled reads) and the
-// aggregate WARN carries the counts. Not parallel: captureSlog mutates the
-// process-global default logger.
-func TestProcessRecentlyAdded_AllZeroRowAnswersIsIncomplete(t *testing.T) {
+// TestProcessRecentlyAdded_AllUnknownAnswersIsIncomplete pins the pass
+// verdict a sweep must produce when no episode of the window came back: it
+// did none of its work, so it reports complete=false (the field
+// PlexLanguageSyncDeepScanStalled reads) and the aggregate WARN carries the
+// counts. Not parallel: captureSlog mutates the process-global default logger.
+func TestProcessRecentlyAdded_AllUnknownAnswersIsIncomplete(t *testing.T) {
 	var listed []streams.Episode
 	for i := range maxConsecutiveErrors + 2 {
 		listed = append(listed, streams.Episode{RatingKey: strconv.Itoa(500 + i)})
 	}
-	// No EpisodeByKey entries, so every by-key read answers with no rows.
+	// No EpisodeByKey entries, so no by-key read answers for its key.
 	plx := &fakeapi.Plex{
 		Sections:           []plex.Section{{Key: "1", Title: "TV"}},
 		RecentlyAddedBySec: map[string][]streams.Episode{"1": listed},

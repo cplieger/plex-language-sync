@@ -7,26 +7,12 @@ package plex
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/plexapi/v3"
 )
-
-// ErrNotFound is the library's 404 sentinel, re-exported so callers can
-// use errors.Is(err, plex.ErrNotFound).
-var ErrNotFound = plexapi.ErrNotFound
-
-// ErrEmptyAnswer reports that a by-key read succeeded and decoded zero
-// rows. It does NOT mean the item is gone: a wrong base URL, a section
-// unmounted mid-sync and a different Plex server all answer a by-key read
-// in this exact shape (200, envelope, no Metadata). A caller may retry it
-// or leave the item alone, never destroy state keyed on it. Standalone
-// rather than wrapping ErrNotFound, so errors.Is cannot hand it to a
-// caller's 404 branch.
-var ErrEmptyAnswer = errors.New("plex: read succeeded but carried no rows")
 
 // HTTPStatusError is the library's non-200 error, aliased so the startup
 // fatal-vs-transient classifier matches it with errors.As.

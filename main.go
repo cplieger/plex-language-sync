@@ -41,6 +41,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 	"github.com/cplieger/plex-language-sync/internal/users"
+	"github.com/cplieger/plexapi/v3"
 )
 
 // Compile-time assertion that the real client satisfies the per-user surface
@@ -520,20 +521,26 @@ func startupBackoff(attempt int) time.Duration {
 }
 
 // isFatalStartupError reports whether an initial Plex connect/admin-resolve
-// error is a configuration or authentication problem that will not resolve
-// without operator action (so run() should exit) rather than a transient
-// connectivity failure (so run() should start degraded and keep retrying). A
-// Plex status the library's IsTransient does not report (a bad token, another
-// 4xx, or a 5xx whose answer repeats, such as 501), a 404 (wrong server), and a
-// TLS failure httpclient.CauseOf names (a certificate, a fatal alert or a
-// plain-HTTP answer) are fatal; dial/DNS/timeout errors and transient statuses
-// are not.
+// error is a configuration problem that will not resolve without operator
+// action (so run() should exit) rather than a transient connectivity
+// failure (so run() should start degraded and keep retrying). Fatal: a
+// status or an answer the library's IsTransient does not report (a bad
+// token, a 404 nothing Plex answered, a repeating 5xx such as 501, an
+// answer carrying no Plex envelope), a server not serving the identity
+// route, and a TLS failure httpclient.CauseOf names.
 func isFatalStartupError(err error) bool {
 	if statusErr, ok := errors.AsType[*plex.HTTPStatusError](err); ok {
 		return !statusErr.IsTransient()
 	}
-	// 404 on the identity endpoint: reached Plex, wrong server.
-	if errors.Is(err, plex.ErrNotFound) {
+	// A startup read whose answer carried no MediaContainer: a non-Plex
+	// origin or a wrong base URL answered, and the same origin answers the
+	// same way, so the library reports it not transient.
+	if answer, ok := errors.AsType[*plexapi.UnknownAnswerError](err); ok {
+		return !answer.IsTransient()
+	}
+	// The identity route is GET /: a Plex server that does not serve it is
+	// not one this app can read, which no retry changes.
+	if errors.Is(err, plexapi.ErrRouteNotServed) {
 		return true
 	}
 	// TLS misconfiguration (e.g. a self-signed cert without PLEX_CA_CERT_PATH)

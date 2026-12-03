@@ -157,7 +157,10 @@ func (r *applyRun) write(ctx context.Context, ep *streams.Episode, part int) (bo
 
 // put sends want's PUTs on got.PartID, updating got's ids as each is
 // accepted. On a failed request it returns the log message for it, with
-// changed telling whether an earlier PUT was accepted.
+// changed telling whether an earlier PUT was accepted. A 404 on a part
+// write is the library's unknown answer: the write did not land, which is
+// no evidence the part or the episode is gone, so it is reported against
+// the episode and nothing re-sends it within the pass.
 func (r *applyRun) put(ctx context.Context, ep *streams.Episode, want *selection, got *streams.Applied) (changed bool, msg string, err error) {
 	if changed, msg, err = r.putAudio(ctx, ep, want, got); err != nil {
 		return changed, msg, err
