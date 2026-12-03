@@ -41,6 +41,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/testsupport/plexclient"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 	"github.com/cplieger/plex-language-sync/internal/users"
+	"github.com/cplieger/plexapi/v3"
 )
 
 // ---------------------------------------------------------------------------
@@ -1679,7 +1680,10 @@ func TestIsFatalStartupError(t *testing.T) {
 		{"a repeating 501 is fatal", &plex.HTTPStatusError{Code: 501, Status: "501 Not Implemented", Method: "GET", Path: "/"}, true},
 		{"429 rate limited is transient", &plex.HTTPStatusError{Code: 429, Status: "429 Too Many Requests", Method: "GET", Path: "/"}, false},
 		{"408 request timeout is transient", &plex.HTTPStatusError{Code: 408, Status: "408 Request Timeout", Method: "GET", Path: "/"}, false},
-		{"not found (wrong server) is fatal", fmt.Errorf("connecting to plex server: %w", plex.ErrNotFound), true},
+		{"an identity route this server does not serve is fatal", fmt.Errorf("connecting to plex server: %w", plexapi.ErrRouteNotServed), true},
+		{"a 404 nothing Plex answered is fatal", &plex.HTTPStatusError{Code: 404, Status: "404 Not Found", Method: "GET", Path: "/"}, true},
+		{"a 200 answer the library does not call transient is fatal", fmt.Errorf("connecting to plex server: %w", &plexapi.UnknownAnswerError{Method: "GET", Path: "/", Code: 200}), true},
+		{"a 404 read the library calls transient is not fatal", fmt.Errorf("connecting to plex server: %w", &plexapi.UnknownAnswerError{Method: "GET", Path: "/", Code: 404}), false},
 		{"unknown CA is fatal", fmt.Errorf("connecting to plex server: %w", &url.Error{Op: "Get", URL: "https://plex:32400/", Err: x509.UnknownAuthorityError{}}), true},
 		{"cert verification error is fatal", fmt.Errorf("connecting to plex server: %w", &url.Error{Op: "Get", URL: "https://plex:32400/", Err: &tls.CertificateVerificationError{Err: errors.New("x509: certificate has expired or is not yet valid")}}), true},
 		{"a peer that does not speak TLS is fatal", fmt.Errorf("connecting to plex server: %w", &url.Error{Op: "Get", URL: "https://plex:32400/", Err: tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}}), true},

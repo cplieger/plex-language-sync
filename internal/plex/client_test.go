@@ -181,7 +181,7 @@ func TestDoJSON_HappyPath(t *testing.T) {
 	}
 }
 
-func TestDoJSON_Returns404AsErrNotFound(t *testing.T) {
+func TestDoJSON_NotFoundWithoutPlexMarkerIsConfigError(t *testing.T) {
 	t.Parallel()
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -189,8 +189,27 @@ func TestDoJSON_Returns404AsErrNotFound(t *testing.T) {
 	})
 	var out struct{}
 	err := c.Get(t.Context(), "/missing", &out)
-	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("get() error = %v, want ErrNotFound", err)
+	if !plexapi.IsConfigError(err) {
+		t.Errorf("Get() on a 404 carrying no X-Plex-Protocol = %v, want a configuration fault: something that is not this Plex server answered", err)
+	}
+	if errors.Is(err, plexapi.ErrRouteNotServed) {
+		t.Errorf("Get() error = %v, want it separable from an unserved route, which a degradation arm swallows", err)
+	}
+}
+
+func TestDoJSON_NotFoundWithPlexMarkerIsRouteNotServed(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Plex-Protocol", "1.0")
+		w.WriteHeader(http.StatusNotFound)
+	})
+	var out struct{}
+	err := c.Get(t.Context(), "/missing", &out)
+	if !errors.Is(err, plexapi.ErrRouteNotServed) {
+		t.Errorf("Get() on a 404 Plex wrote = %v, want ErrRouteNotServed", err)
+	}
+	if plexapi.IsConfigError(err) {
+		t.Errorf("Get() error = %v, want it separable from a 404 nothing Plex answered", err)
 	}
 }
 
@@ -201,8 +220,11 @@ func TestDoJSON_NonOKStatusReturnsError(t *testing.T) {
 	})
 	var out struct{}
 	err := c.Get(t.Context(), "/boom", &out)
-	if err == nil || errors.Is(err, ErrNotFound) {
-		t.Errorf("get() error = %v, want non-nil non-ErrNotFound", err)
+	if err == nil {
+		t.Fatal("get() on a 500 returned no error")
+	}
+	if plexapi.IsConfigError(err) {
+		t.Errorf("get() error = %v, want a 500 separable from a configuration fault", err)
 	}
 }
 
@@ -264,32 +286,69 @@ func TestEpisode_InvalidRatingKey(t *testing.T) {
 	}
 }
 
-func TestEpisode_EmptyAnswer(t *testing.T) {
+// The library decodes the row carrying the asked key, so every answer that
+// does not hold it is an unknown answer: this server did not answer for the
+// key, which is not a claim the episode is gone.
+func TestEpisode_AnswerWithoutTheAskedKey(t *testing.T) {
 	t.Parallel()
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[]}}`))
-	})
-	_, err := c.Episode(t.Context(), RatingKey("123"))
-	if !errors.Is(err, ErrEmptyAnswer) {
-		t.Errorf("Episode() on empty Metadata = %v, want ErrEmptyAnswer", err)
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"an envelope listing no row", `{"MediaContainer":{"Metadata":[]}}`},
+		{"a row carrying another key", `{"MediaContainer":{"Metadata":[{"ratingKey":"999","title":"Other show"}]}}`},
+		{"no envelope at all", `{}`},
+		{"an empty body", ``},
 	}
-	if errors.Is(err, ErrNotFound) {
-		t.Errorf("Episode() on empty Metadata = %v, which a caller's 404 branch would read as absence", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			})
+			ep, err := c.Episode(t.Context(), RatingKey("123"))
+			if ep != nil {
+				t.Errorf("Episode() = %+v, want no episode: the answer carried no row for key 123", ep)
+			}
+			if !plexapi.IsUnknownAnswer(err) {
+				t.Errorf("Episode() error = %v, want *plexapi.UnknownAnswerError", err)
+			}
+			if plexapi.IsConfigError(err) || errors.Is(err, plexapi.ErrRouteNotServed) {
+				t.Errorf("Episode() error = %v, want it in neither the configuration-fault nor the unserved-route arm", err)
+			}
+		})
 	}
 }
 
-func TestEpisode_StatusNotFoundIsNotEmptyAnswer(t *testing.T) {
+func TestEpisode_NotFoundClassifiesByPlexMarker(t *testing.T) {
 	t.Parallel()
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
+	t.Run("a 404 Plex wrote is an unknown answer", func(t *testing.T) {
+		t.Parallel()
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Plex-Protocol", "1.0")
+			w.WriteHeader(http.StatusNotFound)
+		})
+		_, err := c.Episode(t.Context(), RatingKey("123"))
+		if !plexapi.IsUnknownAnswer(err) {
+			t.Errorf("Episode() on a 404 Plex wrote = %v, want *plexapi.UnknownAnswerError", err)
+		}
+		if plexapi.IsConfigError(err) {
+			t.Errorf("Episode() error = %v, want it separable from a 404 nothing Plex answered", err)
+		}
 	})
-	_, err := c.Episode(t.Context(), RatingKey("123"))
-	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("Episode() on a 404 = %v, want ErrNotFound", err)
-	}
-	if errors.Is(err, ErrEmptyAnswer) {
-		t.Errorf("Episode() on a 404 = %v, want it separable from a zero-row answer", err)
-	}
+	t.Run("a 404 nothing Plex answered is a configuration fault", func(t *testing.T) {
+		t.Parallel()
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		})
+		_, err := c.Episode(t.Context(), RatingKey("123"))
+		if !plexapi.IsConfigError(err) {
+			t.Errorf("Episode() on a markerless 404 = %v, want a configuration fault", err)
+		}
+		if plexapi.IsUnknownAnswer(err) {
+			t.Errorf("Episode() error = %v, want it separable from an answer Plex wrote", err)
+		}
+	})
 }
 
 func TestEpisode_HappyPath(t *testing.T) {
@@ -489,17 +548,29 @@ func TestShowMetadata_InvalidKey(t *testing.T) {
 	}
 }
 
-func TestShowMetadata_EmptyAnswer(t *testing.T) {
+func TestShowMetadata_AnswerWithoutTheAskedKey(t *testing.T) {
 	t.Parallel()
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[]}}`))
-	})
-	_, err := c.ShowMetadata(t.Context(), RatingKey("42"))
-	if !errors.Is(err, ErrEmptyAnswer) {
-		t.Errorf("ShowMetadata() on empty Metadata = %v, want ErrEmptyAnswer", err)
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"an envelope listing no row", `{"MediaContainer":{"Metadata":[]}}`},
+		{"a row carrying another key", `{"MediaContainer":{"Metadata":[{"ratingKey":"7","Label":[{"tag":"PLS_IGNORE"}]}]}}`},
 	}
-	if errors.Is(err, ErrNotFound) {
-		t.Errorf("ShowMetadata() on empty Metadata = %v, which a caller's 404 branch would read as absence", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			})
+			show, err := c.ShowMetadata(t.Context(), RatingKey("42"))
+			if show != nil {
+				t.Errorf("ShowMetadata() = %+v, want no show: the answer carried no row for key 42", show)
+			}
+			if !plexapi.IsUnknownAnswer(err) {
+				t.Errorf("ShowMetadata() error = %v, want *plexapi.UnknownAnswerError", err)
+			}
+		})
 	}
 }
 

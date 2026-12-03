@@ -507,11 +507,12 @@ func TestApplyReloadFailsAfterAudioWrite(t *testing.T) {
 	}
 }
 
-// TestApplyEmptyAnswerKeepsRecord pins the zero-row contract: a reload whose
-// answer carried no rows is not evidence the episode is gone, so the record of
-// what the app left on it survives and the log says only that the reload
-// failed. Not parallel: captureLogs mutates the process-global default logger.
-func TestApplyEmptyAnswerKeepsRecord(t *testing.T) {
+// TestApplyUnknownAnswerKeepsRecord pins what a reload whose answer did not
+// carry the episode may do: it is not evidence the episode is gone, so the
+// record of what the app left on it survives and the log says only that the
+// reload failed. Not parallel: captureLogs mutates the process-global default
+// logger.
+func TestApplyUnknownAnswerKeepsRecord(t *testing.T) {
 	logs := captureLogs(t)
 	target := applyTarget("2001", 5001, 0, engAudioID)
 	rec := recordOn(5001, streams.Basis{Version: 50, Source: streams.SourceIntent}, 200)
@@ -523,11 +524,11 @@ func TestApplyEmptyAnswerKeepsRecord(t *testing.T) {
 		t.Errorf("applyLocked = %d, %v; want 0, nil", written, err)
 	}
 	if got, ok := c.AppliedFor("alice", "2001"); !ok || got != rec {
-		t.Errorf("record after a zero-row reload = (%+v, %v); want (%+v, true)", got, ok, rec)
+		t.Errorf("record after a reload that did not carry the episode = (%+v, %v); want (%+v, true)", got, ok, rec)
 	}
 	out := logs.String()
 	if !strings.Contains(out, "failed to reload episode") {
-		t.Errorf("a zero-row reload must be reported; log: %q", out)
+		t.Errorf("a reload that did not carry the episode must be reported; log: %q", out)
 	}
 	if strings.Contains(out, "no longer in the library") {
 		t.Errorf("the log claims an absence the answer does not support; log: %q", out)

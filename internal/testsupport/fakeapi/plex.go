@@ -2,6 +2,7 @@ package fakeapi
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -57,9 +58,10 @@ func (f *Plex) Writes() []Write {
 	return slices.Clone(f.writes)
 }
 
-// Episode returns the episode identified by key, or plex.ErrEmptyAnswer if
-// EpisodeByKey has no matching entry, modelling the real client's zero-row
-// answer. Set EpisodeErr for any other failure.
+// Episode returns the episode identified by key, or the unknown-answer
+// error of a by-key read whose answer did not carry it if EpisodeByKey has
+// no matching entry, modelling the real client. Set EpisodeErr for any
+// other failure.
 func (f *Plex) Episode(_ context.Context, key plex.RatingKey) (*streams.Episode, error) {
 	f.record("Episode:" + key.String())
 	if f.EpisodeErr != nil {
@@ -69,9 +71,21 @@ func (f *Plex) Episode(_ context.Context, key plex.RatingKey) (*streams.Episode,
 	defer f.mu.Unlock()
 	ep, ok := f.EpisodeByKey[key.String()]
 	if !ok {
-		return nil, plex.ErrEmptyAnswer
+		return nil, unknownAnswer(key)
 	}
 	return ep, nil
+}
+
+// unknownAnswer is what the real client returns when a by-key answer does
+// not hold the asked key: the library's *UnknownAnswerError with code 200,
+// which says this server did not answer for the key and nothing about
+// whether the item exists.
+func unknownAnswer(key plex.RatingKey) error {
+	return &plexapi.UnknownAnswerError{
+		Method: http.MethodGet,
+		Path:   "/library/metadata/" + key.String(),
+		Code:   http.StatusOK,
+	}
 }
 
 // ShowEpisodes returns all episodes stored under showRatingKey in ShowEpisodesByShow.
@@ -94,15 +108,15 @@ func (f *Plex) SeasonEpisodes(_ context.Context, key plex.RatingKey) ([]streams.
 }
 
 // ShowMetadata returns the show metadata stored under key in ShowMetadataByKey,
-// or plex.ErrEmptyAnswer if no entry exists, modelling the real client's
-// zero-row answer.
+// or the unknown-answer error of a by-key read whose answer did not carry
+// the key if no entry exists, modelling the real client.
 func (f *Plex) ShowMetadata(_ context.Context, key plex.RatingKey) (*plex.Show, error) {
 	f.record("ShowMetadata:" + key.String())
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	show, ok := f.ShowMetadataByKey[key.String()]
 	if !ok {
-		return nil, plex.ErrEmptyAnswer
+		return nil, unknownAnswer(key)
 	}
 	return show, nil
 }
