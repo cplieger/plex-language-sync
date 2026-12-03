@@ -1463,6 +1463,83 @@ func TestProcessRecentHistory_CancelledReadCountsAsAFailedItem(t *testing.T) {
 	})
 }
 
+// TestScheduler_MixedPassNamesTheRealFault pins which cause the two lines an
+// operator is paged with name when one pass files both a cancelled read and a
+// genuine fault: the fault, because a cancellation is the one failure this
+// design classifies as not worth paging about, so letting it hold the cause
+// slot leaves the failure that degraded the pass on the per-item lines alone.
+// Not parallel: captureSlog mutates the process-global default logger.
+func TestScheduler_MixedPassNamesTheRealFault(t *testing.T) {
+	const fault = "connect: connection refused"
+
+	t.Run("the sweep aggregate names the fault", func(t *testing.T) {
+		episodes := make([]streams.Episode, 0, 2*maxItemFaultWarns)
+		for i := range 2 * maxItemFaultWarns {
+			episodes = append(episodes, streams.Episode{RatingKey: strconv.Itoa(i)})
+		}
+		plx := &cancelThenFaultPlex{
+			Plex: &fakeapi.Plex{
+				Sections:           []plex.Section{{Key: "1", Title: "TV"}},
+				RecentlyAddedBySec: map[string][]streams.Episode{"1": episodes},
+			},
+			fault:       errors.New(fault),
+			cancelReads: int64(maxItemFaultWarns),
+		}
+		sched := New(
+			Config{Enable: true},
+			&Deps{
+				Plex:       plx,
+				Cache:      fakeapi.NewCache(),
+				UserClient: func(_ string) EpisodeReader { return plx },
+				Sync:       &fakeSyncer{},
+				SaveCache:  nil,
+			},
+		)
+		sched.workers = 1 // serial -> the cancelled reads are the first ones
+
+		out := captureSlog(t, func() {
+			sched.processRecentlyAdded(t.Context(), time.Now().Unix())
+		})
+
+		line := logLineWith(t, out, "scheduler: recently-added sweep incomplete, some episodes failed to fetch")
+		if !strings.Contains(line, `error="`+fault+`"`) {
+			t.Errorf("aggregate WARN names the cancelled read over the fault that degraded the pass; line: %q", line)
+		}
+	})
+
+	t.Run("the replay abort names the fault", func(t *testing.T) {
+		items := make([]plex.HistoryItem, 100)
+		for i := range items {
+			items[i] = plex.HistoryItem{RatingKey: strconv.Itoa(i), Type: plex.TypeEpisode}
+		}
+		plx := &cancelThenFaultPlex{
+			Plex:        &fakeapi.Plex{HistoryItems: items},
+			fault:       errors.New(fault),
+			cancelReads: 2, // below the breaker threshold, so the faults trip it
+		}
+		sched := New(
+			Config{Enable: true},
+			&Deps{
+				Plex:       plx,
+				Cache:      fakeapi.NewCache(),
+				UserClient: func(_ string) EpisodeReader { return plx },
+				Sync:       &fakeSyncer{},
+				SaveCache:  nil,
+			},
+		)
+		sched.workers = 1
+
+		out := captureSlog(t, func() {
+			sched.processRecentHistory(t.Context(), time.Now().Unix())
+		})
+
+		line := logLineWith(t, out, "scheduler: aborting history processing after consecutive failures")
+		if !strings.Contains(line, `error="`+fault+`"`) {
+			t.Errorf("breaker-abort WARN names the cancelled read rather than the fault that tripped it; line: %q", line)
+		}
+	})
+}
+
 // TestFeedHistory_AbortOmitsTheErrorKeyWithNoCauseFiled pins that the abort WARN
 // never renders error=<nil>: a nil cause on the line that announces the abort
 // reads as "the cause is not known", which is worse for whoever is paged than a

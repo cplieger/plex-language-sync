@@ -284,7 +284,7 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 }
 
 // itemFaults is one pass's per-item read-failure accounting on one path: the
-// count its summary line reports, the first error as that line's cause, and the
+// count its summary line reports, the cause that line names, and the
 // reportable failures the Warn budget maxItemFaultWarns bounds. Shared across
 // the workers of a pass.
 type itemFaults struct {
@@ -296,20 +296,21 @@ type itemFaults struct {
 
 // record files one failure and returns the level to report it at, Warn while
 // the pass is inside its budget and Debug after. A context.Canceled read is a
-// graceful stop rather than a fault to page on: it reports at Debug and spends
-// no budget, so a shutdown landing inside a pass neither warns once per
-// in-flight item nor pushes a real cause out of the budget. It is still a read
-// that failed, so it counts: the breaker counts it too, and a count without a
-// cause leaves a degraded pass unexplained at every level the default
-// configuration emits.
+// graceful stop rather than a fault to page on: it reports at Debug, spends no
+// budget, and yields the cause slot to any real fault of the same pass, so a
+// shutdown inside a pass neither warns per in-flight item nor takes the cause
+// an operator is paged with. It still counts, because the breaker counts it too
+// and a count whose cause is nil leaves a degraded pass unexplained at every
+// level the default configuration emits.
 func (f *itemFaults) record(err error) slog.Level {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.count++
-	if f.first == nil {
+	cancelled := errors.Is(err, context.Canceled)
+	if f.first == nil || (!cancelled && errors.Is(f.first, context.Canceled)) {
 		f.first = err
 	}
-	if errors.Is(err, context.Canceled) {
+	if cancelled {
 		return slog.LevelDebug
 	}
 	f.warns++
@@ -397,9 +398,9 @@ func (s *Scheduler) historyWorker(ctx context.Context, work <-chan plex.HistoryI
 // feedHistory pushes episode history items into work, skipping non-episode
 // types and ignored libraries so workers are never woken for a no-op, under the
 // shared circuit breaker: once maxConsecutiveErrors accumulates without an
-// intervening success it logs the abort WARN, carrying the first fault's cause,
-// and stops feeding. Returns how many items it pushed, the denominator the
-// failure count is measured against; on an abort the workers drain the last
+// intervening success it logs the abort WARN, carrying the cause when one is
+// filed, and stops feeding. Returns how many items it pushed, the denominator
+// the failure count is measured against; on an abort the workers drain the last
 // pushes without attempting them, so fed bounds the attempts rather than
 // counting them.
 func (s *Scheduler) feedHistory(
