@@ -31,7 +31,6 @@ type Contract interface {
 	NewestObservedAt(userID string, match func(key string) bool) int64
 	AppliedFor(userID, ratingKey string) (streams.Applied, bool)
 	RecordApplied(userID, ratingKey string, a streams.Applied)
-	ForgetApplied(userID, ratingKey string)
 	UserTokens() map[string]string
 	SetUserTokens(tokens map[string]string)
 }
@@ -231,22 +230,23 @@ func appliedContract(t *testing.T, c Contract) {
 	appliedEdgeContract(t, c, first, second)
 }
 
-// appliedEdgeContract covers forget, per-user isolation and the empty-key
-// guards of the applied record.
+// appliedEdgeContract covers per-user isolation and the empty-key guards of
+// the applied record.
 func appliedEdgeContract(t *testing.T, c Contract, first, second streams.Applied) {
 	t.Helper()
 
-	t.Run("applied_per_user_and_forget", func(t *testing.T) {
+	t.Run("applied_per_user", func(t *testing.T) {
 		c.RecordApplied("u1", "2002", first)
 		c.RecordApplied("u2", "2002", second)
-		c.ForgetApplied("u1", "2002")
-		if _, ok := c.AppliedFor("u1", "2002"); ok {
-			t.Error("AppliedFor after ForgetApplied = ok=true, want false")
+		if got, ok := c.AppliedFor("u1", "2002"); !ok || got != first {
+			t.Errorf("AppliedFor(u1, 2002) = (%+v, %v), want (%+v, true)", got, ok, first)
 		}
 		if got, ok := c.AppliedFor("u2", "2002"); !ok || got != second {
-			t.Errorf("another user's record after ForgetApplied = (%+v, %v), want (%+v, true)", got, ok, second)
+			t.Errorf("AppliedFor(u2, 2002) = (%+v, %v), want (%+v, true)", got, ok, second)
 		}
-		c.ForgetApplied("nobody", "2002")
+		if _, ok := c.AppliedFor("nobody", "2002"); ok {
+			t.Error("AppliedFor(nobody, 2002) = ok=true, want false")
+		}
 	})
 
 	t.Run("applied_empty_keys_ignored", func(t *testing.T) {

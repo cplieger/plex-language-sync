@@ -57,7 +57,6 @@ type cacheStore interface {
 	LatestIntentFor(exceptUser string, match func(user, key string, in streams.Intent) bool) (in streams.Intent, key, fromUser string, ok bool)
 	AppliedFor(userID, ratingKey string) (streams.Applied, bool)
 	RecordApplied(userID, ratingKey string, a streams.Applied)
-	ForgetApplied(userID, ratingKey string)
 }
 
 // userLookup enumerates the users to fan out to and names them for logs.

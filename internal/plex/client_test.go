@@ -264,14 +264,31 @@ func TestEpisode_InvalidRatingKey(t *testing.T) {
 	}
 }
 
-func TestEpisode_NotFound(t *testing.T) {
+func TestEpisode_EmptyAnswer(t *testing.T) {
 	t.Parallel()
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[]}}`))
 	})
 	_, err := c.Episode(t.Context(), RatingKey("123"))
+	if !errors.Is(err, ErrEmptyAnswer) {
+		t.Errorf("Episode() on empty Metadata = %v, want ErrEmptyAnswer", err)
+	}
+	if errors.Is(err, ErrNotFound) {
+		t.Errorf("Episode() on empty Metadata = %v, which a caller's 404 branch would read as absence", err)
+	}
+}
+
+func TestEpisode_StatusNotFoundIsNotEmptyAnswer(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	_, err := c.Episode(t.Context(), RatingKey("123"))
 	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("Episode() on empty Metadata = %v, want ErrNotFound", err)
+		t.Errorf("Episode() on a 404 = %v, want ErrNotFound", err)
+	}
+	if errors.Is(err, ErrEmptyAnswer) {
+		t.Errorf("Episode() on a 404 = %v, want it separable from a zero-row answer", err)
 	}
 }
 
@@ -472,14 +489,17 @@ func TestShowMetadata_InvalidKey(t *testing.T) {
 	}
 }
 
-func TestShowMetadata_NotFound(t *testing.T) {
+func TestShowMetadata_EmptyAnswer(t *testing.T) {
 	t.Parallel()
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[]}}`))
 	})
 	_, err := c.ShowMetadata(t.Context(), RatingKey("42"))
-	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("ShowMetadata() on empty Metadata = %v, want ErrNotFound", err)
+	if !errors.Is(err, ErrEmptyAnswer) {
+		t.Errorf("ShowMetadata() on empty Metadata = %v, want ErrEmptyAnswer", err)
+	}
+	if errors.Is(err, ErrNotFound) {
+		t.Errorf("ShowMetadata() on empty Metadata = %v, which a caller's 404 branch would read as absence", err)
 	}
 }
 
