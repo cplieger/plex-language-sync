@@ -6,7 +6,7 @@ This page explains the settings of plex-language-sync in more depth than the REA
 
 Every setting is an environment variable. With Compose it goes in the `environment:` list of `compose.yaml`, and a line with a name alone, such as `- PLEX_URL`, takes its value from `.env`, so a variable added only to `.env` never reaches the app. The app reads its settings once at start, so recreate the container after a change (with Compose, `docker compose up -d`; a plain restart keeps the old settings). There is no settings file and no web page. The [README's configuration reference](../README.md#configuration-reference) lists every variable with its default.
 
-A misspelled value for `UPDATE_LEVEL`, `UPDATE_STRATEGY`, `SUBTITLE_MATCH_TIER`, `DEEP_SCAN_INTERVAL` or `LOG_LEVEL` logs a warning and falls back to the default, so the app still starts. A negative `DEEP_SCAN_INTERVAL` is treated the same way. Set `DEEP_SCAN_INTERVAL` to `off`, `disabled` or a zero duration such as `0` or `0s` to turn the deep scan off. `LOG_LEVEL` ignores case, accepts `warning` for `warn`, and accepts an offset such as `info+2`. A missing or blank `PLEX_URL` or `PLEX_TOKEN` stops the start with an error that names the variable, whatever `LOG_LEVEL` says.
+A misspelled value for `UPDATE_LEVEL`, `UPDATE_STRATEGY`, `SUBTITLE_MATCH_TIER`, `DEEP_SCAN_INTERVAL`, `LOG_LEVEL`, `TRIGGER_ON_PLAY`, `TRIGGER_ON_SCAN` or `LEARN_LANGUAGE_PROFILES` logs a warning and falls back to the default, so the app still starts. The warning names the setting and the values it accepts, never the value you set, in case a secret ended up in the wrong setting. A negative `DEEP_SCAN_INTERVAL` is treated the same way. Set `DEEP_SCAN_INTERVAL` to `off`, `disabled` or a zero duration such as `0` or `0s` to turn the deep scan off. `LOG_LEVEL` ignores case, accepts `warning` for `warn`, and accepts an offset such as `info+2`. A missing or blank `PLEX_URL` or `PLEX_TOKEN` stops the start with an error that names the variable, whatever `LOG_LEVEL` says. A `PLEX_URL` that is not an `http://` or `https://` address with a host also stops the start, with an error that names `PLEX_URL` but not the address. That error is logged after `LOG_LEVEL` applies, so a level above `error` hides it and the container only exits.
 
 ## Keeping the token and address in files
 
@@ -34,7 +34,7 @@ To go back to a variable, replace its `_FILE` entry in the service, such as `- P
 
 ## Leaving shows and libraries out
 
-Add a label to a show in Plex to leave it out. By default the labels are `PAL_IGNORE` and `PLS_IGNORE`. `IGNORE_LABELS` takes a comma-separated list. Setting it replaces both defaults, so list them again if you still want them. `IGNORE_LIBRARIES` takes a comma-separated list of library names to leave out entirely. Both match the exact name, with upper and lower case counted.
+Add a label to a show in Plex to leave it out. By default the labels are `PAL_IGNORE` and `PLS_IGNORE`. `IGNORE_LABELS` takes a comma-separated list. Setting it replaces both defaults, so list them again if you still want them. `IGNORE_LIBRARIES` takes a comma-separated list of library names to leave out entirely. Both match the exact name, with upper and lower case counted. The start-up log shows how many entries each list holds, not the names.
 
 A show you leave out is never changed, and plex-language-sync does not learn your language habits from it either.
 
@@ -64,7 +64,7 @@ Pick the case that matches your `PLEX_URL`:
 | `https://<hash>.plex.direct:32400`, Plex's own certificate | Nothing. Its certificate is trusted by default. |
 | `https://192.0.2.10:32400` or `https://plex.local` with a self-signed or private certificate | Mount the PEM file of the certificate authority that signed it, and set `PLEX_CA_CERT_PATH` to its path inside the container. |
 
-With `PLEX_CA_CERT_PATH` set, the app still checks the certificate, and trusts only that authority. A certificate it cannot verify stops the start with an error.
+With `PLEX_CA_CERT_PATH` set, the app still checks the certificate, and trusts only that authority. A certificate it cannot verify stops the start with an error. A file the app cannot read stops the start with `cannot read PLEX_CA_CERT_PATH` and the reason, such as `no such file or directory`, but not the path, so check the mount against the path you set. The start-up log shows this setting only as `configured` or `unset`.
 
 A plain `http://` address to another machine works, but the app logs a warning at start, because your Plex token then crosses the network unencrypted.
 

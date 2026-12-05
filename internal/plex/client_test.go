@@ -7,9 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/cplieger/go/httpclient"
 	"github.com/cplieger/go/httpclient/certtest"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plexapi/v3"
@@ -101,6 +105,84 @@ func TestNewClient_BadScheme(t *testing.T) {
 	_, err := NewClient(Options{ServerURL: "ftp://plex:32400", Token: "tok"})
 	if err == nil {
 		t.Fatal("NewClient() with ftp scheme should return error")
+	}
+}
+
+// TestNewClient_RefusedURLOmitsTheAddress pins that a PLEX_URL plexapi refuses
+// yields an error, and no log line, carrying the address or the token in it.
+func TestNewClient_RefusedURLOmitsTheAddress(t *testing.T) {
+	const token = "sentinel-url-token"
+	for _, tc := range []struct{ name, url string }{
+		{"token as the address", token},
+		{"no host", "http://user:" + token + "@/?X-Plex-Token=" + token},
+		{"unparseable", "http://[" + token},
+		{"bad scheme", "ftp://plex:32400/?X-Plex-Token=" + token},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			logged := captureSlog(t, func() {
+				_, err = NewClient(Options{ServerURL: tc.url, Token: "tok"})
+			})
+			// Identity, not errors.Is: a wrapper could match the sentinel and
+			// still carry the input-bearing parse error through Unwrap.
+			if err != errInvalidServerURL || !strings.Contains(err.Error(), "PLEX_URL") {
+				t.Fatalf("NewClient(%q) error = %v, want exactly errInvalidServerURL naming PLEX_URL", tc.url, err)
+			}
+			if all := err.Error() + logged; strings.Contains(all, token) {
+				t.Errorf("error and log %q carry the address", all)
+			}
+		})
+	}
+}
+
+// TestNewClient_CAWithoutCertsKeepsItsError pins that a PLEX_CA_CERT_PATH file
+// holding no certificate reports that, not an invalid PLEX_URL.
+func TestNewClient_CAWithoutCertsKeepsItsError(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(path, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := NewClient(Options{ServerURL: "https://plex:32400", Token: "tok", CACertPath: path})
+	if !errors.Is(err, httpclient.ErrNoCertsInPEM) || errors.Is(err, errInvalidServerURL) {
+		t.Fatalf("NewClient error = %v, want httpclient.ErrNoCertsInPEM", err)
+	}
+}
+
+// TestNewClient_CAReadErrorOmitsThePath pins that a PLEX_CA_CERT_PATH the app
+// cannot read yields an error, and no log line, naming the setting and a
+// reason but not the path, which a miswired setting can fill with the token.
+func TestNewClient_CAReadErrorOmitsThePath(t *testing.T) {
+	const token = "sentinel-ca-token"
+	dir := filepath.Join(t.TempDir(), token)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	big := filepath.Join(dir, "big.pem")
+	if err := os.WriteFile(big, make([]byte, maxCACertSize+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, reason := range map[string]string{
+		token:                         "the path must be an absolute path inside the container",
+		filepath.Join(dir, "missing"): syscall.ENOENT.Error(),
+		dir:                           "not a regular file",
+		big:                           "the file is larger than 1 MB",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			var err error
+			logged := captureSlog(t, func() {
+				_, err = NewClient(Options{ServerURL: "https://plex:32400", Token: "tok", CACertPath: path})
+			})
+			if want := "cannot read PLEX_CA_CERT_PATH: " + reason; err == nil || err.Error() != want {
+				t.Fatalf("NewClient(CACertPath %q) error = %v, want %q", path, err, want)
+			}
+			if errors.Unwrap(err) != nil {
+				t.Errorf("error %q keeps a cause, want none", err)
+			}
+			if strings.Contains(logged, token) {
+				t.Errorf("log %q carries the path", logged)
+			}
+		})
 	}
 }
 

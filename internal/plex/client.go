@@ -7,10 +7,13 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"syscall"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/httpclient"
 	"github.com/cplieger/plexapi/v3"
 )
 
@@ -51,7 +54,12 @@ type Options struct {
 	CACertPath string
 }
 
-// NewClient validates opts.ServerURL and returns a Client.
+// errInvalidServerURL replaces plexapi.New's address errors, which quote the
+// address, and a PLEX_URL can hold a token by mistake.
+var errInvalidServerURL = errors.New("invalid PLEX_URL: plexapi rejected the address")
+
+// NewClient validates opts.ServerURL and returns a Client. A refused address
+// returns errInvalidServerURL, which never carries the address.
 func NewClient(opts Options) (*Client, error) {
 	apiOpts, err := caOptions(opts.CACertPath)
 	if err != nil {
@@ -59,7 +67,13 @@ func NewClient(opts Options) (*Client, error) {
 	}
 	api, err := plexapi.New(opts.ServerURL, opts.Token, apiOpts...)
 	if err != nil {
-		return nil, err
+		// plexapi v3.1.0-dev.1 has no sentinel for an address refusal; the
+		// pinned CA's no-certificates error is its only other reachable
+		// failure and carries no address, so it passes through.
+		if errors.Is(err, httpclient.ErrNoCertsInPEM) {
+			return nil, err
+		}
+		return nil, errInvalidServerURL
 	}
 	return &Client{Client: api, TVClient: opts.TVClient}, nil
 }
@@ -72,17 +86,39 @@ func (c *Client) ForToken(token plexapi.Token) *Client {
 	return &Client{Client: c.Client.ForToken(token), TVClient: c.TVClient}
 }
 
+// maxCACertSize caps the PLEX_CA_CERT_PATH read; a CA bundle is a few KB.
+const maxCACertSize = 1 << 20
+
 // caOptions loads the CA-pinning option set for caCertPath. The bounded
-// read stays here so the PLEX_CA_CERT_PATH context wraps the error and
-// the library stays I/O-free.
+// read stays here so the library stays I/O-free. A read failure names
+// PLEX_CA_CERT_PATH and a reason but never the path, which a miswired
+// Compose entry can fill with the token.
 func caOptions(caCertPath string) ([]plexapi.Option, error) {
 	if caCertPath == "" {
 		return nil, nil
 	}
-	const maxCACertSize = 1 << 20 // 1 MB
 	pemBytes, err := filesafe.ReadBounded(context.Background(), caCertPath, maxCACertSize)
 	if err != nil {
-		return nil, fmt.Errorf("reading PLEX_CA_CERT_PATH=%q: %w", caCertPath, err)
+		return nil, fmt.Errorf("cannot read PLEX_CA_CERT_PATH: %s", caReadReason(err))
 	}
 	return []plexapi.Option{plexapi.WithCACertPEM(pemBytes)}, nil
+}
+
+// caReadReason is a path-free reason for a filesafe.ReadBounded failure:
+// fs.PathError and filesafe's own errors quote the path in their text, so
+// only the errno or a fixed phrase is kept.
+func caReadReason(err error) string {
+	var errno syscall.Errno
+	switch {
+	case errors.Is(err, filesafe.ErrUnsafePath):
+		return "the path must be an absolute path inside the container"
+	case errors.Is(err, filesafe.ErrFileTooLarge):
+		return fmt.Sprintf("the file is larger than %d MB", maxCACertSize>>20)
+	case errors.Is(err, filesafe.ErrNotRegular):
+		return "not a regular file"
+	case errors.As(err, &errno):
+		return errno.Error()
+	default:
+		return "the file could not be read"
+	}
 }

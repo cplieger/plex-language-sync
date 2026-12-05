@@ -83,7 +83,8 @@ func loadConfig() config {
 	rawLevel := envx.String("LOG_LEVEL")
 	logLevel, recognized := slogx.ParseLevel(rawLevel, slog.LevelInfo)
 	if !recognized {
-		slog.Warn("invalid LOG_LEVEL, using default", "value", rawLevel, "default", "info")
+		slog.Warn("invalid LOG_LEVEL, using default",
+			"want", "debug, info, warn or error, optionally with an offset such as warn+1", "default", "info")
 	}
 	levelVar.Set(logLevel)
 
@@ -92,9 +93,9 @@ func loadConfig() config {
 		plexToken:        plexToken,
 		updateLevel:      cmp.Or(envx.String("UPDATE_LEVEL"), defaultUpdateLevel),
 		updateStrategy:   cmp.Or(envx.String("UPDATE_STRATEGY"), defaultUpdateStrategy),
-		triggerOnPlay:    envx.Bool("TRIGGER_ON_PLAY", true),
-		triggerOnScan:    envx.Bool("TRIGGER_ON_SCAN", true),
-		languageProfiles: envx.Bool("LEARN_LANGUAGE_PROFILES", true),
+		triggerOnPlay:    loadBool("TRIGGER_ON_PLAY", true),
+		triggerOnScan:    loadBool("TRIGGER_ON_SCAN", true),
+		languageProfiles: loadBool("LEARN_LANGUAGE_PROFILES", true),
 		logLevel:         logLevel,
 		caCertPath:       envx.String("PLEX_CA_CERT_PATH"),
 		subtitleTier:     loadSubtitleTier(),
@@ -113,11 +114,11 @@ func loadConfig() config {
 	}
 
 	if cfg.updateLevel != tracksync.LevelShow && cfg.updateLevel != tracksync.LevelSeason {
-		slog.Warn("invalid UPDATE_LEVEL, defaulting to show", "value", cfg.updateLevel)
+		slog.Warn("invalid UPDATE_LEVEL, defaulting to show", "want", "show or season")
 		cfg.updateLevel = defaultUpdateLevel
 	}
 	if cfg.updateStrategy != tracksync.StrategyAll && cfg.updateStrategy != tracksync.StrategyNext {
-		slog.Warn("invalid UPDATE_STRATEGY, defaulting to all", "value", cfg.updateStrategy)
+		slog.Warn("invalid UPDATE_STRATEGY, defaulting to all", "want", "all or next")
 		cfg.updateStrategy = defaultUpdateStrategy
 	}
 
@@ -141,17 +142,20 @@ func loadSubtitleTier() langtag.Tier {
 	tier, ok := langtag.ParseTier(raw)
 	if !ok {
 		slog.Warn("cannot parse SUBTITLE_MATCH_TIER, using default",
-			"value", raw, "default", defaultSubtitleTier.String())
+			"want", "identical, same-language, other-region, other-script, intelligible or shared-literacy",
+			"default", defaultSubtitleTier.String())
 		return defaultSubtitleTier
 	}
 	return tier
 }
 
-// logConfig emits the loaded configuration at INFO. The plex_token field
-// is deliberately logged as "configured" rather than its real value.
+// logConfig emits the loaded configuration at INFO. A free-form setting it
+// shows is logged as configured or unset, or as a count for a list, because a
+// miswired Compose entry can put the token, or its file's path, in any of
+// them; plex_url can also carry an X-Plex-Token query.
 func logConfig(cfg *config) {
 	slog.Info("configuration loaded",
-		"plex_url", cfg.plexURL,
+		"plex_url", "configured",
 		"plex_token", "configured",
 		"update_level", cfg.updateLevel,
 		"update_strategy", cfg.updateStrategy,
@@ -161,11 +165,18 @@ func logConfig(cfg *config) {
 		"scheduler_enabled", cfg.schedulerEnabled,
 		"learn_language_profiles", cfg.languageProfiles,
 		"deep_scan_interval", cfg.schedulerInterval.String(),
-		"ignore_labels", cfg.ignoreLabels,
-		"ignore_libraries", cfg.ignoreLibraries,
+		"ignore_labels", len(cfg.ignoreLabels),
+		"ignore_libraries", len(cfg.ignoreLibraries),
 		"log_level", cfg.logLevel.String(),
-		"ca_cert_path", cfg.caCertPath,
-		"metrics_listen_addr", cfg.metricsListenAddr)
+		"ca_cert_path", configuredOrUnset(cfg.caCertPath),
+		"metrics_listen_addr", configuredOrUnset(cfg.metricsListenAddr))
+}
+
+func configuredOrUnset(v string) string {
+	if v == "" {
+		return "unset"
+	}
+	return "configured"
 }
 
 // ---------------------------------------------------------------------------
@@ -188,6 +199,21 @@ func requireEnv(key envx.Key) masked.Secret {
 		os.Exit(1)
 	}
 	return masked.NewSecret(v)
+}
+
+// loadBool reads a boolean setting through envx.BoolStrict, whose error names
+// the key and the accepted spellings but not the value, and falls back with a
+// warning on a malformed one.
+func loadBool(key envx.Key, fallback bool) bool {
+	v, ok, err := envx.BoolStrict(key)
+	if err != nil {
+		slog.Warn("invalid boolean setting, using default", "key", string(key), "error", err, "default", fallback)
+		return fallback
+	}
+	if !ok {
+		return fallback
+	}
+	return v
 }
 
 func splitTrim(s string) []string {
@@ -224,7 +250,7 @@ func loadSchedulerInterval() (interval time.Duration, enabled bool) {
 	switch {
 	case err != nil:
 		slog.Warn("cannot parse DEEP_SCAN_INTERVAL, using default",
-			"value", raw, "default", defaultSchedulerInterval.String())
+			"want", "a Go duration such as 24h, or off", "default", defaultSchedulerInterval.String())
 	case d == 0:
 		// "0"/"0s" disables the daily safety-net pass.
 		return 0, false
@@ -233,7 +259,7 @@ func loadSchedulerInterval() (interval time.Duration, enabled bool) {
 		// sentinel (off/disabled/0/0s); warn and fall back to the default
 		// rather than silently idling.
 		slog.Warn("DEEP_SCAN_INTERVAL is negative, using default",
-			"value", raw, "default", defaultSchedulerInterval.String())
+			"want", "a positive Go duration such as 24h, or off", "default", defaultSchedulerInterval.String())
 	default:
 		interval = d
 	}

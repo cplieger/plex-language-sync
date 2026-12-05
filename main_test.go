@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1781,6 +1782,11 @@ func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
 			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL from PLEX_URL_FILE: secret file path is blank"`,
 		},
 		{
+			name:   "blank PLEX_TOKEN_FILE beside PLEX_TOKEN",
+			env:    []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE="},
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file path is blank"`,
+		},
+		{
 			name: "missing PLEX_TOKEN_FILE beside PLEX_TOKEN",
 			env:  []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE=" + missing},
 			// The reason after "open: " is the platform's own wording.
@@ -1794,21 +1800,13 @@ func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			cmd := exec.Command(os.Args[0], "-test.run=^TestLoadConfigProcess$", "-test.count=1", "-plex-language-sync.config-child")
-			cmd.Env = append(inheritedEnv([]string{"PLEX_", "LOG_LEVEL=", "GORACE="}),
-				"GORACE=atexit_sleep_ms=0", "PLEX_URL=http://plex:32400", "LOG_LEVEL=error+1")
-			cmd.Env = append(cmd.Env, tc.env...)
-			cmd.Stdout = &stdout
-			cmd.Stderr = &stderr
-			err := cmd.Run()
-			out := stderr.String()
+			out, stdout, err := runConfigChild(t, append([]string{"PLEX_URL=http://plex:32400", "LOG_LEVEL=error+1"}, tc.env...))
 			exitErr, ok := errors.AsType[*exec.ExitError](err)
 			if !ok || exitErr.ExitCode() != 1 {
-				t.Fatalf("loadConfig child = %v, want exit status 1; stderr %q, stdout %q", err, out, stdout.String())
+				t.Fatalf("loadConfig child = %v, want exit status 1; stderr %q, stdout %q", err, out, stdout)
 			}
-			if stdout.Len() != 0 {
-				t.Errorf("stdout %q, want it empty", stdout.String())
+			if stdout != "" {
+				t.Errorf("stdout %q, want it empty", stdout)
 			}
 			want := regexp.MustCompile(`\Atime=\S+ level=ERROR ` + tc.record + `\n\z`)
 			if !want.MatchString(out) {
@@ -1861,71 +1859,144 @@ func TestLoadConfigProcess(t *testing.T) {
 	}
 }
 
-// keyPlexToken matches the whole key attribute of a PLEX_TOKEN line, so
-// key=PLEX_TOKEN_FILE does not satisfy it.
-var keyPlexToken = regexp.MustCompile(`(^|\s)key=PLEX_TOKEN(\s|$)`)
+// configEnvPrefixes are the inherited variables runConfigChild drops, so only
+// the row's entries configure the child.
+var configEnvPrefixes = []string{
+	"PLEX_", "LOG_LEVEL=", "GORACE=", "UPDATE_LEVEL=", "UPDATE_STRATEGY=", "SUBTITLE_MATCH_TIER=",
+	"DEEP_SCAN_INTERVAL=", "TRIGGER_ON_PLAY=", "TRIGGER_ON_SCAN=", "LEARN_LANGUAGE_PROFILES=",
+}
 
-// TestLoadConfigStopsTheStart pins docs/configuration.md's promise: a blank or
-// missing PLEX_TOKEN_FILE beside a working PLEX_TOKEN, and a whitespace-only
-// PLEX_TOKEN, each stop the start with an error on stderr naming PLEX_TOKEN
-// and neither its value nor the file's path. LOG_LEVEL=error+1 proves no
-// threshold hides the refusal.
-func TestLoadConfigStopsTheStart(t *testing.T) {
-	const token = "sentinel-plex-token"
-	missingBase := "plex-token-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	missing := filepath.Join(t.TempDir(), missingBase)
-	cases := []struct {
-		name string
-		env  []string
-		want []string
-	}{
-		{
-			name: "blank PLEX_TOKEN_FILE beside PLEX_TOKEN",
-			env:  []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE="},
-			want: []string{"required environment variable is missing or unreadable", "PLEX_TOKEN_FILE", "secret file path is blank"},
-		},
-		{
-			name: "missing PLEX_TOKEN_FILE beside PLEX_TOKEN",
-			env:  []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE=" + missing},
-			want: []string{"required environment variable is missing or unreadable", "PLEX_TOKEN_FILE", "secret file could not be read: open: "},
-		},
-		{
-			name: "whitespace-only PLEX_TOKEN",
-			env:  []string{"PLEX_TOKEN=   "},
-			want: []string{"required environment variable is blank"},
-		},
+// runConfigChild runs TestLoadConfigProcess in a child whose environment is
+// inheritedEnv(configEnvPrefixes) plus env. It returns the
+// child's stderr, its stdout and cmd.Run's error.
+func runConfigChild(t *testing.T, env []string) (stderr, stdout string, err error) {
+	t.Helper()
+	var outBuf, errBuf bytes.Buffer
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLoadConfigProcess$", "-test.count=1", "-plex-language-sync.config-child")
+	cmd.Env = append(inheritedEnv(configEnvPrefixes), "GORACE=atexit_sleep_ms=0")
+	cmd.Env = append(cmd.Env, env...)
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err = cmd.Run()
+	return errBuf.String(), outBuf.String(), err
+}
+
+// TestLoadConfigWarningsOmitTheValue sets every warn-and-fall-back setting to
+// a token and requires each warning to name its setting and default while the
+// token appears nowhere in the output, since a miswired Compose entry such as
+// LOG_LEVEL=${PLEX_TOKEN} would otherwise print the token.
+func TestLoadConfigWarningsOmitTheValue(t *testing.T) {
+	const token = "sentinel-misplaced-token"
+	keys := []string{
+		"LOG_LEVEL", "UPDATE_LEVEL", "UPDATE_STRATEGY", "SUBTITLE_MATCH_TIER", "DEEP_SCAN_INTERVAL",
+		"TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES",
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			cmd := exec.Command(os.Args[0], "-test.run=^TestLoadConfigProcess$", "-test.count=1", "-plex-language-sync.config-child")
-			env := append(inheritedEnv([]string{"PLEX_", "LOG_LEVEL=", "GORACE="}), "GORACE=atexit_sleep_ms=0")
-			env = append(env, "PLEX_URL=http://plex:32400", "LOG_LEVEL=error+1")
-			cmd.Env = append(env, tc.env...)
-			cmd.Stdout = &stdout
-			cmd.Stderr = &stderr
-			err := cmd.Run()
-			out := stderr.String()
-			exitErr, ok := errors.AsType[*exec.ExitError](err)
-			if !ok || exitErr.ExitCode() != 1 {
-				t.Fatalf("loadConfig child = %v, want exit status 1; stderr %q, stdout %q", err, out, stdout.String())
-			}
-			if !keyPlexToken.MatchString(out) {
-				t.Errorf("stderr %q, want the error to carry key=PLEX_TOKEN", out)
-			}
-			for _, w := range tc.want {
-				if !strings.Contains(out, w) {
-					t.Errorf("stderr %q, want it to contain %q", out, w)
-				}
-			}
-			if strings.Contains(out, "value=") {
-				t.Errorf("stderr %q carries a value attribute", out)
-			}
-			for _, secret := range []string{token, missingBase} {
-				if all := out + stdout.String(); strings.Contains(all, secret) {
-					t.Errorf("output %q carries %q", all, secret)
-				}
-			}
-		})
+	env := []string{"PLEX_URL=http://plex:32400", "PLEX_TOKEN=x"}
+	for _, k := range keys {
+		env = append(env, k+"="+token)
+	}
+	out, stdout, err := runConfigChild(t, env)
+	if err != nil {
+		t.Fatalf("loadConfig child = %v, want success; stderr %q, stdout %q", err, out, stdout)
+	}
+	const boolWant = `error="environment variable %s: invalid boolean (want true/1/yes/on or false/0/no/off)" default=true`
+	records := map[string]string{
+		`msg="invalid LOG_LEVEL, using default"`:                `want="debug, info, warn or error, optionally with an offset such as warn+1" default=info`,
+		`msg="invalid UPDATE_LEVEL, defaulting to show"`:        `want="show or season"`,
+		`msg="invalid UPDATE_STRATEGY, defaulting to all"`:      `want="all or next"`,
+		`msg="cannot parse SUBTITLE_MATCH_TIER, using default"`: `want="identical, same-language, other-region, other-script, intelligible or shared-literacy" default=other-region`,
+		`msg="cannot parse DEEP_SCAN_INTERVAL, using default"`:  `want="a Go duration such as 24h, or off" default=24h0m0s`,
+	}
+	for _, k := range []string{"TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES"} {
+		records[`msg="invalid boolean setting, using default" key=`+k] = fmt.Sprintf(boolWant, k)
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	for head, attrs := range records {
+		want := " level=WARN " + head + " " + attrs
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, want) }) {
+			t.Errorf("stderr %q, want a record ending %q", out, want)
+		}
+	}
+	if all := out + stdout; strings.Contains(all, token) || strings.Contains(all, "value=") {
+		t.Errorf("output %q carries the rejected value", all)
+	}
+}
+
+// TestLoadSchedulerIntervalNegativeOmitsTheValue covers the negative-duration
+// warning, which a token cannot reach through TestLoadConfigWarningsOmitTheValue.
+func TestLoadSchedulerIntervalNegativeOmitsTheValue(t *testing.T) {
+	buf := captureLogs(t, slog.LevelInfo)
+	t.Setenv("DEEP_SCAN_INTERVAL", "-1234567h")
+	if got, on := loadSchedulerInterval(); got != defaultSchedulerInterval || !on {
+		t.Errorf("loadSchedulerInterval() = %v, %t, want the default, enabled", got, on)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "DEEP_SCAN_INTERVAL is negative") || strings.Contains(out, "1234567") {
+		t.Errorf("negative interval warning %q, want the message without the value", out)
+	}
+}
+
+// TestLoadBoolMalformedKeepsTheDefault pins that loadBool keeps each boolean
+// setting's default on a malformed value and accepts envx's spellings.
+func TestLoadBoolMalformedKeepsTheDefault(t *testing.T) {
+	captureLogs(t, slog.LevelInfo)
+	for _, tc := range []struct {
+		val      string
+		fallback bool
+		want     bool
+	}{
+		{"maybe", true, true},
+		{"maybe", false, false},
+		{"", true, true},
+		{"off", true, false},
+		{"YES", false, true},
+	} {
+		t.Setenv("TRIGGER_ON_PLAY", tc.val)
+		if got := loadBool("TRIGGER_ON_PLAY", tc.fallback); got != tc.want {
+			t.Errorf("loadBool(TRIGGER_ON_PLAY=%q, %t) = %t, want %t", tc.val, tc.fallback, got, tc.want)
+		}
+	}
+}
+
+// TestLogConfigHidesFreeFormSettings pins that the banner reports the CA path
+// and the listen address as configured or unset, and the ignore lists as
+// counts, so a token or its file's path set in one of them is not printed.
+func TestLogConfigHidesFreeFormSettings(t *testing.T) {
+	const token, path = "sentinel-banner-token", "/run/secrets/sentinel-token-file"
+	buf := captureLogs(t, slog.LevelInfo)
+	logConfig(&config{
+		plexToken: masked.NewSecret("x"), caCertPath: path, metricsListenAddr: token + ":9471",
+		ignoreLabels: []string{token, "PLS_IGNORE"}, ignoreLibraries: []string{path},
+	})
+	out := buf.String()
+	for _, w := range []string{"ca_cert_path=configured", "metrics_listen_addr=configured", "ignore_labels=2", "ignore_libraries=1"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("logConfig = %q, want %q", out, w)
+		}
+	}
+	if strings.Contains(out, token) || strings.Contains(out, path) {
+		t.Errorf("logConfig = %q, carries a setting's value", out)
+	}
+	buf = captureLogs(t, slog.LevelInfo)
+	logConfig(&config{plexToken: masked.NewSecret("x")})
+	for _, w := range []string{"ca_cert_path=unset", "metrics_listen_addr=unset", "ignore_labels=0", "ignore_libraries=0"} {
+		if out := buf.String(); !strings.Contains(out, w) {
+			t.Errorf("logConfig(unset) = %q, want %q", out, w)
+		}
+	}
+}
+
+// TestLogConfigHidesPlexURL pins that the banner shows plex_url as configured,
+// for an address carrying an X-Plex-Token query and for a token given as the
+// address.
+func TestLogConfigHidesPlexURL(t *testing.T) {
+	const token = "sentinel-banner-token"
+	for _, u := range []string{"https://plex.example:32400/?X-Plex-Token=" + token, token} {
+		buf := captureLogs(t, slog.LevelInfo)
+		logConfig(&config{plexURL: u, plexToken: masked.NewSecret("x")})
+		out := buf.String()
+		if strings.Contains(out, token) || !strings.Contains(out, "plex_url=configured") {
+			t.Errorf("logConfig(plexURL %q) = %q, want plex_url=configured and no token", u, out)
+		}
 	}
 }
