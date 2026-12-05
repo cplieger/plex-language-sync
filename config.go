@@ -75,10 +75,11 @@ type config struct {
 func loadConfig() config {
 	// Install the configured handler BEFORE the first envx read so a
 	// malformed value warns through it rather than Go's pre-setup default
-	// logger; the level is set once LOG_LEVEL is parsed. slogx.ParseLevel
-	// returns ok rather than logging so this call can put its own warning
-	// on the configured handler too.
+	// logger. The required settings are read at this INFO level, before
+	// LOG_LEVEL applies, so no threshold can hide their refusal.
 	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo})
+	plexURL := requireEnv("PLEX_URL").Reveal()
+	plexToken := requireEnv("PLEX_TOKEN")
 	rawLevel := envx.String("LOG_LEVEL")
 	logLevel, recognized := slogx.ParseLevel(rawLevel, slog.LevelInfo)
 	if !recognized {
@@ -87,8 +88,8 @@ func loadConfig() config {
 	levelVar.Set(logLevel)
 
 	cfg := config{
-		plexURL:          requireEnv("PLEX_URL").Reveal(),
-		plexToken:        requireEnv("PLEX_TOKEN"),
+		plexURL:          plexURL,
+		plexToken:        plexToken,
 		updateLevel:      cmp.Or(envx.String("UPDATE_LEVEL"), defaultUpdateLevel),
 		updateStrategy:   cmp.Or(envx.String("UPDATE_STRATEGY"), defaultUpdateStrategy),
 		triggerOnPlay:    envx.Bool("TRIGGER_ON_PLAY", true),
@@ -171,24 +172,10 @@ func logConfig(cfg *config) {
 // Environment helpers
 // ---------------------------------------------------------------------------
 
-// requireEnv reads a required env var via envx.Secret, which also supports
-// the Docker-secrets convention (KEY_FILE pointing at a mounted file,
-// size-bounded), and then trims the result. The result stays a
-// masked.Secret, which no printer or log handler shows: PLEX_TOKEN is
-// revealed only where it is sent and where the cache key is derived, while
-// PLEX_URL is plain configuration and is revealed at load.
-//
-// envx returns a KEY_FILE value verbatim except for one trailing line
-// ending, because a secret MAY legitimately contain whitespace. That
-// contract is right for a generic getter, so the trimming belongs here
-// instead: PLEX_URL and PLEX_TOKEN are values where whitespace is
-// meaningless, and passing it through would produce a malformed URL or
-// a token Plex answers 401 to.
-//
-// Missing, unreadable, and whitespace-only values are all fatal. The
-// blank check keeps that true across the trim — a padded KEY would
-// otherwise trim down to an empty string and start the app with no URL
-// or token at all.
+// requireEnv returns KEY through envx.Secret (envx owns the KEY_FILE rules),
+// trimmed, and exits on any error or a value blank after the trim. PLEX_URL
+// and PLEX_TOKEN carry no meaningful edge whitespace, so the trim lives here
+// rather than in envx. The normalized value is returned as a masked.Secret.
 func requireEnv(key envx.Key) masked.Secret {
 	s, err := envx.Secret(key)
 	if err != nil {

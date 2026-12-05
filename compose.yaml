@@ -11,7 +11,7 @@ services:
 
     environment:
       - PLEX_URL  # from .env, the address you open Plex at, such as http://192.0.2.10:32400
-      - PLEX_TOKEN  # from .env, the server owner's Plex token, or set PLEX_TOKEN_FILE to a Docker secret
+      - PLEX_TOKEN  # from .env, the server owner's Plex token. docs/configuration.md shows how to read it from a Docker secret
       - "UPDATE_LEVEL=show"  # show = whole show, season = current season only
       - "UPDATE_STRATEGY=all"  # all = every episode, next = only the episodes after the one you played
 
