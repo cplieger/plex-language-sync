@@ -4,13 +4,33 @@ This page explains the settings of plex-language-sync in more depth than the REA
 
 ## Where settings live
 
-Every setting is an environment variable, set in `.env` or in the `environment:` list of `compose.yaml`. The app reads them once at start, so restart the container after a change. There is no settings file and no web page. The [README's configuration reference](../README.md#configuration-reference) lists every variable with its default.
+Every setting is an environment variable. With Compose it goes in the `environment:` list of `compose.yaml`, and a line with a name alone, such as `- PLEX_URL`, takes its value from `.env`, so a variable added only to `.env` never reaches the app. The app reads its settings once at start, so recreate the container after a change (with Compose, `docker compose up -d`; a plain restart keeps the old settings). There is no settings file and no web page. The [README's configuration reference](../README.md#configuration-reference) lists every variable with its default.
 
-A misspelled value for `UPDATE_LEVEL`, `UPDATE_STRATEGY`, `SUBTITLE_MATCH_TIER`, `DEEP_SCAN_INTERVAL` or `LOG_LEVEL` logs a warning and falls back to the default, so the app still starts. A negative `DEEP_SCAN_INTERVAL` is treated the same way. Set `DEEP_SCAN_INTERVAL` to `off`, `disabled` or a zero duration such as `0` or `0s` to turn the deep scan off. `LOG_LEVEL` ignores case, accepts `warning` for `warn`, and accepts an offset such as `info+2`. A missing or blank `PLEX_URL` or `PLEX_TOKEN` stops the start with an error that names the variable.
+A misspelled value for `UPDATE_LEVEL`, `UPDATE_STRATEGY`, `SUBTITLE_MATCH_TIER`, `DEEP_SCAN_INTERVAL` or `LOG_LEVEL` logs a warning and falls back to the default, so the app still starts. A negative `DEEP_SCAN_INTERVAL` is treated the same way. Set `DEEP_SCAN_INTERVAL` to `off`, `disabled` or a zero duration such as `0` or `0s` to turn the deep scan off. `LOG_LEVEL` ignores case, accepts `warning` for `warn`, and accepts an offset such as `info+2`. A missing or blank `PLEX_URL` or `PLEX_TOKEN` stops the start with an error that names the variable, whatever `LOG_LEVEL` says.
 
 ## Keeping the token and address in files
 
-Set `PLEX_URL_FILE` and `PLEX_TOKEN_FILE` to the path of a file inside the container, instead of `PLEX_URL` and `PLEX_TOKEN`, to read each value from [a Docker secret](https://github.com/cplieger/docs/blob/main/docs/hardening.md#secrets-in-files). One trailing line ending is removed, and so is any space around the value.
+Set `PLEX_URL_FILE` and `PLEX_TOKEN_FILE` to the path of a file inside the container, instead of `PLEX_URL` and `PLEX_TOKEN`, to read each value from [a Docker secret](https://github.com/cplieger/docs/blob/main/docs/hardening.md#secrets-in-files). One trailing line ending is removed, and so is any space around the value. For the token, put only the token in a file outside any folder you keep in git, such as `/opt/appdata/secrets/plex_token.txt`, so it cannot be committed by mistake. Give that file to the container user, as for `/config`, and let no one else read it: `sudo chown 1000:1000 /opt/appdata/secrets/plex_token.txt && sudo chmod 600 /opt/appdata/secrets/plex_token.txt`. Then the service in `compose.yaml` looks like this:
+
+```yaml
+services:
+  plex-language-sync:
+    environment:
+      - PLEX_URL
+      - PLEX_TOKEN_FILE=/run/secrets/plex_token
+    secrets:
+      - plex_token
+
+secrets:
+  plex_token:
+    file: /opt/appdata/secrets/plex_token.txt
+```
+
+A readable `PLEX_TOKEN_FILE` wins over `PLEX_TOKEN`, so remove `PLEX_TOKEN` from `.env`. A `PLEX_URL_FILE` or `PLEX_TOKEN_FILE` that is set but empty, names a file the container cannot read, or names a blank file stops the start, rather than falling back to `PLEX_URL` or `PLEX_TOKEN`. Fix the secret mount or its file, then run `docker compose up -d`.
+
+The app reads the file once at start, and Compose does not notice when only the file's contents change. After you change the token in the file, run `docker compose up -d --force-recreate plex-language-sync`.
+
+To go back to a variable, replace its `_FILE` entry in the service, such as `- PLEX_TOKEN_FILE=/run/secrets/plex_token`, with the variable alone, such as `- PLEX_TOKEN`, put the value back in `.env`, remove both `secrets:` entries for that file, and run `docker compose up -d`.
 
 ## Leaving shows and libraries out
 

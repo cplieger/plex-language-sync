@@ -44,7 +44,7 @@ services:
 
     environment:
       - PLEX_URL  # from .env, the address you open Plex at, such as http://192.0.2.10:32400
-      - PLEX_TOKEN  # from .env, the server owner's Plex token, or set PLEX_TOKEN_FILE to a Docker secret
+      - PLEX_TOKEN  # from .env, the server owner's Plex token. docs/configuration.md shows how to read it from a Docker secret
       - "UPDATE_LEVEL=show"  # show = whole show, season = current season only
       - "UPDATE_STRATEGY=all"  # all = every episode, next = only the episodes after the one you played
 
@@ -70,7 +70,7 @@ On Unraid, open the **Apps** tab, search for plex-language-sync and click **Inst
 
 ## Configuration reference
 
-Settings are environment variables. The app reads them once at start, so restart the container after a change. An unrecognized value logs a warning and falls back to its default.
+Settings are environment variables. The app reads them once at start, so recreate the container after a change (with Compose, `docker compose up -d`; a plain restart keeps the old settings). After changing only the contents of a `PLEX_URL_FILE` or `PLEX_TOKEN_FILE` file, run `docker compose up -d --force-recreate plex-language-sync`, because Compose does not notice that change. An unrecognized value logs a warning and falls back to its default.
 
 | Variable | Description | Default |
 | --- | --- | --- |
@@ -109,7 +109,8 @@ plex-language-sync never logs your Plex token or writes it to `/config`. The sha
 When Plex is unreachable at start, the app keeps retrying instead of exiting, so the container does not restart in a loop while Plex boots. Its healthcheck passes while it retries, so a tool that restarts unhealthy containers leaves it running. A setting Plex rejects stops the app first, so the container restarts and never turns healthy. The container turns unhealthy when the WebSocket listener, the reconnect loop or the deep scan stops making progress, never because Plex is unreachable. [Knowing the app is alive](docs/monitoring.md#knowing-the-app-is-alive) has the limits.
 
 - The container restarts in a loop with `cannot establish initial plex connection`. Plex rejected the token or answered a server error that repeats (such as 501), the address reaches another server, or an `https://` connection failed TLS (a certificate the app cannot verify, or a server that does not answer TLS there). Check `.env`, or set `PLEX_CA_CERT_PATH` for your own certificate.
-- The log says `required environment variable is missing or unreadable`. `PLEX_URL` or `PLEX_TOKEN` did not reach the container. Check `.env`, then restart.
+- The log says `required environment variable is missing or unreadable`. When the error names `PLEX_URL_FILE` or `PLEX_TOKEN_FILE`, that variable is set but blank, names a file the container cannot read, or names an empty file: fix the secret mount or its file, or go back to the variable as [Keeping the token and address in files](docs/configuration.md#keeping-the-token-and-address-in-files) says. Otherwise `PLEX_URL` or `PLEX_TOKEN` did not reach the container: check `.env` and that `compose.yaml` lists it under `environment:`. Then run `docker compose up -d`.
+- The log says `required environment variable is blank`. The `PLEX_URL` or `PLEX_TOKEN` the error names reached the container holding only spaces: put the address or token in `.env`, then run `docker compose up -d`.
 - The container exits with `cannot start the ops listener`. Set `METRICS_LISTEN_ADDR` to a free port, such as `:9471`.
 - The log keeps saying `plex still unreachable; retrying`. Use Plex's network address, not `localhost`, and check that Plex is running.
 - A user you shared the server with is not followed, and the log says `failed to refresh shared user tokens`. The container cannot reach plex.tv. Give it a network with internet access.

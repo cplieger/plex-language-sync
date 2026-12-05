@@ -155,8 +155,7 @@ func TestServeMetricsLogsStraysButNotScrapes(t *testing.T) {
 // Not parallel: run installs its own default logger, restored at cleanup.
 func TestRunExitsOnAnUnbindableOpsAddr(t *testing.T) {
 	capture.Default(t)
-	t.Setenv("PLEX_URL", "http://plex.invalid:32400")
-	t.Setenv("PLEX_TOKEN", "test-token")
+	setPlexEnv(t, "http://plex.invalid:32400")
 	t.Setenv("METRICS_LISTEN_ADDR", "not an address")
 	if got := run(); got != 1 {
 		t.Errorf("run() = %d with an unbindable METRICS_LISTEN_ADDR, want 1", got)
@@ -348,8 +347,7 @@ func TestCacheSaveFailuresCountedOnBothPaths(t *testing.T) {
 }
 
 func TestListenOpsAppliesAllowedHosts(t *testing.T) {
-	t.Setenv("PLEX_URL", "http://plex.invalid:32400")
-	t.Setenv("PLEX_TOKEN", "test-token")
+	setPlexEnv(t, "http://plex.invalid:32400")
 	t.Run("unset serves every Host", func(t *testing.T) {
 		t.Setenv("ALLOWED_HOSTS", "")
 		cfg := loadConfig()

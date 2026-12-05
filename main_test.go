@@ -12,6 +12,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net"
@@ -19,7 +20,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -162,8 +165,7 @@ func TestLoadSubtitleTier(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestLoadConfig(t *testing.T) {
-	t.Setenv("PLEX_URL", "http://plex:32400")
-	t.Setenv("PLEX_TOKEN", "test-token")
+	setPlexEnv(t, "http://plex:32400")
 	t.Setenv("UPDATE_LEVEL", "season")
 	t.Setenv("UPDATE_STRATEGY", "all")
 	t.Setenv("TRIGGER_ON_PLAY", "true")
@@ -209,8 +211,7 @@ func TestLoadConfig(t *testing.T) {
 }
 
 func TestLoadConfigDefaults(t *testing.T) {
-	t.Setenv("PLEX_URL", "http://plex:32400")
-	t.Setenv("PLEX_TOKEN", "test-token")
+	setPlexEnv(t, "http://plex:32400")
 	t.Setenv("UPDATE_LEVEL", "")
 	t.Setenv("UPDATE_STRATEGY", "")
 	t.Setenv("TRIGGER_ON_PLAY", "")
@@ -220,8 +221,6 @@ func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("IGNORE_LABELS", "")
 	t.Setenv("IGNORE_LIBRARIES", "")
 	t.Setenv("LOG_LEVEL", "")
-	t.Setenv("PLEX_URL_FILE", "")
-	t.Setenv("PLEX_TOKEN_FILE", "")
 
 	cfg := loadConfig()
 
@@ -249,13 +248,10 @@ func TestLoadConfigDefaults(t *testing.T) {
 }
 
 func TestLoadConfigInvalidUpdateLevel(t *testing.T) {
-	t.Setenv("PLEX_URL", "http://plex:32400")
-	t.Setenv("PLEX_TOKEN", "test-token")
+	setPlexEnv(t, "http://plex:32400")
 	t.Setenv("UPDATE_LEVEL", "invalid")
 	t.Setenv("UPDATE_STRATEGY", "invalid")
 	t.Setenv("DEEP_SCAN_INTERVAL", "notaduration")
-	t.Setenv("PLEX_URL_FILE", "")
-	t.Setenv("PLEX_TOKEN_FILE", "")
 	t.Setenv("IGNORE_LABELS", "")
 	t.Setenv("IGNORE_LIBRARIES", "")
 	t.Setenv("LOG_LEVEL", "")
@@ -274,13 +270,10 @@ func TestLoadConfigInvalidUpdateLevel(t *testing.T) {
 }
 
 func TestLoadConfigInvalidUpdateStrategy(t *testing.T) {
-	t.Setenv("PLEX_URL", "http://plex:32400")
-	t.Setenv("PLEX_TOKEN", "test-token")
+	setPlexEnv(t, "http://plex:32400")
 	t.Setenv("UPDATE_STRATEGY", "random")
 	t.Setenv("UPDATE_LEVEL", "")
 	t.Setenv("DEEP_SCAN_INTERVAL", "")
-	t.Setenv("PLEX_URL_FILE", "")
-	t.Setenv("PLEX_TOKEN_FILE", "")
 	t.Setenv("IGNORE_LABELS", "")
 	t.Setenv("IGNORE_LIBRARIES", "")
 	t.Setenv("LOG_LEVEL", "")
@@ -292,13 +285,10 @@ func TestLoadConfigInvalidUpdateStrategy(t *testing.T) {
 }
 
 func TestLoadConfigValidNextStrategy(t *testing.T) {
-	t.Setenv("PLEX_URL", "http://plex:32400")
-	t.Setenv("PLEX_TOKEN", "test-token")
+	setPlexEnv(t, "http://plex:32400")
 	t.Setenv("UPDATE_STRATEGY", "next")
 	t.Setenv("UPDATE_LEVEL", "")
 	t.Setenv("DEEP_SCAN_INTERVAL", "")
-	t.Setenv("PLEX_URL_FILE", "")
-	t.Setenv("PLEX_TOKEN_FILE", "")
 	t.Setenv("IGNORE_LABELS", "")
 	t.Setenv("IGNORE_LIBRARIES", "")
 	t.Setenv("LOG_LEVEL", "")
@@ -310,8 +300,7 @@ func TestLoadConfigValidNextStrategy(t *testing.T) {
 }
 
 func TestLoadConfigLogLevel(t *testing.T) {
-	t.Setenv("PLEX_URL", "http://plex:32400")
-	t.Setenv("PLEX_TOKEN", "test-token")
+	setPlexEnv(t, "http://plex:32400")
 	t.Setenv("UPDATE_LEVEL", "")
 	t.Setenv("UPDATE_STRATEGY", "")
 	t.Setenv("TRIGGER_ON_PLAY", "")
@@ -321,8 +310,6 @@ func TestLoadConfigLogLevel(t *testing.T) {
 	t.Setenv("IGNORE_LABELS", "")
 	t.Setenv("IGNORE_LIBRARIES", "")
 	t.Setenv("LOG_LEVEL", "debug")
-	t.Setenv("PLEX_URL_FILE", "")
-	t.Setenv("PLEX_TOKEN_FILE", "")
 
 	cfg := loadConfig()
 	if cfg.logLevel != slog.LevelDebug {
@@ -336,8 +323,7 @@ func TestLoadConfigLogLevel(t *testing.T) {
 // start. The warning itself goes out through the handler slogx.Setup installed
 // on stderr, so this asserts the resolved level, not the log line.
 func TestLoadConfigLogLevelUnrecognized(t *testing.T) {
-	t.Setenv("PLEX_URL", "http://plex:32400")
-	t.Setenv("PLEX_TOKEN", "test-token")
+	setPlexEnv(t, "http://plex:32400")
 	t.Setenv("UPDATE_LEVEL", "")
 	t.Setenv("UPDATE_STRATEGY", "")
 	t.Setenv("TRIGGER_ON_PLAY", "")
@@ -347,8 +333,6 @@ func TestLoadConfigLogLevelUnrecognized(t *testing.T) {
 	t.Setenv("IGNORE_LABELS", "")
 	t.Setenv("IGNORE_LIBRARIES", "")
 	t.Setenv("LOG_LEVEL", "verbose")
-	t.Setenv("PLEX_URL_FILE", "")
-	t.Setenv("PLEX_TOKEN_FILE", "")
 
 	cfg := loadConfig()
 	if cfg.logLevel != slog.LevelInfo {
@@ -367,8 +351,8 @@ func TestLoadConfigWithFileSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("PLEX_URL", "")
-	t.Setenv("PLEX_TOKEN", "")
+	t.Setenv("PLEX_URL", "http://direct:32400")
+	t.Setenv("PLEX_TOKEN", "direct-token")
 	t.Setenv("PLEX_URL_FILE", urlFile)
 	t.Setenv("PLEX_TOKEN_FILE", tokenFile)
 	t.Setenv("UPDATE_LEVEL", "")
@@ -485,7 +469,7 @@ func TestRequireEnvTrimsFileWhitespace(t *testing.T) {
 // the same secret for the same key, so a padded PLEX_TOKEN cannot become a
 // different token than the identical value delivered through a file.
 func TestRequireEnvTrimsEnvWhitespace(t *testing.T) {
-	t.Setenv("TEST_SECRET_FILE", "")
+	unsetEnv(t, "TEST_SECRET_FILE")
 	t.Setenv("TEST_SECRET", "  padded-value\t")
 
 	got := requireEnv("TEST_SECRET").Reveal()
@@ -498,7 +482,8 @@ func TestRequireEnvTrimsEnvWhitespace(t *testing.T) {
 // loadConfig: a PLEX_URL_FILE / PLEX_TOKEN_FILE mount whose content
 // carries surrounding whitespace must reach the config as the bare URL and
 // token, because cfg.plexURL is concatenated into request URLs and
-// cfg.plexToken goes out as the auth header.
+// cfg.plexToken goes out as the auth header. PLEX_URL and PLEX_TOKEN are
+// unset, as in docs/configuration.md's file-only example.
 func TestLoadConfigTrimsFileSecrets(t *testing.T) {
 	dir := t.TempDir()
 	urlFile := filepath.Join(dir, "plex_url.txt")
@@ -510,8 +495,8 @@ func TestLoadConfigTrimsFileSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("PLEX_URL", "")
-	t.Setenv("PLEX_TOKEN", "")
+	unsetEnv(t, "PLEX_URL")
+	unsetEnv(t, "PLEX_TOKEN")
 	t.Setenv("PLEX_URL_FILE", urlFile)
 	t.Setenv("PLEX_TOKEN_FILE", tokenFile)
 	t.Setenv("UPDATE_LEVEL", "")
@@ -1092,8 +1077,7 @@ func TestTimelineSeedingOffFetchesNothing(t *testing.T) {
 }
 
 func TestSyncerConfigFromTriggerOnScan(t *testing.T) {
-	t.Setenv("PLEX_URL", "http://plex:32400")
-	t.Setenv("PLEX_TOKEN", "test-token")
+	setPlexEnv(t, "http://plex:32400")
 	for _, tc := range []struct {
 		env  string
 		want bool
@@ -1753,6 +1737,194 @@ func TestLogCacheUnwritable_namesTheRemedyForTheCause(t *testing.T) {
 			logCacheUnwritable("/config", tc.err)
 			if got := buf.String(); !strings.Contains(got, tc.want) {
 				t.Errorf("logCacheUnwritable(%v) logged %q, want it to contain %q", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// inheritedEnv returns the parent's environment without the entries whose
+// name, upper-cased, starts with one of prefixes. Windows ignores the case of
+// a name, so an inherited plex_url_file would otherwise configure a child.
+func inheritedEnv(prefixes []string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		upper := strings.ToUpper(name) + "="
+		drop := false
+		for _, p := range prefixes {
+			drop = drop || strings.HasPrefix(upper, p)
+		}
+		if !drop {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
+// TestLoadConfigRefusalIsOneRecord runs loadConfig in a child under
+// LOG_LEVEL=error+1 and requires each refusal to exit 1 with empty stdout and
+// a stderr of exactly one ERROR record whose only attributes are the ones
+// listed, so a refusal that adds the value, or prints it anywhere, fails. The
+// blank PLEX_URL_FILE row keeps the URL read ahead of LOG_LEVEL too.
+func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
+	const token = "sentinel-record-token"
+	missingBase := "plex-token-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	missing := filepath.Join(t.TempDir(), missingBase)
+	cases := []struct {
+		name   string
+		env    []string
+		record string
+	}{
+		{
+			name:   "blank PLEX_URL_FILE beside a working token",
+			env:    []string{"PLEX_URL_FILE=", "PLEX_TOKEN=" + token},
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL from PLEX_URL_FILE: secret file path is blank"`,
+		},
+		{
+			name: "missing PLEX_TOKEN_FILE beside PLEX_TOKEN",
+			env:  []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE=" + missing},
+			// The reason after "open: " is the platform's own wording.
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file could not be read: open: [^"]+"`,
+		},
+		{
+			name:   "whitespace-only PLEX_TOKEN",
+			env:    []string{"PLEX_TOKEN=   "},
+			record: `msg="required environment variable is blank" key=PLEX_TOKEN`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			cmd := exec.Command(os.Args[0], "-test.run=^TestLoadConfigProcess$", "-test.count=1", "-plex-language-sync.config-child")
+			cmd.Env = append(inheritedEnv([]string{"PLEX_", "LOG_LEVEL=", "GORACE="}),
+				"GORACE=atexit_sleep_ms=0", "PLEX_URL=http://plex:32400", "LOG_LEVEL=error+1")
+			cmd.Env = append(cmd.Env, tc.env...)
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			out := stderr.String()
+			exitErr, ok := errors.AsType[*exec.ExitError](err)
+			if !ok || exitErr.ExitCode() != 1 {
+				t.Fatalf("loadConfig child = %v, want exit status 1; stderr %q, stdout %q", err, out, stdout.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout %q, want it empty", stdout.String())
+			}
+			want := regexp.MustCompile(`\Atime=\S+ level=ERROR ` + tc.record + `\n\z`)
+			if !want.MatchString(out) {
+				t.Errorf("stderr %q, want exactly one record matching %q", out, want)
+			}
+			if strings.Contains(out, "unrecognized reason") {
+				t.Errorf("stderr %q, want a recognized open failure reason", out)
+			}
+			for _, secret := range []string{token, missingBase} {
+				if strings.Contains(out, secret) {
+					t.Errorf("stderr %q carries %q", out, secret)
+				}
+			}
+		})
+	}
+}
+
+// setPlexEnv sets PLEX_URL to url and PLEX_TOKEN to a test token, and unsets
+// both _FILE variables, which would otherwise win or, blank, stop the start.
+func setPlexEnv(t *testing.T, url string) {
+	t.Helper()
+	t.Setenv("PLEX_URL", url)
+	t.Setenv("PLEX_TOKEN", "test-token")
+	unsetEnv(t, "PLEX_URL_FILE")
+	unsetEnv(t, "PLEX_TOKEN_FILE")
+}
+
+// unsetEnv removes key for the test and restores it afterwards. An empty
+// KEY_FILE is a configuration error to envx, so a test that wants the KEY
+// channel alone removes the variable rather than blanking it.
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatalf("unset %s: %v", key, err)
+	}
+}
+
+// configChild selects TestLoadConfigProcess's child mode. A flag rather than an
+// environment variable, so an inherited variable cannot turn an ordinary suite
+// run into a child.
+var configChild = flag.Bool("plex-language-sync.config-child", false,
+	"run loadConfig once as a test's child process")
+
+// TestLoadConfigProcess calls loadConfig once under configChild, for the tests
+// that run it in a child process, and does nothing otherwise.
+func TestLoadConfigProcess(t *testing.T) {
+	if *configChild {
+		loadConfig()
+	}
+}
+
+// keyPlexToken matches the whole key attribute of a PLEX_TOKEN line, so
+// key=PLEX_TOKEN_FILE does not satisfy it.
+var keyPlexToken = regexp.MustCompile(`(^|\s)key=PLEX_TOKEN(\s|$)`)
+
+// TestLoadConfigStopsTheStart pins docs/configuration.md's promise: a blank or
+// missing PLEX_TOKEN_FILE beside a working PLEX_TOKEN, and a whitespace-only
+// PLEX_TOKEN, each stop the start with an error on stderr naming PLEX_TOKEN
+// and neither its value nor the file's path. LOG_LEVEL=error+1 proves no
+// threshold hides the refusal.
+func TestLoadConfigStopsTheStart(t *testing.T) {
+	const token = "sentinel-plex-token"
+	missingBase := "plex-token-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	missing := filepath.Join(t.TempDir(), missingBase)
+	cases := []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{
+			name: "blank PLEX_TOKEN_FILE beside PLEX_TOKEN",
+			env:  []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE="},
+			want: []string{"required environment variable is missing or unreadable", "PLEX_TOKEN_FILE", "secret file path is blank"},
+		},
+		{
+			name: "missing PLEX_TOKEN_FILE beside PLEX_TOKEN",
+			env:  []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE=" + missing},
+			want: []string{"required environment variable is missing or unreadable", "PLEX_TOKEN_FILE", "secret file could not be read: open: "},
+		},
+		{
+			name: "whitespace-only PLEX_TOKEN",
+			env:  []string{"PLEX_TOKEN=   "},
+			want: []string{"required environment variable is blank"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			cmd := exec.Command(os.Args[0], "-test.run=^TestLoadConfigProcess$", "-test.count=1", "-plex-language-sync.config-child")
+			env := append(inheritedEnv([]string{"PLEX_", "LOG_LEVEL=", "GORACE="}), "GORACE=atexit_sleep_ms=0")
+			env = append(env, "PLEX_URL=http://plex:32400", "LOG_LEVEL=error+1")
+			cmd.Env = append(env, tc.env...)
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			out := stderr.String()
+			exitErr, ok := errors.AsType[*exec.ExitError](err)
+			if !ok || exitErr.ExitCode() != 1 {
+				t.Fatalf("loadConfig child = %v, want exit status 1; stderr %q, stdout %q", err, out, stdout.String())
+			}
+			if !keyPlexToken.MatchString(out) {
+				t.Errorf("stderr %q, want the error to carry key=PLEX_TOKEN", out)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(out, w) {
+					t.Errorf("stderr %q, want it to contain %q", out, w)
+				}
+			}
+			if strings.Contains(out, "value=") {
+				t.Errorf("stderr %q carries a value attribute", out)
+			}
+			for _, secret := range []string{token, missingBase} {
+				if all := out + stdout.String(); strings.Contains(all, secret) {
+					t.Errorf("output %q carries %q", all, secret)
+				}
 			}
 		})
 	}
