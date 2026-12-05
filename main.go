@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -296,7 +297,7 @@ func seedDeepScan(m *obs.Metrics, stamp *scheduler.Stamp, gap time.Duration, sta
 // or host list stops the container at once instead of leaving it running with
 // no page. An empty METRICS_LISTEN_ADDR opens nothing.
 func listenOps(ctx context.Context, cfg *config, m *obs.Metrics, live *liveness) (*httpserver.Ops, error) {
-	return httpserver.ListenOps(ctx, httpserver.OpsConfig{
+	ops, err := httpserver.ListenOps(ctx, httpserver.OpsConfig{
 		Metrics:      m.Handler(),
 		Healthz:      newHealthz(live),
 		Setting:      "METRICS_LISTEN_ADDR",
@@ -304,6 +305,34 @@ func listenOps(ctx context.Context, cfg *config, m *obs.Metrics, live *liveness)
 		HostsSetting: "ALLOWED_HOSTS",
 		Hosts:        cfg.allowedHosts,
 	})
+	if reason, ok := bindReason(err); ok {
+		return nil, fmt.Errorf("cannot listen on METRICS_LISTEN_ADDR: %s", reason)
+	}
+	return ops, err
+}
+
+// bindReason is an address-free reason for a ListenOps bind failure, and
+// false for any other error. httpserver quotes the address in a bind
+// error's text, and net's errors repeat it, so only their reason is kept.
+func bindReason(err error) (string, bool) {
+	var (
+		addrErr *net.AddrError
+		dnsErr  *net.DNSError
+		errno   syscall.Errno
+		opErr   *net.OpError
+	)
+	switch {
+	case errors.As(err, &addrErr):
+		return addrErr.Err, true
+	case errors.As(err, &dnsErr):
+		return "the host or port name does not resolve", true
+	case errors.As(err, &errno):
+		return errno.Error(), true
+	case errors.As(err, &opErr), errors.Is(err, context.Canceled):
+		return "the address could not be bound", true
+	default:
+		return "", false
+	}
 }
 
 // newHealthz is the listener's GET /healthz.

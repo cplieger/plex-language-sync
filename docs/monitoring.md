@@ -13,7 +13,7 @@ This page describes the metrics, log lines, alert rules and Grafana dashboard of
 
 ## Metrics
 
-Set `METRICS_LISTEN_ADDR` to an address such as `:9471`, and the app serves `GET /metrics` and `GET /healthz` there. Unset, it opens no port. An address the app cannot listen on stops the container at start with `cannot start the ops listener`. Neither route has a login, so keep the port on your network, and set `ALLOWED_HOSTS` to the names your scraper and prober use. With it set, a request whose `Host` is not listed gets `403` with the code `host_not_allowed`. A request from the container itself passes, so the Docker health check needs no entry, and an entry no `Host` can match stops the start with an error naming `ALLOWED_HOSTS`. No label carries a user name, a show or a token, because every label takes its value from a fixed list.
+Set `METRICS_LISTEN_ADDR` to an address such as `:9471`, and the app serves `GET /metrics` and `GET /healthz` there. Unset, it opens no port. An address the app cannot listen on stops the container at start with `cannot start the ops listener` and `cannot listen on METRICS_LISTEN_ADDR`, followed by the reason, such as `address already in use`, but not the address. Neither route has a login, so keep the port on your network, and set `ALLOWED_HOSTS` to the names your scraper and prober use. With it set, a request whose `Host` is not listed gets `403` with the code `host_not_allowed`. A request from the container itself passes, so the Docker health check needs no entry, and an entry no `Host` can match stops the start with an error naming `ALLOWED_HOSTS`. No label carries a user name, a show or a token, because every label takes its value from a fixed list.
 
 | Series | Type | Labels | Meaning |
 | --- | --- | --- | --- |
@@ -38,7 +38,7 @@ The page also carries the Go runtime and process families (`go_*`, `process_*`) 
 
 The app writes `key=value` text lines to standard error, with times in UTC.
 
-- At start it logs `configuration loaded` with every setting, showing the token only as `configured`. Then come `connected to plex server` and `authenticated as admin user`.
+- At start it logs `configuration loaded` with every setting except `ALLOWED_HOSTS`, showing the server address, the token, `PLEX_CA_CERT_PATH` and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and each ignore list as its number of entries. Then come `connected to plex server` and `authenticated as admin user`.
 - Each play that sets or changes a choice logs `play event detected`, and each new or updated episode logs `library scan event detected`.
 - A subtitle matched past the `other-region` tier logs `track language substituted` with the codes and the `match_tier`. Closer matches log `track language matched` at DEBUG.
 - The daily deep scan logs `scheduled deep analysis starting` and `deep analysis completed`. The second line carries `complete=true` when the pass covered its whole window, and `unknown_users` with the number of Plex users in the history that the app does not follow.

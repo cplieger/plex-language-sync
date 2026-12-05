@@ -736,3 +736,37 @@ func TestOutageStart(t *testing.T) {
 		})
 	}
 }
+
+// TestWrapReadErrorDropsTheCloseReason pins that a close frame's reason, text
+// the peer chose and could fill with the X-Plex-Token header, survives neither
+// in the wrapped error nor in the disconnect log, while the status code and
+// the classification do. Serial: logDisconnect logs through slog.Default().
+func TestWrapReadErrorDropsTheCloseReason(t *testing.T) {
+	const token = "sentinel-close-token"
+	for _, tc := range []struct {
+		code       websocket.StatusCode
+		wantReason string
+	}{
+		{websocket.StatusNormalClosure, reasonServerClose},
+		{websocket.StatusPolicyViolation, reasonReadError},
+	} {
+		raw := fmt.Errorf("received close frame: %w", websocket.CloseError{Code: tc.code, Reason: "X-Plex-Token: " + token})
+		got := wrapReadError(raw)
+		if strings.Contains(got.Error(), token) {
+			t.Errorf("wrapReadError(code %v) = %q, carries the close reason", tc.code, got)
+		}
+		ce, ok := errors.AsType[websocket.CloseError](got)
+		if !ok || ce.Code != tc.code || ce.Reason != "" {
+			t.Errorf("wrapReadError(code %v) close error = %+v, %t, want code %v with no reason", tc.code, ce, ok, tc.code)
+		}
+		if r := classifyError(got); r != tc.wantReason {
+			t.Errorf("classifyError(wrapReadError(code %v)) = %q, want %q", tc.code, r, tc.wantReason)
+		}
+		var buf bytes.Buffer
+		capture.SwapDefault(t, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		logDisconnect(t.Context(), got, time.Second, false, persistentReconnectThreshold)
+		if strings.Contains(buf.String(), token) || !strings.Contains(buf.String(), "reason="+tc.wantReason) {
+			t.Errorf("logDisconnect(code %v) = %q, want reason=%s and no close reason", tc.code, buf.String(), tc.wantReason)
+		}
+	}
+}

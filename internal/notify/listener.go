@@ -362,9 +362,14 @@ func (l *Listener) dialClient() *http.Client {
 
 // wrapReadError wraps a raw conn.Read error with a typed sentinel so
 // classifyError can match without substring search. The returned error
-// still wraps readErr (double %w) so callers can reach the original
-// cause through errors.Is and errors.As.
+// still wraps readErr (double %w) so callers can reach the cause through
+// errors.Is and errors.As, except that a close frame is kept as a
+// websocket.CloseError carrying only its status code: the reason is text
+// the peer chose, and a server can echo the X-Plex-Token header in it.
 func wrapReadError(readErr error) error {
+	if ce, ok := errors.AsType[websocket.CloseError](readErr); ok {
+		readErr = websocket.CloseError{Code: ce.Code}
+	}
 	// Read-limit exceeded: the websocket library wraps
 	// websocket.ErrMessageTooBig when the frame exceeds SetReadLimit.
 	if errors.Is(readErr, websocket.ErrMessageTooBig) {

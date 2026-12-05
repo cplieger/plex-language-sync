@@ -12,7 +12,7 @@ Leave it on a network that can reach the internet. On a Docker network created w
 
 ## Tokens
 
-The admin's Plex token is never logged and never written to `/config`. The start-up log shows it only as `configured`. Set `PLEX_TOKEN_FILE` to read it from a Docker secret rather than the environment.
+The admin's Plex token is never logged and never written to `/config`. The start-up log shows it only as `configured`, and the server address too, since an address can carry a token. A token copied into another setting by mistake is not printed either: the start-up log shows `PLEX_CA_CERT_PATH` and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and `IGNORE_LABELS` and `IGNORE_LIBRARIES` only as how many entries they hold. An unreadable `PLEX_CA_CERT_PATH` or an address the app cannot listen on stops the start with an error naming the setting and the reason, never the path or the address. Set `PLEX_TOKEN_FILE` to read it from a Docker secret rather than the environment.
 
 The shared users' tokens are stored in `/config/tokens.json`, encrypted with a key derived from the admin token, so the app can restart while plex.tv is unreachable. Protect the `/config` folder like any folder that holds credentials.
 
