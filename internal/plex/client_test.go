@@ -115,6 +115,7 @@ func TestNewClient_RefusedURLOmitsTheAddress(t *testing.T) {
 	for _, tc := range []struct{ name, url string }{
 		{"token as the address", token},
 		{"no host", "http://user:" + token + "@/?X-Plex-Token=" + token},
+		{"port with no host", "http://:32400/?X-Plex-Token=" + token},
 		{"unparseable", "http://[" + token},
 		{"bad scheme", "ftp://plex:32400/?X-Plex-Token=" + token},
 	} {
@@ -123,8 +124,8 @@ func TestNewClient_RefusedURLOmitsTheAddress(t *testing.T) {
 			logged := captureSlog(t, func() {
 				_, err = NewClient(Options{ServerURL: tc.url, Token: "tok"})
 			})
-			// Identity, not errors.Is: a wrapper could match the sentinel and
-			// still carry the input-bearing parse error through Unwrap.
+			// Identity, not errors.Is: the error must be the app's own
+			// sentinel, which names PLEX_URL and nothing from the input.
 			if err != errInvalidServerURL || !strings.Contains(err.Error(), "PLEX_URL") {
 				t.Fatalf("NewClient(%q) error = %v, want exactly errInvalidServerURL naming PLEX_URL", tc.url, err)
 			}
@@ -335,11 +336,13 @@ func TestDoJSON_NilResultSkipsUnmarshal(t *testing.T) {
 func TestDoJSON_ResponseExceedingCapErrors(t *testing.T) {
 	const capBytes = 10 << 20 // the library's per-response read cap
 	oversized := bytes.Repeat([]byte("a"), capBytes+1)
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(oversized)
-	})
 	var err error
+	// The client is built inside the capture: the library takes
+	// slog.Default() as its logger when the client is created.
 	log := captureSlog(t, func() {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(oversized)
+		})
 		_, err = c.Episode(t.Context(), "1")
 	})
 	if err == nil {
@@ -348,9 +351,9 @@ func TestDoJSON_ResponseExceedingCapErrors(t *testing.T) {
 	if _, ok := errors.AsType[*plexapi.ResponseTooLargeError](err); !ok {
 		t.Errorf("get() error = %v, want *plexapi.ResponseTooLargeError", err)
 	}
-	// The operator-facing WARN is the app's own, emitted by the adapter's
-	// fetch paths on the library's typed over-cap error.
-	if !strings.Contains(log, "plex API response exceeded read cap") {
+	// The operator-facing WARN is the library's, through the app's default
+	// logger.
+	if !strings.Contains(log, "plexapi: response exceeded read cap") {
 		t.Errorf("missing operator-facing WARN on cap hit; log: %q", log)
 	}
 }

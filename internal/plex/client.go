@@ -54,8 +54,8 @@ type Options struct {
 	CACertPath string
 }
 
-// errInvalidServerURL replaces plexapi.New's address errors, which quote the
-// address, and a PLEX_URL can hold a token by mistake.
+// errInvalidServerURL replaces plexapi.New's address errors so the operator
+// sees which setting to fix: the library's errors do not name PLEX_URL.
 var errInvalidServerURL = errors.New("invalid PLEX_URL: plexapi rejected the address")
 
 // NewClient validates opts.ServerURL and returns a Client. A refused address
@@ -67,9 +67,9 @@ func NewClient(opts Options) (*Client, error) {
 	}
 	api, err := plexapi.New(opts.ServerURL, opts.Token, apiOpts...)
 	if err != nil {
-		// plexapi v3.1.0-dev.1 has no sentinel for an address refusal; the
-		// pinned CA's no-certificates error is its only other reachable
-		// failure and carries no address, so it passes through.
+		// plexapi has no sentinel for an address refusal; the pinned CA's
+		// no-certificates error is its only other reachable failure and
+		// carries no address, so it passes through.
 		if errors.Is(err, httpclient.ErrNoCertsInPEM) {
 			return nil, err
 		}
