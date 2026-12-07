@@ -1657,16 +1657,16 @@ func TestIsFatalStartupError(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"bad token 401 is fatal", &plex.HTTPStatusError{Code: 401, Status: "401 Unauthorized", Method: "GET", Path: "/myplex/account"}, true},
-		{"forbidden 403 is fatal", &plex.HTTPStatusError{Code: 403, Status: "403 Forbidden", Method: "GET", Path: "/"}, true},
-		{"other 4xx is fatal", &plex.HTTPStatusError{Code: 400, Status: "400 Bad Request", Method: "GET", Path: "/"}, true},
-		{"503 is transient", &plex.HTTPStatusError{Code: 503, Status: "503 Service Unavailable", Method: "GET", Path: "/"}, false},
-		{"500 is transient", &plex.HTTPStatusError{Code: 500, Status: "500 Internal Server Error", Method: "GET", Path: "/"}, false},
-		{"a repeating 501 is fatal", &plex.HTTPStatusError{Code: 501, Status: "501 Not Implemented", Method: "GET", Path: "/"}, true},
-		{"429 rate limited is transient", &plex.HTTPStatusError{Code: 429, Status: "429 Too Many Requests", Method: "GET", Path: "/"}, false},
-		{"408 request timeout is transient", &plex.HTTPStatusError{Code: 408, Status: "408 Request Timeout", Method: "GET", Path: "/"}, false},
+		{"bad token 401 is fatal", &plex.HTTPStatusError{Code: 401, Method: "GET", Path: "/myplex/account"}, true},
+		{"forbidden 403 is fatal", &plex.HTTPStatusError{Code: 403, Method: "GET", Path: "/"}, true},
+		{"other 4xx is fatal", &plex.HTTPStatusError{Code: 400, Method: "GET", Path: "/"}, true},
+		{"503 is transient", &plex.HTTPStatusError{Code: 503, Method: "GET", Path: "/"}, false},
+		{"500 is transient", &plex.HTTPStatusError{Code: 500, Method: "GET", Path: "/"}, false},
+		{"a repeating 501 is fatal", &plex.HTTPStatusError{Code: 501, Method: "GET", Path: "/"}, true},
+		{"429 rate limited is transient", &plex.HTTPStatusError{Code: 429, Method: "GET", Path: "/"}, false},
+		{"408 request timeout is transient", &plex.HTTPStatusError{Code: 408, Method: "GET", Path: "/"}, false},
 		{"an identity route this server does not serve is fatal", fmt.Errorf("connecting to plex server: %w", plexapi.ErrRouteNotServed), true},
-		{"a 404 nothing Plex answered is fatal", &plex.HTTPStatusError{Code: 404, Status: "404 Not Found", Method: "GET", Path: "/"}, true},
+		{"a 404 nothing Plex answered is fatal", &plex.HTTPStatusError{Code: 404, Method: "GET", Path: "/"}, true},
 		{"a 200 answer the library does not call transient is fatal", fmt.Errorf("connecting to plex server: %w", &plexapi.UnknownAnswerError{Method: "GET", Path: "/", Code: 200}), true},
 		{"a 404 read the library calls transient is not fatal", fmt.Errorf("connecting to plex server: %w", &plexapi.UnknownAnswerError{Method: "GET", Path: "/", Code: 404}), false},
 		{"unknown CA is fatal", fmt.Errorf("connecting to plex server: %w", &url.Error{Op: "Get", URL: "https://plex:32400/", Err: x509.UnknownAuthorityError{}}), true},
@@ -1676,7 +1676,7 @@ func TestIsFatalStartupError(t *testing.T) {
 		{"plain HTTP answer to https is fatal", fmt.Errorf("connecting to plex server: %w", &url.Error{Op: "Get", URL: "https://plex:32400/", Err: http.ErrSchemeMismatch}), true},
 		{"connection refused is transient", fmt.Errorf("connecting to plex server: %w", &url.Error{Op: "Get", URL: "http://127.0.0.1:1/", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}), false},
 		{"dns failure is transient", fmt.Errorf("connecting to plex server: %w", &url.Error{Op: "Get", URL: "https://plex:32400/", Err: &net.DNSError{Err: "no such host", Name: "plex", IsNotFound: true}}), false},
-		{"wrapped 401 is fatal", fmt.Errorf("resolving admin user: %w", &plex.HTTPStatusError{Code: 401, Status: "401 Unauthorized", Method: "GET", Path: "/myplex/account"}), true},
+		{"wrapped 401 is fatal", fmt.Errorf("resolving admin user: %w", &plex.HTTPStatusError{Code: 401, Method: "GET", Path: "/myplex/account"}), true},
 		{"nil is not fatal", nil, false},
 	}
 	for _, tt := range tests {
