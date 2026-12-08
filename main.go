@@ -29,8 +29,8 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/httpclient"
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/scheduler/v2"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/cache"

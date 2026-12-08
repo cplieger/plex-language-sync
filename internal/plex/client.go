@@ -13,7 +13,7 @@ import (
 	"syscall"
 
 	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/plexapi/v3"
 )
 
