@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/plexapi/v3"
 )
 
@@ -254,7 +255,7 @@ func (l *Listener) connectAndListen(ctx context.Context, h Handler, downSince ti
 		resp.Body.Close()
 	}
 	if err != nil {
-		return false, time.Time{}, fmt.Errorf("%w: %w", errDialFailed, err)
+		return false, time.Time{}, fmt.Errorf("%w: %w", errDialFailed, dialError(err))
 	}
 	// Stamp stability from handshake success, not dial start: a slow dial
 	// followed by a short real uptime must not be counted as "stable".
@@ -306,6 +307,27 @@ func (l *Listener) connectAndListen(ctx context.Context, h Handler, downSince ti
 		}
 		dispatch(ctx, h, &notif)
 	}
+}
+
+// errHandshakeRefused replaces a dial failure that is neither a failed
+// request nor a non-101 status.
+var errHandshakeRefused = errors.New("the server's handshake response failed a WebSocket protocol check")
+
+// dialError is a websocket.Dial failure with no text the peer wrote, since a
+// server can echo the X-Plex-Token header into its answer. A failed request is
+// reduced by httpclient.LogSafeError, which renders net/http's quotes of a
+// malformed response as their class; a non-101 status keeps its code; any
+// other refusal quotes the server's Connection, Upgrade, Sec-WebSocket-Accept,
+// Sec-WebSocket-Protocol or extension header (coder/websocket dial.go), so it
+// becomes errHandshakeRefused.
+func dialError(err error) error {
+	if errors.Is(err, websocket.ErrBadStatus) {
+		return err
+	}
+	if _, ok := errors.AsType[*url.Error](err); ok {
+		return httpclient.LogSafeError(err)
+	}
+	return errHandshakeRefused
 }
 
 // dialClient returns the HTTP client used to perform the websocket

@@ -20,13 +20,12 @@ import (
 var ErrNoSessionForClient = errors.New("no session for client")
 
 // History fetches recent play history since the given unix timestamp,
-// filtered server-side. The path — including Plex's literal single-char
-// `viewedAt>=` operator, whose doubled form Plex silently ignores (the
-// 14-day unfiltered-history outage this app once shipped) — is owned by
-// the library's HistoryPath builder; this app only owns the HistoryItem
+// filtered server-side. The path, including Plex's literal single-char
+// `viewedAt>=` operator, whose doubled form Plex silently ignores, is owned
+// by the library's HistoryPath builder; this app only owns the HistoryItem
 // decode shape.
 func (c *Client) History(ctx context.Context, sinceUnix int64) ([]HistoryItem, error) {
-	return c.fetchMetadata[HistoryItem](ctx, plexapi.HistoryPath(sinceUnix))
+	return c.FetchMetadata[HistoryItem](ctx, plexapi.HistoryPath(sinceUnix))
 }
 
 // UserFromSession finds the user associated with a clientIdentifier by
@@ -36,7 +35,7 @@ func (c *Client) History(ctx context.Context, sinceUnix int64) ([]HistoryItem, e
 // that could not be read is returned wrapped, and a list that was read
 // without the client in it matches ErrNoSessionForClient.
 func (c *Client) UserFromSession(ctx context.Context, clientIdentifier string) (userID, username string, err error) {
-	sessions, err := c.fetchMetadata[session](ctx, plexapi.SessionsPath())
+	sessions, err := c.FetchMetadata[session](ctx, plexapi.SessionsPath())
 	if err != nil {
 		return "", "", fmt.Errorf("fetching sessions: %w", err)
 	}

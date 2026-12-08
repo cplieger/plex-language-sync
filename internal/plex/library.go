@@ -9,7 +9,7 @@ import (
 
 // ShowSections returns the TV-show library sections.
 func (c *Client) ShowSections(ctx context.Context) ([]Section, error) {
-	sections, err := c.fetchSections(ctx, plexapi.SectionsPath())
+	sections, err := c.FetchDirectory[Section](ctx, plexapi.SectionsPath())
 	if err != nil {
 		return nil, err
 	}
@@ -28,7 +28,7 @@ func (c *Client) ShowSections(ctx context.Context) ([]Section, error) {
 // *plexapi.UnknownAnswerError, which says this server did not answer for
 // the key, never that the item is gone.
 func (c *Client) Episode(ctx context.Context, rk RatingKey) (*streams.Episode, error) {
-	return c.fetchByKey[streams.Episode](ctx, rk)
+	return c.FetchMetadataByKey[streams.Episode](ctx, rk)
 }
 
 // ShowEpisodes returns every episode in a show (allLeaves).
@@ -37,7 +37,7 @@ func (c *Client) ShowEpisodes(ctx context.Context, rk RatingKey) ([]streams.Epis
 	if err != nil {
 		return nil, err
 	}
-	return c.fetchMetadata[streams.Episode](ctx, path)
+	return c.FetchMetadata[streams.Episode](ctx, path)
 }
 
 // SeasonEpisodes returns the episodes of a single season (children).
@@ -46,7 +46,7 @@ func (c *Client) SeasonEpisodes(ctx context.Context, rk RatingKey) ([]streams.Ep
 	if err != nil {
 		return nil, err
 	}
-	return c.fetchMetadata[streams.Episode](ctx, path)
+	return c.FetchMetadata[streams.Episode](ctx, path)
 }
 
 // ShowMetadata fetches the show-level metadata (labels) for a show.
@@ -54,21 +54,18 @@ func (c *Client) SeasonEpisodes(ctx context.Context, rk RatingKey) ([]streams.Ep
 // is Episode's read decoded into *Show: a show response has no
 // Media/Part/Stream, and its one consumer reads only Label.
 func (c *Client) ShowMetadata(ctx context.Context, rk RatingKey) (*Show, error) {
-	return c.fetchByKey[Show](ctx, rk)
+	return c.FetchMetadataByKey[Show](ctx, rk)
 }
 
 // RecentlyAdded fetches recently added episodes from a library section,
-// filtered server-side by addedAt >= sinceUnix. The path — including the
-// literal single-char `addedAt>=` operator — is the library's
+// filtered server-side by addedAt >= sinceUnix. The path, including the
+// literal single-char `addedAt>=` operator, is the library's
 // RecentlyAddedPath builder; this app owns only the Episode decode shape.
-// The builder returns a ListPath, so the read rides the large-listing cap
-// like the library's own typed method (this call site once sat under the
-// 10 MB general cap while plexapi's RecentlyAdded used 40 MB — the
-// cap-class drift the typed builders now close at compile time).
+// The builder returns a ListPath, so the read rides the large-listing cap.
 func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, sinceUnix int64) ([]streams.Episode, error) {
 	path, err := plexapi.RecentlyAddedPath(sectionKey, MetadataTypeEpisode, sinceUnix)
 	if err != nil {
 		return nil, err
 	}
-	return c.fetchEpisodeList(ctx, path)
+	return c.FetchMetadataList[streams.Episode](ctx, path)
 }
