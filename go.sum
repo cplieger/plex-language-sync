@@ -34,8 +34,8 @@ github.com/cplieger/go/xmlx v1.1.0 h1:Ip7BgP+wU9BiILAXjgRAvJ248PE3vZO6Fjz6HR2L52
 github.com/cplieger/go/xmlx v1.1.0/go.mod h1:+v9nz0FHuS+mikhqg+n/U1/qBrUxLOjO61iJp3HLFAw=
 github.com/cplieger/langtag/v3 v3.3.0-dev.2 h1:ct9DGxnjxAoYnBBo/UZIhlI28emNGOVIvO8finosx/c=
 github.com/cplieger/langtag/v3 v3.3.0-dev.2/go.mod h1:LnW2uXqaqUVWNZ3gnLhWhdjSfipA/87DuPHcyyNsNFc=
-github.com/cplieger/plexapi/v3 v3.1.0-dev.3 h1:kjFlXbDsKrBazFveMZ3JZsr4yuaRn1+Yn5ojG6jr5/w=
-github.com/cplieger/plexapi/v3 v3.1.0-dev.3/go.mod h1:2d4J18Hbp7VudAZYdZQ51pNQKC3ua2GoS5RescucGEc=
+github.com/cplieger/plexapi/v3 v3.1.0-dev.5 h1:KP7Twh+X0K+ohKIUXFdd8cJo1PqW+GNVXfOudKr5QGQ=
+github.com/cplieger/plexapi/v3 v3.1.0-dev.5/go.mod h1:2d4J18Hbp7VudAZYdZQ51pNQKC3ua2GoS5RescucGEc=
 go.yaml.in/yaml/v4 v4.0.0 h1:/LG1pNO84Z4l603j/xMn69CcS5OYhMQ/f7l2LoQUGuw=
 go.yaml.in/yaml/v4 v4.0.0/go.mod h1:aZqd9kCMsGL7AuUv/m/PvWLdg5sjJsZ4oHDEnfPPfY0=
 golang.org/x/net v0.63.0 h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0=
