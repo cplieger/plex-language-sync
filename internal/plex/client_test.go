@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/cplieger/go/httpclient"
-	"github.com/cplieger/go/httpclient/certtest"
+	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/httpclient/v2/certtest"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plexapi/v3"
 )
