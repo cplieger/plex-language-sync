@@ -172,11 +172,8 @@ func TestNotificationRoundTripJSON(t *testing.T) {
 	}
 }
 
-// fakePlexClient is a minimal PlexClient for Listener construction
-// tests. Listener exercise via httptest + real Dial is deferred to
-// integration-style tests; the unit layer covers dispatch + classify +
-// backoff, and the listen loop is exercised in main's integration test
-// surface.
+// fakePlexClient is a minimal PlexClient for Listener tests; the dial tests
+// point it at an httptest server.
 type fakePlexClient struct {
 	base   *url.URL
 	client *http.Client
@@ -768,5 +765,59 @@ func TestWrapReadErrorDropsTheCloseReason(t *testing.T) {
 		if strings.Contains(buf.String(), token) || !strings.Contains(buf.String(), "reason="+tc.wantReason) {
 			t.Errorf("logDisconnect(code %v) = %q, want reason=%s and no close reason", tc.code, buf.String(), tc.wantReason)
 		}
+	}
+}
+
+// TestConnectAndListen_DialErrorDropsPeerText pins that a failed upgrade
+// renders no text the server wrote: each server echoes the request's
+// X-Plex-Token into its answer, as a malformed status line, as a 101's Upgrade
+// header and as a 401's body. The error keeps the dial_failed class, and a
+// non-101 status keeps its code.
+func TestConnectAndListen_DialErrorDropsPeerText(t *testing.T) {
+	t.Parallel()
+	const token = "sentinel-dial-token"
+	for _, tc := range []struct {
+		name   string
+		answer func(echo string) string
+		want   string
+	}{
+		{"malformed status line", func(echo string) string { return "X-Plex-Token: " + echo + "\r\n\r\n" }, ""},
+		{"101 with a foreign Upgrade", func(echo string) string {
+			return "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + echo + "\r\n\r\n"
+		}, errHandshakeRefused.Error()},
+		{"401 echoing the token", func(echo string) string {
+			return "HTTP/1.1 401 Unauthorized\r\nContent-Length: " + fmt.Sprint(len(echo)) + "\r\n\r\n" + echo
+		}, "401"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, rw, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Errorf("hijack: %v", err)
+					return
+				}
+				defer conn.Close()
+				_, _ = rw.WriteString(tc.answer(r.Header.Get("X-Plex-Token")))
+				_ = rw.Flush()
+			}))
+			t.Cleanup(srv.Close)
+			base, _ := url.Parse(srv.URL)
+			l := NewListener(&fakePlexClient{base: base, token: token, client: srv.Client()}, DefaultConfig())
+
+			connected, _, err := l.connectAndListen(t.Context(), &fakeHandler{}, time.Time{})
+			if connected || err == nil {
+				t.Fatalf("connectAndListen() = %t, %v, want a failed dial", connected, err)
+			}
+			if strings.Contains(err.Error(), token) {
+				t.Errorf("dial error = %q, carries the echoed token", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("dial error = %q, want it to contain %q", err, tc.want)
+			}
+			if r := classifyError(err); r != reasonDialFailed {
+				t.Errorf("classifyError(%q) = %q, want %q", err, r, reasonDialFailed)
+			}
+		})
 	}
 }

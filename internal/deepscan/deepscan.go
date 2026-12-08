@@ -605,8 +605,8 @@ func feedEpisodes(ctx context.Context, work chan<- streams.Episode, episodes []s
 
 // processRecentlyAddedEpisode seeds one recently added episode for every
 // user, from the admin reader's copy of it. Reports false when that read
-// failed, which the pass counts: a read carrying no rows says nothing about
-// the episode, so the sweep neither seeds it nor concludes it is gone.
+// failed, which the pass counts: an answer without the episode says nothing
+// about it, so the sweep neither seeds it nor concludes it is gone.
 func (s *Scheduler) processRecentlyAddedEpisode(ctx context.Context, ep *streams.Episode, faults *itemFaults) bool {
 	full, fetchErr := s.plex.Episode(ctx, plex.RatingKey(ep.RatingKey))
 	if fetchErr != nil {
