@@ -203,16 +203,10 @@ func run() int {
 	// internal/users/refresh.go for the retry semantics.
 	um.InitialRefreshWithRetry(ctx, client, identity.MachineIdentifier, users.DefaultRefreshConfig())
 
-	// Compose the subsystems from the concrete internal/* packages. Each
-	// subsystem declares its own narrow interfaces, so what it can reach is
-	// bounded by what it asked for rather than by a shared contract package.
-	//
 	// ClientForUser returns a typed nil (*plex.Client)(nil) when no per-user
-	// client can be built, and putting that straight into an interface yields a
-	// NON-nil interface wrapping a nil pointer (the Go nil-interface trap),
-	// which would defeat every consumer's `== nil` check. perUserClient is the
-	// single place that conversion happens; the two adapters below only
-	// narrow its result.
+	// client can be built, and stored in an interface that nil is non-nil,
+	// which defeats every consumer's `== nil` check. Each adapter below checks
+	// for nil before it puts perUserClient's result in its interface.
 	perUserClient := func(userID string) *plex.Client {
 		return um.ClientForUser(userID, client)
 	}
@@ -490,13 +484,8 @@ func waitForBackgroundLoops(wg *sync.WaitGroup, refreshDone, schedDone <-chan st
 // Initial connection (degraded start)
 // ---------------------------------------------------------------------------
 //
-// The app cannot do anything without a Plex connection + a resolved admin
-// user (the WebSocket listener, scheduler, syncer, and user manager all
-// depend on them), so a "degraded start" is: mark healthy, then retry the
-// initial connect until it succeeds, rather than serving in a reduced mode.
-// This keeps a Plex-down-at-boot from crash-looping the container under the
-// restart policy (the old behaviour was os.Exit(1) on the first failure).
-// A fatal error (isFatalStartupError) still exits fast so the operator sees it.
+// Every subsystem needs the Plex connection and the admin user, so a degraded
+// start serves nothing: it marks the app healthy and retries Plex.
 
 const (
 	startupBaseBackoff = 1 * time.Second
@@ -698,19 +687,12 @@ func (n *notifyAdapter) handlePlayEvent(ctx context.Context, ev notify.PlayEvent
 }
 
 // resolvePlayEventUser resolves the user from a play event's client
-// identifier. Fails CLOSED: when the event carries no client identifier
-// or the session cannot be resolved, it returns ok=false and the caller
-// skips the event rather than misattributing it to the admin — a
-// per-user stream write under the wrong identity records the selection
-// against the wrong user, and a mis-learned profile poisons future
-// seeding.
-//
-// A skip is terminal for that notification: the reconcile plane does
-// NOT recover it, because replay re-applies RECORDED intents and a
-// skipped event recorded none. What recovers it is the notification
-// stream itself: Plex re-announces an active session about every 10s,
-// so a genuine session that was merely not yet queryable is attributed
-// on a later notification.
+// identifier. It fails closed: with no client identifier or no resolvable
+// session it returns ok=false and the caller skips the event, because a write
+// under the admin's identity records the choice against the wrong user and
+// mis-learns their profile. Reconcile never recovers a skip, since it replays
+// recorded intents and a skip records none; Plex re-announcing an active
+// session about every 10s does.
 func (n *notifyAdapter) resolvePlayEventUser(ctx context.Context, ev notify.PlayEvent) (userID, username string, ok bool) {
 	if ev.ClientIdentifier == "" {
 		n.skipUnattributedPlayEvent(ev, errUnattributedNoClient)
@@ -736,26 +718,12 @@ func (n *notifyAdapter) resolvePlayEventUser(ctx context.Context, ev notify.Play
 // against /status/sessions.
 var errUnattributedNoClient = errors.New("event carries no client identifier")
 
-// skipUnattributedPlayEvent records one fail-closed skip and escalates
-// only when the run of them says resolution has stopped working.
-//
-// Deliberately Debug, not Warn: an unattributed play event is an
-// EXPECTED, self-healing outcome. Measured 2026-08-15:
-//
-//   - Plex announces playback before the session is queryable. A client
-//     was announced at 08:02:20, 08:02:31 and 08:02:41 while
-//     /status/sessions first carried the session at 08:02:51, which is
-//     also when this app first attributed it. The next notification
-//     arrives ~10s later and carries the real one.
-//   - An idle Plex Web client keeps re-announcing its last item long
-//     after the session ends: one browser client produced 19 skips for
-//     a single ratingKey spanning 73 hours, every one outside all four
-//     of that client's real session windows.
-//
-// Neither is actionable by an operator, and at Warn they buried the one
-// state that is: resolution failing across the board. That is what the
-// run counter reports, once per stall rather than once per notification
-// — see resolveStallCounter for how it tells the two shapes apart.
+// skipUnattributedPlayEvent records one fail-closed skip and escalates only
+// when the run of skips says resolution has stopped working. The skip logs at
+// Debug because it is expected and heals itself: Plex can announce playback
+// 30s before /status/sessions carries the session, and an idle Plex Web
+// client re-announces its last item for days after the session ends.
+// resolveStallCounter decides which runs are worth a Warn.
 func (n *notifyAdapter) skipUnattributedPlayEvent(ev notify.PlayEvent, cause error) {
 	slog.Debug("play event: skipping, user not attributed",
 		"client", textsafe.SanitizeSingleLine(ev.ClientIdentifier),
@@ -781,28 +749,18 @@ func (n *notifyAdapter) skipUnattributedPlayEvent(ev notify.PlayEvent, cause err
 	}
 }
 
-// resolveStallThreshold is the number of consecutive unattributed play
-// events that means the session list itself has stopped answering.
-//
-// Calibrated against 30 days of production traffic: 2814 resolution
-// attempts, 2651 attributed and 163 skipped, and the longest run of
-// consecutive skips with no success between them was 12. Twenty is
-// 1.7x that observed maximum, so the expected races never reach it,
-// while a resolver that answers nothing crosses it in about three
+// resolveStallThreshold is the number of consecutive skips on an unreadable
+// session list that means the list has stopped answering. Over 30 days of
+// production traffic the longest run of skips was 12, so twenty clears the
+// expected races, while a list that answers nothing crosses it in about three
 // minutes of playback at Plex's ~10s notification cadence.
 const resolveStallThreshold = 20
 
-// resolveAbsentPairThreshold is the number of DISTINCT (client, item)
-// pairs absent from a readable session list that means the join is
-// failing rather than a client misbehaving.
-//
-// Distinct pairs rather than event count, because run length measures
-// how noisy one stale announcer is: a zombie or an idle tab repeats one
-// pair forever, while a failing join produces a new pair for every
-// client and item anyone touches. Five absorbs a household's worth of
-// simultaneously stale devices (three were live during the 2026-09-14
-// false alert) and is reached quickly by a real fault, because any
-// single success clears the run.
+// resolveAbsentPairThreshold is the number of distinct (client, item) pairs
+// absent from a readable session list that means the join is failing. It
+// counts pairs, not events, because a stale announcer repeats one pair forever
+// while a failing join yields a new pair per client and item. Five clears a
+// household of simultaneously stale devices; the worst false alert had three.
 const resolveAbsentPairThreshold = 5
 
 // stallCause names why a run of unattributed play events is reportable.
@@ -824,41 +782,13 @@ const (
 	causeAllClientsAbsent stallCause = obs.StallAllClientsAbsent
 )
 
-// resolveStallCounter tracks a run of unattributed play events so a
-// stall is reported once instead of once per notification, and decides
-// which runs are worth reporting at all.
-//
-// Neither a count nor a client spread is evidence on its own, and both
-// produced a false alert. On 2026-08-30 Plex removed a WAN client's
-// session mid-film, the client kept announcing the same paused item
-// every 20s with nobody else watching, and 20 skips accumulated in
-// under 10 minutes. On 2026-09-14 the same thing happened to a paused
-// Android session alongside a second idle client, which satisfied a
-// rule requiring more than one client. Both times /status/sessions
-// answered correctly and the token was fine, which is everything the
-// alert tells the operator to check.
-//
-// So a run escalates on one of two grounds, never on length:
-//
-//   - the session list could not be READ, sustained across
-//     resolveStallThreshold. Nothing can be attributed while that
-//     holds, so this arm needs no spread and closes the single-viewer
-//     case a spread rule would miss. A paused event still counts here,
-//     because an unreadable list is unreadable whatever is playing.
-//   - resolveAbsentPairThreshold DISTINCT (client, item) pairs were
-//     absent from a list that read fine. A stale announcer is one pair
-//     however long it repeats; a failing join produces a new pair per
-//     client and item. Paused announcements are excluded, because a
-//     paused client has no new selection to attribute.
-//
-// Guarded by a mutex rather than left to the listener's serial dispatch:
-// notify.Handler explicitly permits a handler to hand work to a
-// goroutine, so serial dispatch is today's implementation detail and not
-// a contract this type should depend on.
-//
-// A nil counter counts nothing and never escalates, which lets
-// resolvePlayEventUser be exercised by tests that build no composition
-// root; production wiring always supplies one.
+// resolveStallCounter tracks a run of unattributed play events so a stall is
+// reported once per run, and never on run length or client count alone: a
+// client whose session Plex removed keeps announcing one paused item, and
+// that raised false alerts while /status/sessions answered correctly. It
+// locks its own fields because notify.Handler permits a handler to hand work
+// to a goroutine, so serial dispatch is no contract. A nil counter counts
+// nothing and never escalates.
 type resolveStallCounter struct {
 	// absentPairs holds the distinct (client, item) pairs missing from a
 	// readable session list. A set, so one client repeating one item
