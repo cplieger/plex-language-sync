@@ -12,7 +12,7 @@ import (
 
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/langtag/v3"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // Label represents a label tag on a Plex metadata item.

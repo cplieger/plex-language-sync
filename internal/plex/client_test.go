@@ -16,7 +16,7 @@ import (
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpclient/v2/certtest"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // newClientForServer builds a Client whose requests to the Plex server go

@@ -23,7 +23,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/plex"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 	"pgregory.net/rapid"
 )
 

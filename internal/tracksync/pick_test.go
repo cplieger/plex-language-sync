@@ -5,7 +5,7 @@ import (
 
 	"github.com/cplieger/langtag/v3"
 	"github.com/cplieger/plex-language-sync/internal/streams"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // picked is a selection reduced to comparable values: stream ids, 0 for none.

@@ -14,7 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // wsTypeTimeline is the NotificationContainer.Type value Plex uses for
