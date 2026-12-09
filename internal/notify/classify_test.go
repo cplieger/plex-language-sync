@@ -54,10 +54,12 @@ func TestClassifyError(t *testing.T) {
 	}
 }
 
-func TestClassifyError_DeadlineExceeded(t *testing.T) {
+// A dial that runs out of time is a dial failure, whatever the deadline.
+func TestClassifyError_DialDeadlineIsADialFailure(t *testing.T) {
 	t.Parallel()
-	if got := classifyError(context.DeadlineExceeded); got != reasonReadError {
-		t.Errorf("classifyError(DeadlineExceeded) = %q, want %q", got, reasonReadError)
+	err := fmt.Errorf("%w: %w", errDialFailed, context.DeadlineExceeded)
+	if got := classifyError(err); got != reasonDialFailed {
+		t.Errorf("classifyError(%v) = %q, want %q", err, got, reasonDialFailed)
 	}
 }
 

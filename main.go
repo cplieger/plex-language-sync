@@ -90,13 +90,23 @@ func run() int {
 
 	metrics := obs.New(version)
 	metrics.DeepScanInterval(cfg.schedulerInterval)
-	wsCfg := notify.DefaultConfig()
-	leases := leasesFor(&cfg, wsCfg)
 	stamp := scheduler.NewStamp(filepath.Join(cacheDir, lastRunStampName))
-	seedDeepScan(metrics, stamp, leases.deepScan, time.Now())
+	seedDeepScan(metrics, stamp, deepScanLease(&cfg).Duration(), time.Now())
 
-	live := newLiveness(healthMarkerPath, leases)
-	wsCfg, deepScanLoop := live.wire(wsCfg)
+	live, err := newLiveness(healthMarkerPath, &cfg)
+	if err != nil {
+		slog.Error("cannot build the health state", "error", err)
+		return 1
+	}
+
+	// Started before the ops listener: until Run arms the leases, /healthz
+	// lists every loop as stopped.
+	tickerDone := make(chan struct{})
+	go func() {
+		defer close(tickerDone)
+		_ = live.loops.Run(ctx)
+	}()
+	defer func() { cancel(); <-tickerDone }()
 
 	ops, err := listenOps(ctx, &cfg, metrics, live)
 	if err != nil {
@@ -109,12 +119,16 @@ func run() int {
 		slog.Info("ops listener started", "addr", addr.String())
 	}
 
-	tickerDone := make(chan struct{})
-	go func() {
-		defer close(tickerDone)
-		live.run(ctx, livenessTick)
-	}()
-	defer func() { cancel(); <-tickerDone }()
+	// The deep scan's goroutine starts now so its loop beats while Plex is
+	// awaited; scans delivers the scan once its collaborators exist.
+	var wg sync.WaitGroup
+	refreshDone := make(chan struct{})
+	schedDone := make(chan struct{})
+	scans := make(chan *deepscan.Scheduler, 1)
+	wg.Go(func() {
+		defer close(schedDone)
+		runDeepScan(ctx, scans, live.deepScan)
+	})
 
 	// NewClient warns (via the shared library) when the URL is plain http
 	// to a non-local host — the X-Plex-Token would transit unencrypted.
@@ -228,7 +242,7 @@ func run() int {
 			Metrics:    metrics,
 		},
 	)
-	sched := deepscan.New(
+	scans <- deepscan.New(
 		deepscan.Config{
 			Interval: cfg.schedulerInterval,
 			Enable:   cfg.schedulerEnabled,
@@ -242,22 +256,15 @@ func run() int {
 			Sync:       syncer,
 			SaveCache:  persist.save,
 			Metrics:    metrics,
-			Liveness:   deepScanLoop,
+			Liveness:   live.deepScanBeater(),
 		},
 	)
 
 	// Join on RefreshLoop + deepscan.Run at shutdown so any in-flight work
 	// completes before the deferred cache save writes its final snapshot.
-	var wg sync.WaitGroup
-	refreshDone := make(chan struct{})
-	schedDone := make(chan struct{})
 	wg.Go(func() {
 		defer close(refreshDone)
 		um.RefreshLoop(ctx, client, identity.MachineIdentifier)
-	})
-	wg.Go(func() {
-		defer close(schedDone)
-		sched.Run(ctx)
 	})
 	// Bounded wait: once Listen returns we give the background loops
 	// up to shutdownWaitBudget to drain. Past that we save the cache
@@ -265,7 +272,10 @@ func run() int {
 	// loops are still running so a stuck shutdown points at the laggard.
 	defer waitForBackgroundLoops(&wg, refreshDone, schedDone)
 
-	// WebSocket listener (blocks until context cancelled).
+	// WebSocket listener (blocks until context cancelled), the websocket
+	// loop's phase after the startup connect.
+	wsCfg := notify.DefaultConfig()
+	wsCfg.Loop = live.websocket
 	notify.NewListener(client, wsCfg).Listen(ctx, &notifyAdapter{
 		syncer:        syncer,
 		cfg:           &cfg,
@@ -279,6 +289,27 @@ func run() int {
 
 	slog.Info("shutting down", "cause", context.Cause(ctx))
 	return 0
+}
+
+// runDeepScan runs the deep scan scans delivers until ctx ends, beating loop
+// on each tick of its C until the scan arrives. A nil loop, the scan off, is
+// not beaten.
+func runDeepScan(ctx context.Context, scans <-chan *deepscan.Scheduler, loop *health.Loop) {
+	var tick <-chan time.Time
+	if loop != nil {
+		tick = loop.C()
+	}
+	for {
+		select {
+		case sched := <-scans:
+			sched.Run(ctx)
+			return
+		case <-ctx.Done():
+			return
+		case <-tick:
+			loop.Beat()
+		}
+	}
 }
 
 // seedDeepScan sets the last complete scan from stamp, and the deadline one
@@ -475,15 +506,16 @@ const (
 // connectAndResolveAdmin verifies the Plex connection and resolves the admin
 // user, retrying transient failures with capped exponential backoff. On the
 // first transient failure it starts live (a degraded start), then keeps
-// retrying until Plex answers, beating live's reconnect entry on each attempt
-// and parking it on return. An error isFatalStartupError calls fatal returns
-// immediately so the caller can exit non-zero. Returns ctx.Err() when shutdown is signalled mid-retry.
+// retrying until Plex answers. It is the websocket loop's first phase: it
+// beats live's websocket loop after each attempt and through each backoff
+// wait. An error isFatalStartupError calls fatal returns immediately so the
+// caller can exit non-zero. Returns ctx.Err() when shutdown is signalled
+// mid-retry.
 func connectAndResolveAdmin(ctx context.Context, client *plex.Client, live *liveness) (*plex.ServerIdentity, *plex.User, error) {
-	defer live.reconnect.Park()
 	var degradedSince time.Time
 	for attempt := 0; ; attempt++ {
-		live.reconnect.Beat()
 		identity, admin, err := connectOnce(ctx, client)
+		live.websocket.Beat()
 		if err == nil {
 			if !degradedSince.IsZero() {
 				slog.Info("plex connection recovered; leaving degraded state",
@@ -507,10 +539,8 @@ func connectAndResolveAdmin(ctx context.Context, client *plex.Client, live *live
 			degradedSince = time.Now()
 			slog.Warn("initial plex connection failed; starting in degraded state and retrying", "error", err)
 		}
-		select {
-		case <-ctx.Done():
+		if !notify.Wait(ctx, live.websocket, startupBackoff(attempt)) {
 			return nil, nil, ctx.Err()
-		case <-time.After(startupBackoff(attempt)):
 		}
 	}
 }

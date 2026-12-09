@@ -11,6 +11,7 @@ import (
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plex-language-sync/internal/progress"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plexapi/v4"
 )
@@ -71,8 +72,12 @@ func newApplier(c cacheStore, u userLookup, m *obs.Metrics) *applier {
 
 // lock takes the user's show until unlock is called, or returns ctx.Err()
 // holding nothing. keylock is not reentrant, so a caller takes it once, then
-// reads the records it decides from and calls applyLocked.
+// reads the records it decides from and calls applyLocked. The wait beats the
+// loop ctx carries (progress.During): the holder is another loop, whose own
+// lease reads it wedged.
 func (a *applier) lock(ctx context.Context, userID, show string) (unlock func(), err error) {
+	stop := progress.During(ctx)
+	defer stop()
 	return a.locks.Lock(ctx, userShow{UserID: userID, Show: show})
 }
 

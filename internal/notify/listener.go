@@ -10,11 +10,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
+	"github.com/cplieger/plex-language-sync/internal/progress"
 )
 
 // wsTypeTimeline is the NotificationContainer.Type value Plex uses for
@@ -41,7 +43,9 @@ const wsReadLimitBytes = 1 << 20
 const persistentReconnectThreshold = 5
 
 // Handler receives the Listener's events, synchronously from the read loop:
-// a slow handler delays the next read, so long work goes to a goroutine.
+// a slow handler delays the next read, so long work goes to a goroutine. The
+// ctx a handler gets beats Config.Loop on each HTTP request and through
+// progress.During, so only a handler that stops turning goes stale.
 // OnPlay gets each play-session entry unfiltered (see IsRelevantPlayEvent),
 // OnTimeline each notification's whole entry slice, and OnConnection true
 // after each handshake and false after each drop or failed dial that Listen
@@ -52,15 +56,11 @@ type Handler interface {
 	OnConnection(ctx context.Context, connected bool)
 }
 
-// PlexClient is the subset of an HTTP-based Plex client the Listener
-// needs. Satisfied by *plex.Client; declared here to keep notify
-// decoupled from the plex package (no import cycle, easy to fake in
-// tests). BaseTransport supplies the hardened base transport (CA trust
-// included, retry wrapper excluded) for the WebSocket upgrade; nil means
-// the dialer falls back to a DefaultTransport clone. RedirectPolicy
-// supplies the policy half of that seam (refuse-all on a
-// library-constructed client) without exposing the live *http.Client;
-// nil means net/http's default follow behavior.
+// PlexClient is the part of a Plex client the Listener needs, satisfied by
+// *plex.Client. BaseTransport supplies the hardened base transport (CA trust
+// included, retry wrapper excluded) for the WebSocket upgrade; nil means a
+// DefaultTransport clone. RedirectPolicy supplies the client's redirect
+// policy without exposing its *http.Client; nil means net/http's default.
 type PlexClient interface {
 	BaseURL() *url.URL
 	Token() masked.Secret
@@ -68,19 +68,21 @@ type PlexClient interface {
 	BaseTransport() *http.Transport
 }
 
-// Loop is one of Listen's two loops' liveness entry: Beat records progress
-// and Park marks the loop idle by design. Only one of the loops runs at a
-// time, so each parks its entry when it hands over to the other.
+// Loop is the listener's health loop: C ticks every interval of its lease,
+// and Beat records a turn. Satisfied by *health.Loop.
 type Loop interface {
 	Beat()
-	Park()
+	C() <-chan time.Time
 }
 
-// noLoop is the Loop of a Config that names none.
+// noLoop is the Loop of a Config that names none: it never ticks.
 type noLoop struct{}
 
-func (noLoop) Beat() {}
-func (noLoop) Park() {}
+func (noLoop) Beat()               {}
+func (noLoop) C() <-chan time.Time { return nil }
+
+// errNoPong replaces the read error of a connection the keepalive dropped.
+var errNoPong = errors.New("no pong to a keepalive ping")
 
 // Listener dials Plex's /:/websockets/notifications endpoint, decodes
 // the JSON envelope, and delivers events to a Handler with an outer
@@ -91,27 +93,25 @@ type Listener struct {
 }
 
 // NewListener builds a Listener from a Plex client and a Config.
-// Production callers pass DefaultConfig() with ReadLoop and ReconnectLoop
-// set; tests pass a shrunk Config so the reconnect-loop assertions run
-// quickly.
+// Production callers pass DefaultConfig() with Loop set; tests pass a
+// shrunk Config so the reconnect-loop assertions run quickly.
 func NewListener(client PlexClient, cfg Config) *Listener {
-	if cfg.ReadLoop == nil {
-		cfg.ReadLoop = noLoop{}
-	}
-	if cfg.ReconnectLoop == nil {
-		cfg.ReconnectLoop = noLoop{}
+	if cfg.Loop == nil {
+		cfg.Loop = noLoop{}
 	}
 	return &Listener{client: client, cfg: cfg}
 }
 
 // Listen runs the reconnect loop: dial the WebSocket, decode and
 // dispatch messages until a read error or the context is cancelled,
-// then wait for a bounded backoff and reconnect. It beats ReconnectLoop
-// around each attempt and ReadLoop at the handshake and after each read,
-// and parks whichever loop is not running. Returns when the supplied
-// context is cancelled.
+// then wait for a bounded backoff and reconnect. It beats Loop as it
+// starts, after each read and each attempt, on each pong, on each request
+// a handler makes and after each wake of the backoff wait, so an outage of
+// any length keeps the loop healthy. Returns when the supplied context is
+// cancelled.
 func (l *Listener) Listen(ctx context.Context, h Handler) {
 	defer slog.Info("websocket listener stopped")
+	l.cfg.Loop.Beat()
 
 	minBackoff, maxBackoff := l.backoffBounds()
 	stableThreshold := l.cfg.StableThreshold
@@ -134,21 +134,15 @@ func (l *Listener) Listen(ctx context.Context, h Handler) {
 				"attempt", reconnects,
 				"backoff", backoff.String())
 		}
-		l.cfg.ReconnectLoop.Beat()
 		connected, handshakeAt, err := l.connectAndListen(ctx, h, downSince)
-		l.cfg.ReconnectLoop.Beat()
-		l.cfg.ReadLoop.Park()
+		l.cfg.Loop.Beat()
 		if ctx.Err() != nil {
 			return
 		}
-		// Only reset backoff if the connection was held open long enough
-		// to consider it stable. Measured from handshake success, not
-		// from before the dial, so a slow-but-successful dial followed by
-		// a short real uptime is not falsely classified stable (which
-		// would reset backoff and zero the persistent-reconnect counter
-		// that drives the persistent-reconnect ERROR). Avoids the "accept
-		// handshake then immediately close" flap hammering Plex at
-		// MinBackoff indefinitely.
+		// Only a connection held open past the threshold resets backoff and
+		// the persistent-reconnect count, so a peer that accepts the
+		// handshake and closes at once is not redialled at MinBackoff for
+		// ever.
 		stable := connected && time.Since(handshakeAt) > stableThreshold
 		backoff = nextBackoff(backoff, minBackoff, maxBackoff, stable)
 		if stable {
@@ -164,14 +158,29 @@ func (l *Listener) Listen(ctx context.Context, h Handler) {
 		downSince = outageStart(downSince, connected)
 		logDisconnect(ctx, err, backoff, stable, reconnects)
 
-		delay := time.NewTimer(backoff)
-		select {
-		case <-delay.C:
-		case <-ctx.Done():
-			delay.Stop()
+		if !Wait(ctx, l.cfg.Loop, backoff) {
 			return
 		}
 		reconnecting = true
+	}
+}
+
+// Wait waits d, beating lp after each tick of its C and once d has passed,
+// so a wait of any length keeps lp healthy. It reports false when ctx ends
+// first.
+func Wait(ctx context.Context, lp Loop, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			lp.Beat()
+			return true
+		case <-lp.C():
+			lp.Beat()
+		}
 	}
 }
 
@@ -187,7 +196,7 @@ func outageStart(prev time.Time, connected bool) time.Time {
 // backoffBounds returns the reconnect backoff floor and ceiling, applying
 // defaults for zero/negative config values. A zero MinBackoff floor would
 // leave backoff at 0 and turn the reconnect loop into a tight spin that
-// hammers Plex (mirrors the ReadIdleTimeout <= 0 guard in connectAndListen).
+// hammers Plex.
 func (l *Listener) backoffBounds() (minBackoff, maxBackoff time.Duration) {
 	minBackoff = l.cfg.MinBackoff
 	if minBackoff <= 0 {
@@ -260,10 +269,21 @@ func (l *Listener) connectAndListen(ctx context.Context, h Handler, downSince ti
 	// Stamp stability from handshake success, not dial start: a slow dial
 	// followed by a short real uptime must not be counted as "stable".
 	handshakeAt := time.Now()
+	var k keepalive
+	kctx, stopKeepalive := context.WithCancel(ctx)
+	kdone := make(chan struct{})
+	go func() {
+		defer close(kdone)
+		k.run(kctx, conn, l.cfg.Loop, l.pongTimeout())
+	}()
+	// Only one goroutine reads Loop's C at a time, so the keepalive has
+	// returned before Listen waits on it again.
 	defer func() {
+		stopKeepalive()
 		if err := conn.CloseNow(); err != nil {
 			slog.Debug("websocket close error", "error", err)
 		}
+		<-kdone
 	}()
 
 	attrs := []any{"host", base.Host}
@@ -271,41 +291,80 @@ func (l *Listener) connectAndListen(ctx context.Context, h Handler, downSince ti
 		attrs = append(attrs, "duration", handshakeAt.Sub(downSince).Round(time.Second).String())
 	}
 	slog.Info("websocket connected", attrs...)
-	l.cfg.ReadLoop.Beat()
-	l.cfg.ReconnectLoop.Park()
 	h.OnConnection(ctx, true)
 
 	// Limit WebSocket message size to prevent OOM from oversized messages.
 	conn.SetReadLimit(wsReadLimitBytes)
 
-	// Dead-connection detection layering:
-	//   1. TCP keepalive (set on the dialer below at 30s probe interval).
-	//      Detects truly dead sockets within ~90s without disrupting
-	//      idle-but-alive connections.
-	//   2. ReadIdleTimeout (Config-driven, default 1 hour) is a backstop
-	//      for the rare case where the OS reports the socket alive but
-	//      the server has silently stopped sending. Plex doesn't send
-	//      heartbeats and may legitimately be quiet for tens of minutes
-	//      during off-peak windows; a short timeout here only churns
-	//      the connection without improving correctness.
-	idle := l.cfg.ReadIdleTimeout
-	if idle <= 0 {
-		idle = time.Hour
-	}
+	// No read deadline: an expired Read context closes the connection
+	// (coder/websocket conn.go setupReadTimeout), and Plex can be quiet for
+	// hours. A peer that stops answering is found by the keepalive.
+	hctx := progress.With(ctx, l.cfg.Loop.Beat)
 	for {
-		readCtx, cancelRead := context.WithTimeout(ctx, idle)
-		_, message, readErr := conn.Read(readCtx)
-		cancelRead()
+		k.reading.Store(time.Now().UnixNano())
+		_, message, readErr := conn.Read(ctx)
+		k.reading.Store(0)
 		if readErr != nil {
+			if k.dropped.Load() {
+				readErr = errNoPong
+			}
 			return true, handshakeAt, wrapReadError(readErr)
 		}
-		l.cfg.ReadLoop.Beat()
+		l.cfg.Loop.Beat()
 		var notif notification
 		if jsonErr := json.Unmarshal(message, &notif); jsonErr != nil {
 			slog.Debug("invalid websocket message", "error", jsonErr)
 			continue
 		}
-		dispatch(ctx, h, &notif)
+		dispatch(hctx, h, &notif)
+	}
+}
+
+// pongTimeout is how long a keepalive ping waits for its pong,
+// defaultPongTimeout when Config.PongTimeout is not positive.
+func (l *Listener) pongTimeout() time.Duration {
+	if l.cfg.PongTimeout <= 0 {
+		return defaultPongTimeout
+	}
+	return l.cfg.PongTimeout
+}
+
+// keepalive pings the peer of one connection. reading is when the Read in
+// progress began, 0 while a handler runs; dropped is set once the keepalive
+// closed the connection.
+type keepalive struct {
+	reading atomic.Int64
+	dropped atomic.Bool
+}
+
+// run pings conn on each tick of lp's C until ctx ends and beats lp on each
+// pong. Only a Read in progress reads a pong (coder/websocket Conn.Ping), so
+// a ping goes unanswered while a handler runs: run closes conn only when a
+// ping timed out and the reader sat in Read from before it was sent. Any other
+// ping error is a connection the reader is already seeing fail.
+func (k *keepalive) run(ctx context.Context, conn *websocket.Conn, lp Loop, timeout time.Duration) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-lp.C():
+		}
+		sent := time.Now().UnixNano()
+		pingCtx, cancel := context.WithTimeout(ctx, timeout)
+		err := conn.Ping(pingCtx)
+		cancel()
+		switch {
+		case err == nil:
+			lp.Beat()
+		case ctx.Err() != nil:
+			return
+		case errors.Is(err, context.DeadlineExceeded):
+			if since := k.reading.Load(); since != 0 && since <= sent {
+				k.dropped.Store(true)
+				_ = conn.CloseNow()
+				return
+			}
+		}
 	}
 }
 
@@ -330,18 +389,12 @@ func dialError(err error) error {
 	return errHandshakeRefused
 }
 
-// dialClient returns the HTTP client used to perform the websocket
-// upgrade. It starts from the Plex client's hardened base transport
-// (BaseTransport: the configured CA trust — a WithCACertPEM pin included —
-// and the per-attempt header timeout, WITHOUT the retry round-tripper;
-// already an independent clone, so mutating it never affects the shared
-// client's synchronous API calls). Production plexapi clients wrap their
-// base transport in a retry round-tripper, so cloning HTTPClient's
-// Transport is impossible and rebuilding one from scratch would silently
-// drop a pinned CA — the exact bug BaseTransport exists to prevent. A nil
-// BaseTransport (test fixtures owning their http.Client) falls back to a
-// DefaultTransport clone. A custom net.Dialer enables TCP keepalive (30s
-// probe interval) regardless of the transport's origin.
+// dialClient returns the HTTP client for the websocket upgrade. It starts
+// from the Plex client's BaseTransport, an independent clone carrying the
+// configured CA trust and header timeout without the retry round-tripper, so
+// a pinned CA is kept and the shared client is never mutated. A nil
+// BaseTransport (a test fixture owning its http.Client) falls back to a
+// DefaultTransport clone. The dialer adds 30s TCP keepalive either way.
 func (l *Listener) dialClient() *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   30 * time.Second,
@@ -364,9 +417,7 @@ func (l *Listener) dialClient() *http.Client {
 	// gets the parent ctx (no per-attempt deadline), so a peer that accepts
 	// the socket but stalls the HTTP 101 upgrade response would hang the
 	// dial indefinitely. BaseTransport already carries both bounds; the
-	// guards below only harden the fallback path. A transport-level
-	// timeout is NOT context.DeadlineExceeded, so classifyError still labels
-	// it dial_failed (no classify.go change, frozen reason set preserved).
+	// guards below only harden the fallback path.
 	if t.ResponseHeaderTimeout == 0 {
 		t.ResponseHeaderTimeout = 30 * time.Second
 	}

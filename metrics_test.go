@@ -118,7 +118,7 @@ func TestListenOps(t *testing.T) {
 // newTestLiveness is a liveness with its marker in a test folder.
 func newTestLiveness(t *testing.T) *liveness {
 	t.Helper()
-	return newLiveness(filepath.Join(t.TempDir(), "healthy"), defaultLeases())
+	return mustLiveness(t, filepath.Join(t.TempDir(), "healthy"), defaultConfig())
 }
 
 // serveTestMetrics serves the metrics listener on a free loopback port and
@@ -214,7 +214,7 @@ func TestSeedDeepScanFromTheStamp(t *testing.T) {
 	const deadline = "plex_language_sync_deep_scan_deadline_timestamp_seconds"
 	const runs = "plex_language_sync_deep_scan_runs_total"
 	// The default 24h interval: two intervals plus the 2h a pass may take.
-	gap := defaultLeases().deepScan
+	gap := deepScanLease(defaultConfig()).Duration()
 	if gap != 50*time.Hour {
 		t.Fatalf("default deep-scan gap = %v, want 50h", gap)
 	}
