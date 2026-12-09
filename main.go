@@ -30,8 +30,8 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/httpserver/v2"
-	"github.com/cplieger/go/scheduler/v2"
+	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/cache"
 	"github.com/cplieger/plex-language-sync/internal/deepscan"
@@ -42,7 +42,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 	"github.com/cplieger/plex-language-sync/internal/users"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // Compile-time assertion that the real client satisfies the per-user surface
@@ -118,7 +118,7 @@ func run() int {
 
 	// NewClient warns (via the shared library) when the URL is plain http
 	// to a non-local host — the X-Plex-Token would transit unencrypted.
-	client, err := plex.NewClient(plex.Options{ServerURL: cfg.plexURL, Token: plex.Token(cfg.plexToken.Reveal()), CACertPath: cfg.caCertPath})
+	client, err := plex.NewClient(plex.Options{ServerURL: cfg.plexURL, Token: cfg.plexToken, CACertPath: cfg.caCertPath})
 	if err != nil {
 		slog.Error("cannot initialize plex client", "error", err)
 		return 1
@@ -134,6 +134,28 @@ func run() int {
 		slog.Error("cannot derive encryption key", "error", err)
 		return 1
 	}
+
+	// Cache — load persistent state, or start fresh on error. The encryption
+	// key (derived above) makes user-token decryption work offline on restart.
+	// It needs no Plex answer, so it opens before the connect loop and
+	// /readyz never waits on Plex.
+	c := cache.New()
+	c.SetEncryptionKey(encKey)
+	persist := &persister{cache: c, dir: cacheDir, metrics: metrics}
+	if code, ok := checkCacheDir(ctx, live.drain); !ok {
+		return code
+	}
+	if err = c.Load(cacheDir); err != nil {
+		slog.Warn("cache load incomplete, affected sections starting fresh", "error", err)
+	}
+	// Reap any temp orphaned by an interrupted Save so they don't accumulate
+	// on the persistent /config volume. Best-effort: a cleanup failure is
+	// non-fatal at startup, so log at Warn and continue.
+	if _, err = filesafe.CleanupStaleTemps(ctx, cacheDir, time.Hour); err != nil {
+		slog.Warn("stale temp cleanup failed", "path", cacheDir, "error", err)
+	}
+
+	live.ready()
 
 	// Establish the initial Plex connection and resolve the admin user. A
 	// transient failure (Plex down or unreachable at boot) marks the container
@@ -151,24 +173,6 @@ func run() int {
 		return 1
 	}
 	logConnected(identity, admin)
-
-	// Cache — load persistent state, or start fresh on error. The encryption
-	// key (derived above) makes user-token decryption work offline on restart.
-	c := cache.New()
-	c.SetEncryptionKey(encKey)
-	persist := &persister{cache: c, dir: cacheDir, metrics: metrics}
-	if code, ok := checkCacheDir(ctx, live.drain); !ok {
-		return code
-	}
-	if err := c.Load(cacheDir); err != nil {
-		slog.Warn("cache load incomplete, affected sections starting fresh", "error", err)
-	}
-	// Reap any temp orphaned by an interrupted Save so they don't accumulate
-	// on the persistent /config volume. Best-effort: a cleanup failure is
-	// non-fatal at startup, so log at Warn and continue.
-	if _, err := filesafe.CleanupStaleTemps(ctx, cacheDir, time.Hour); err != nil {
-		slog.Warn("stale temp cleanup failed", "path", cacheDir, "error", err)
-	}
 
 	// User manager — admin identity + cached shared-user tokens.
 	um := users.NewManager(c, metrics)
@@ -300,6 +304,7 @@ func listenOps(ctx context.Context, cfg *config, m *obs.Metrics, live *liveness)
 	ops, err := httpserver.ListenOps(ctx, httpserver.OpsConfig{
 		Metrics:      m.Handler(),
 		Healthz:      newHealthz(live),
+		Readyz:       live.readyz(),
 		Setting:      "METRICS_LISTEN_ADDR",
 		Addr:         cfg.metricsListenAddr,
 		HostsSetting: "ALLOWED_HOSTS",
@@ -554,8 +559,8 @@ func startupBackoff(attempt int) time.Duration {
 // action (so run() should exit) rather than a transient connectivity
 // failure (so run() should start degraded and keep retrying). Fatal: a
 // status or an answer the library's IsTransient does not report (a bad
-// token, a 404 nothing Plex answered, a repeating 5xx such as 501, an
-// answer carrying no Plex envelope), a server not serving the identity
+// token, a 404 nothing Plex answered, a 429, a repeating 5xx such as 501,
+// an answer carrying no Plex envelope), a server not serving the identity
 // route, and a TLS failure httpclient.CauseOf names.
 func isFatalStartupError(err error) bool {
 	if statusErr, ok := errors.AsType[*plex.HTTPStatusError](err); ok {

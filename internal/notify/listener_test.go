@@ -21,9 +21,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/plex"
-	"github.com/cplieger/plexapi/v3"
 	"pgregory.net/rapid"
 )
 
@@ -177,11 +177,11 @@ func TestNotificationRoundTripJSON(t *testing.T) {
 type fakePlexClient struct {
 	base   *url.URL
 	client *http.Client
-	token  plexapi.Token
+	token  masked.Secret
 }
 
 func (f *fakePlexClient) BaseURL() *url.URL    { return f.base }
-func (f *fakePlexClient) Token() plexapi.Token { return f.token }
+func (f *fakePlexClient) Token() masked.Secret { return f.token }
 
 // RedirectPolicy mirrors the production accessor: the policy off the
 // fake's own client when one was supplied, nil otherwise (net/http's
@@ -209,7 +209,7 @@ func TestNewListener_UsesProvidedConfig(t *testing.T) {
 		MaxBackoff:      50 * time.Millisecond,
 		StableThreshold: 20 * time.Millisecond,
 	}
-	l := NewListener(&fakePlexClient{base: base, token: "t"}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
 	if l == nil {
 		t.Fatal("NewListener returned nil")
 	}
@@ -232,7 +232,7 @@ func TestListen_ReturnsOnCancelledContext(t *testing.T) {
 		MaxBackoff:      10 * time.Millisecond,
 		StableThreshold: 1 * time.Millisecond,
 	}
-	l := NewListener(&fakePlexClient{base: base, token: "t"}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
@@ -295,7 +295,7 @@ func TestConnectAndListen_SlowDialNotStable(t *testing.T) {
 	// uptime: the fixed code measures from handshake and stays under it;
 	// the buggy code measured from dial start and would exceed it.
 	cfg.StableThreshold = dialDelay / 2
-	l := NewListener(&fakePlexClient{base: base, token: "t", client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -362,7 +362,7 @@ func TestConnectAndListen_ReadIdleTimeoutFires(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	cfg := DefaultConfig()
 	cfg.ReadIdleTimeout = 100 * time.Millisecond
-	l := NewListener(&fakePlexClient{base: base, token: "t", client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -527,7 +527,7 @@ func TestConnectAndListen_DispatchesReceivedMessage(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	cfg := DefaultConfig()
 	cfg.ReadIdleTimeout = 2 * time.Second
-	l := NewListener(&fakePlexClient{base: base, token: "t", client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -590,7 +590,7 @@ func TestConnectAndListen_PinnedCAHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client, err := plex.NewClient(plex.Options{ServerURL: srv.URL, Token: "test-token", CACertPath: caPath})
+	client, err := plex.NewClient(plex.Options{ServerURL: srv.URL, Token: masked.NewSecret("test-token"), CACertPath: caPath})
 	if err != nil {
 		t.Fatalf("NewClient with pinned CA: %v", err)
 	}
@@ -629,7 +629,7 @@ func TestListen_ReportsConnectionState(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	cfg := DefaultConfig()
 	cfg.MinBackoff, cfg.MaxBackoff = time.Millisecond, time.Millisecond
-	l := NewListener(&fakePlexClient{base: base, token: "t", client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	drops := 0
@@ -675,7 +675,7 @@ func TestListen_ReconnectLogsHowLongTheConnectionWasDown(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	cfg := DefaultConfig()
 	cfg.MinBackoff, cfg.MaxBackoff = time.Millisecond, time.Millisecond
-	l := NewListener(&fakePlexClient{base: base, token: "t", client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	drops := 0
@@ -747,10 +747,10 @@ func TestWrapReadErrorDropsTheCloseReason(t *testing.T) {
 		{websocket.StatusNormalClosure, reasonServerClose},
 		{websocket.StatusPolicyViolation, reasonReadError},
 	} {
-		raw := fmt.Errorf("received close frame: %w", websocket.CloseError{Code: tc.code, Reason: "X-Plex-Token: " + token})
+		raw := fmt.Errorf("received close frame: %w", websocket.CloseError{Code: tc.code, Reason: "X-Plex-Token: masked.NewSecret(" + token})
 		got := wrapReadError(raw)
 		if strings.Contains(got.Error(), token) {
-			t.Errorf("wrapReadError(code %v) = %q, carries the close reason", tc.code, got)
+			t.Errorf(")wrapReadError(code %v) = %q, carries the close reason", tc.code, got)
 		}
 		ce, ok := errors.AsType[websocket.CloseError](got)
 		if !ok || ce.Code != tc.code || ce.Reason != "" {
@@ -781,7 +781,7 @@ func TestConnectAndListen_DialErrorDropsPeerText(t *testing.T) {
 		answer func(echo string) string
 		want   string
 	}{
-		{"malformed status line", func(echo string) string { return "X-Plex-Token: " + echo + "\r\n\r\n" }, ""},
+		{"malformed status line", func(echo string) string { return "X-Plex-Token: masked.NewSecret(" + echo + ")\r\n\r\n" }, ""},
 		{"101 with a foreign Upgrade", func(echo string) string {
 			return "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + echo + "\r\n\r\n"
 		}, errHandshakeRefused.Error()},
@@ -803,7 +803,7 @@ func TestConnectAndListen_DialErrorDropsPeerText(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			base, _ := url.Parse(srv.URL)
-			l := NewListener(&fakePlexClient{base: base, token: token, client: srv.Client()}, DefaultConfig())
+			l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret(token), client: srv.Client()}, DefaultConfig())
 
 			connected, _, err := l.connectAndListen(t.Context(), &fakeHandler{}, time.Time{})
 			if connected || err == nil {

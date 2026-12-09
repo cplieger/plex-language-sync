@@ -45,7 +45,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/testsupport/plexclient"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 	"github.com/cplieger/plex-language-sync/internal/users"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // ---------------------------------------------------------------------------
@@ -545,7 +545,7 @@ func newTestAdapter(t *testing.T, triggerOnPlay, seed bool) *notifyAdapter {
 	t.Helper()
 	parsed, _ := url.Parse("http://example.test")
 	c := cache.New()
-	client := plexclient.NewFromHTTP(parsed, "test-token", plexclient.Options{})
+	client := plexclient.NewFromHTTP(parsed, masked.NewSecret("test-token"), plexclient.Options{})
 	mgr := users.NewManager(c, nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	return &notifyAdapter{
@@ -602,7 +602,7 @@ func newPlayServer(t *testing.T) (*playServer, *plex.Client) {
 	srv := httptest.NewServer(http.HandlerFunc(ps.serve))
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
-	return ps, plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()})
+	return ps, plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 }
 
 func (ps *playServer) serve(w http.ResponseWriter, r *http.Request) {
@@ -827,7 +827,7 @@ func TestNotifyAdapterGates_shortCircuitBeforeHTTP(t *testing.T) {
 		c := cache.New()
 		mgr := users.NewManager(c, nil)
 		mgr.Init(&plex.User{ID: "1", Name: "admin"})
-		client := plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()})
+		client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 		return &notifyAdapter{
 			syncer: newTimelineSyncer(c, mgr, seed),
 			cfg:    &config{triggerOnPlay: play},
@@ -878,7 +878,7 @@ func TestHandleTimeline_nonEpisodeNotMarked(t *testing.T) {
 	c := cache.New()
 	mgr := users.NewManager(c, nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
-	client := plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()})
+	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	adapter := &notifyAdapter{
 		syncer: newTimelineSyncer(c, mgr, true),
 		cfg:    &config{},
@@ -947,7 +947,7 @@ func TestHandleTimeline_ignoredEpisodeNotMarked(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 
 	c := cache.New()
-	client := plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()})
+	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	mgr := users.NewManager(c, nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := newTimelineSyncer(c, mgr, true)
@@ -986,7 +986,7 @@ func TestHandleTimeline_genuineEpisodeMarkedAndDispatched(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 
 	c := cache.New()
-	client := plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()})
+	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	mgr := users.NewManager(c, nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := newTimelineSyncer(c, mgr, true)
@@ -1022,7 +1022,7 @@ func TestHandleTimeline_alreadyProcessedSkipsRefetch(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 
 	c := cache.New()
-	client := plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()})
+	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	mgr := users.NewManager(c, nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := newTimelineSyncer(c, mgr, true)
@@ -1057,7 +1057,7 @@ func TestTimelineSeedingOffFetchesNothing(t *testing.T) {
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
 
-	client := plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()})
+	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	entries := []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}}
 	run := func(seed bool) int64 {
 		c := cache.New()
@@ -1140,7 +1140,7 @@ func TestTimelineUpdatedSkipsViewedNoRecord(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(vs.serve))
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
-	client := plexclient.NewFromHTTP(base, "token-admin", plexclient.Options{HTTP: srv.Client()})
+	client := plexclient.NewFromHTTP(base, masked.NewSecret("token-admin"), plexclient.Options{HTTP: srv.Client()})
 
 	c := cache.New()
 	c.SetUserTokens(map[string]string{"2": "token-bob"})
@@ -1183,7 +1183,7 @@ func TestResolvePlayEventUser_sessionResolvesNonAdmin(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	adapter := &notifyAdapter{
 		cfg:    &config{},
-		client: plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()}),
+		client: plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()}),
 	}
 
 	uid, uname, ok := adapter.resolvePlayEventUser(t.Context(),
@@ -1203,7 +1203,7 @@ func TestResolvePlayEventUser_unresolvedSessionFailsClosed(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	adapter := &notifyAdapter{
 		cfg:    &config{},
-		client: plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()}),
+		client: plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()}),
 	}
 
 	uid, uname, ok := adapter.resolvePlayEventUser(t.Context(),
@@ -1600,7 +1600,7 @@ func TestResolvePlayEventUser_unresolvedSessionCountsTowardStall(t *testing.T) {
 	counter := &resolveStallCounter{}
 	adapter := &notifyAdapter{
 		cfg:           &config{},
-		client:        plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()}),
+		client:        plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()}),
 		resolveStalls: counter,
 	}
 
@@ -1631,7 +1631,7 @@ func TestResolvePlayEventUser_successClearsTheStallRun(t *testing.T) {
 	counter := &resolveStallCounter{}
 	adapter := &notifyAdapter{
 		cfg:           &config{},
-		client:        plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()}),
+		client:        plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()}),
 		resolveStalls: counter,
 	}
 	// A start race: the event is unattributed, then the same client
@@ -1663,7 +1663,7 @@ func TestIsFatalStartupError(t *testing.T) {
 		{"503 is transient", &plex.HTTPStatusError{Code: 503, Method: "GET", Path: "/"}, false},
 		{"500 is transient", &plex.HTTPStatusError{Code: 500, Method: "GET", Path: "/"}, false},
 		{"a repeating 501 is fatal", &plex.HTTPStatusError{Code: 501, Method: "GET", Path: "/"}, true},
-		{"429 rate limited is transient", &plex.HTTPStatusError{Code: 429, Method: "GET", Path: "/"}, false},
+		{"429 rate limited is fatal", &plex.HTTPStatusError{Code: 429, Method: "GET", Path: "/"}, true},
 		{"408 request timeout is transient", &plex.HTTPStatusError{Code: 408, Method: "GET", Path: "/"}, false},
 		{"an identity route this server does not serve is fatal", fmt.Errorf("connecting to plex server: %w", plexapi.ErrRouteNotServed), true},
 		{"a 404 nothing Plex answered is fatal", &plex.HTTPStatusError{Code: 404, Method: "GET", Path: "/"}, true},
@@ -1899,7 +1899,7 @@ func TestLoadConfigWarningsOmitTheValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig child = %v, want success; stderr %q, stdout %q", err, out, stdout)
 	}
-	const boolWant = `error="environment variable %s: invalid boolean (want true/1/yes/on or false/0/no/off)" default=true`
+	const boolWant = `error="environment variable %s: malformed value: want true/1/yes/on or false/0/no/off" default=true`
 	records := map[string]string{
 		`msg="invalid LOG_LEVEL, using default"`:                `want="debug, info, warn or error, optionally with an offset such as warn+1" default=info`,
 		`msg="invalid UPDATE_LEVEL, defaulting to show"`:        `want="show or season"`,

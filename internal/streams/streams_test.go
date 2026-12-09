@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/go/textsafe"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 	"pgregory.net/rapid"
 )
 

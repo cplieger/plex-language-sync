@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/cplieger/plex-language-sync/internal/streams"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // ShowSections returns the TV-show library sections.

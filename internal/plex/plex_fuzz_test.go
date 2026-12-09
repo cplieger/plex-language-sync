@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/plex-language-sync/internal/streams"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 func FuzzSharedServersXMLUnmarshal(f *testing.F) {

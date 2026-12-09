@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/langtag/v3"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // TestMatchAudioStream_VIPreferNotRequire pins the "prefer, not require"

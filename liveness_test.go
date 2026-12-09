@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/plex"
@@ -375,7 +376,7 @@ func TestConnectAndResolveAdminUnreachablePlexBeatsTheReconnectLoop(t *testing.T
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
-	client, err := plex.NewClient(plex.Options{ServerURL: srv.URL, Token: "test-token"})
+	client, err := plex.NewClient(plex.Options{ServerURL: srv.URL, Token: masked.NewSecret("test-token")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +428,7 @@ func TestConnectAndResolveAdminRecoveryLogsTheOutageDuration(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	client, err := plex.NewClient(plex.Options{ServerURL: srv.URL, Token: "test-token"})
+	client, err := plex.NewClient(plex.Options{ServerURL: srv.URL, Token: masked.NewSecret("test-token")})
 	if err != nil {
 		t.Fatal(err)
 	}

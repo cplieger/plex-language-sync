@@ -8,8 +8,9 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/plex-language-sync/internal/plex"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // Options carries the two HTTP clients NewFromHTTP can override. Named
@@ -28,7 +29,7 @@ type Options struct {
 //
 // Panics instead of returning an error: baseURL is already parsed, so
 // failure here means a fixture bug, not a runtime condition.
-func NewFromHTTP(baseURL *url.URL, token plexapi.Token, opts Options) *plex.Client {
+func NewFromHTTP(baseURL *url.URL, token masked.Secret, opts Options) *plex.Client {
 	var apiOpts []plexapi.Option
 	if opts.HTTP != nil {
 		apiOpts = append(apiOpts, plexapi.WithHTTPClient(opts.HTTP))

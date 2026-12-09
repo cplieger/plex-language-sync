@@ -14,7 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/go/masked"
 )
 
 // wsTypeTimeline is the NotificationContainer.Type value Plex uses for
@@ -63,7 +63,7 @@ type Handler interface {
 // nil means net/http's default follow behavior.
 type PlexClient interface {
 	BaseURL() *url.URL
-	Token() plexapi.Token
+	Token() masked.Secret
 	RedirectPolicy() func(*http.Request, []*http.Request) error
 	BaseTransport() *http.Transport
 }
@@ -246,7 +246,7 @@ func (l *Listener) connectAndListen(ctx context.Context, h Handler, downSince ti
 	slog.Debug("connecting to websocket", "url", wsURL.String())
 
 	opts := &websocket.DialOptions{
-		HTTPHeader: http.Header{"X-Plex-Token": {string(l.client.Token())}},
+		HTTPHeader: http.Header{"X-Plex-Token": {l.client.Token().Reveal()}},
 		HTTPClient: l.dialClient(),
 	}
 

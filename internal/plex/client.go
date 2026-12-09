@@ -1,4 +1,4 @@
-// Package plex adapts the shared github.com/cplieger/plexapi/v3 client
+// Package plex adapts the shared github.com/cplieger/plexapi/v4 client
 // for plex-language-sync. Transport hardening (redirects, CA pinning,
 // retry, bounded reads) is the library's; this package owns construction
 // shapes, decode types (internal/streams), and the app-facing method
@@ -14,7 +14,8 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/go/masked"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // HTTPStatusError is the library's non-200 error, aliased so the startup
@@ -32,11 +33,6 @@ type Client struct {
 	TVClient *http.Client
 }
 
-// Token is plexapi's Plex-token type, re-exported to avoid a second
-// import for one conversion. An alias, not a new type: it IS the
-// library's type.
-type Token = plexapi.Token
-
 // Options configures NewClient. Field order is govet fieldalignment's,
 // not editorial.
 type Options struct {
@@ -47,7 +43,7 @@ type Options struct {
 	// ServerURL is the Plex server base URL. Required.
 	ServerURL string
 	// Token authenticates every request.
-	Token Token
+	Token masked.Secret
 	// CACertPath, when non-empty, pins the PEM file at that path as the
 	// sole TLS trust anchor (verification stays ON). Empty uses the OS
 	// trust store.
@@ -82,7 +78,7 @@ func NewClient(opts Options) (*Client, error) {
 // token, sharing the transport and connection pool. Plex records
 // stream-selection writes against the requesting token's user, so
 // per-user writes must go through a per-user client.
-func (c *Client) ForToken(token plexapi.Token) *Client {
+func (c *Client) ForToken(token masked.Secret) *Client {
 	return &Client{Client: c.Client.ForToken(token), TVClient: c.TVClient}
 }
 

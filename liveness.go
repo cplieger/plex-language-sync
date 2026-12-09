@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -123,6 +124,9 @@ type liveness struct {
 	// serving is atomic so /healthz never waits on l.mu, which a marker write
 	// holds.
 	serving atomic.Bool
+	// opened is /readyz's verdict: the cache in cacheDir is open and no drain
+	// has begun. Plex never sets it, so an unreachable Plex never clears it.
+	opened atomic.Bool
 }
 
 // newLiveness returns a liveness mirroring its verdict to the marker at path,
@@ -183,10 +187,29 @@ func (l *liveness) start() {
 	l.updateLocked()
 }
 
-// drain turns the verdict unhealthy for good, at shutdown or a fatal exit.
+// ready marks the app's own prerequisites open, so /readyz answers 200 until
+// the drain.
+func (l *liveness) ready() {
+	l.opened.Store(true)
+}
+
+// readyz is the listener's GET /readyz: 200 while ready, 503 otherwise, with
+// no body.
+func (l *liveness) readyz() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !l.opened.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+}
+
+// drain turns the verdict unhealthy and the app unready for good, at shutdown
+// or a fatal exit.
 func (l *liveness) drain() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.opened.Store(false)
 	l.serving.Store(false)
 	l.status.BeginDrain()
 }
