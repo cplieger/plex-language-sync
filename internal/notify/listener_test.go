@@ -32,7 +32,7 @@ import (
 // full WebSocket server.
 type fakeHandler struct {
 	onConnection func(connected bool)
-	onPlay       func()
+	onPlay       func(ctx context.Context)
 	plays        []PlayEvent
 	timelines    [][]TimelineEntry
 	connections  []bool
@@ -48,12 +48,12 @@ func (f *fakeHandler) OnConnection(_ context.Context, connected bool) {
 	}
 }
 
-func (f *fakeHandler) OnPlay(_ context.Context, ev PlayEvent) {
+func (f *fakeHandler) OnPlay(ctx context.Context, ev PlayEvent) {
 	f.mu.Lock()
 	f.plays = append(f.plays, ev)
 	f.mu.Unlock()
 	if f.onPlay != nil {
-		f.onPlay()
+		f.onPlay(ctx)
 	}
 }
 
@@ -214,7 +214,7 @@ func TestNewListener_UsesProvidedConfig(t *testing.T) {
 		t.Fatal("NewListener returned nil")
 	}
 	want := cfg
-	want.ReadLoop, want.ReconnectLoop = noLoop{}, noLoop{}
+	want.Loop = noLoop{}
 	if l.cfg != want {
 		t.Errorf("listener cfg = %+v, want %+v", l.cfg, want)
 	}
@@ -332,58 +332,6 @@ func TestConnectAndListen_SlowDialNotStable(t *testing.T) {
 		t.Errorf("time since handshake = %v, want < dialDelay %v "+
 			"(handshakeAt appears stamped before the dial completed)",
 			sinceHandshake, dialDelay)
-	}
-}
-
-// TestConnectAndListen_ReadIdleTimeoutFires verifies that a websocket
-// server which accepts the upgrade but never sends a message causes
-// the listener's read to return an error (via the configurable
-// ReadIdleTimeout backstop) rather than hanging forever. Pins the
-// keepalive design promised by Config.ReadIdleTimeout.
-func TestConnectAndListen_ReadIdleTimeoutFires(t *testing.T) {
-	t.Parallel()
-
-	// Server that accepts the websocket and then sleeps until the
-	// client disconnects.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-		if err != nil {
-			t.Errorf("server accept: %v", err)
-			return
-		}
-		// Block until the client (listener) cancels the read and tears
-		// down the connection. Reading from the client side returns an
-		// error when our caller closes; we just need to keep the
-		// goroutine alive so the upgrade resp body stays open.
-		_, _, _ = c.Read(r.Context())
-	}))
-	defer srv.Close()
-
-	base, _ := url.Parse(srv.URL)
-	cfg := DefaultConfig()
-	cfg.ReadIdleTimeout = 100 * time.Millisecond
-	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	start := time.Now()
-	connected, handshakeAt, err := l.connectAndListen(ctx, &fakeHandler{}, time.Time{})
-	elapsed := time.Since(start)
-
-	if !connected {
-		t.Errorf("connected = false, want true (handshake should succeed)")
-	}
-	if handshakeAt.IsZero() {
-		t.Errorf("handshakeAt is zero, want the post-handshake instant")
-	}
-	if err == nil {
-		t.Errorf("expected read-idle error, got nil")
-	}
-	// Should fire shortly after ReadIdleTimeout, well before the test
-	// context's 5-second cap. Allow generous slack for CI scheduling.
-	if elapsed > 2*time.Second {
-		t.Errorf("read-idle backstop took %v, expected ~100ms", elapsed)
 	}
 }
 
@@ -526,7 +474,6 @@ func TestConnectAndListen_DispatchesReceivedMessage(t *testing.T) {
 
 	base, _ := url.Parse(srv.URL)
 	cfg := DefaultConfig()
-	cfg.ReadIdleTimeout = 2 * time.Second
 	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -596,7 +543,6 @@ func TestConnectAndListen_PinnedCAHandshake(t *testing.T) {
 	}
 
 	cfg := DefaultConfig()
-	cfg.ReadIdleTimeout = 2 * time.Second
 	l := NewListener(client, cfg)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

@@ -2,14 +2,13 @@ package notify
 
 import "time"
 
-// Config holds the reconnect loop's tunables and its two liveness receivers.
-// Production uses DefaultConfig() with the receivers set; tests shrink
-// durations so assertions run fast without mutating package globals.
+// Config holds the reconnect loop's tunables and its health loop.
+// Production uses DefaultConfig() with Loop set; tests shrink durations so
+// assertions run fast without mutating package globals.
 type Config struct {
-	// ReadLoop and ReconnectLoop receive each loop's liveness beats; nil
-	// receives none.
-	ReadLoop      Loop
-	ReconnectLoop Loop
+	// Loop receives the listener's beats, and each tick of its C sends a
+	// keepalive ping while connected; nil beats nothing and sends no ping.
+	Loop Loop
 
 	// MinBackoff is the initial delay and the floor nextBackoff clamps to.
 	MinBackoff time.Duration
@@ -21,11 +20,13 @@ type Config struct {
 	// backoff resets on the next reconnect.
 	StableThreshold time.Duration
 
-	// ReadIdleTimeout is a safety net for a stuck read when TCP
-	// keepalive fails to detect it. Plex sends no heartbeats and can be
-	// quiet for tens of minutes off-peak, so keep this generous.
-	ReadIdleTimeout time.Duration
+	// PongTimeout is how long a keepalive ping waits for its pong before
+	// a peer the reader was waiting on counts as gone.
+	PongTimeout time.Duration
 }
+
+// defaultPongTimeout is generous: Plex answers a ping within milliseconds.
+const defaultPongTimeout = 30 * time.Second
 
 // DefaultConfig returns the production values.
 func DefaultConfig() Config {
@@ -33,7 +34,7 @@ func DefaultConfig() Config {
 		MinBackoff:      time.Second,
 		MaxBackoff:      30 * time.Second,
 		StableThreshold: time.Minute,
-		ReadIdleTimeout: time.Hour,
+		PongTimeout:     defaultPongTimeout,
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/cplieger/langtag/v3"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plex-language-sync/internal/progress"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"
@@ -816,4 +818,39 @@ func TestApplyCountsEachPutOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A wait for a held show beats the loop its context carries once per
+// progress.Interval, so a listener queued behind a long deep-scan apply stays
+// healthy; holding the show beats nothing.
+func TestShowLockWaitBeatsTheCarriedLoop(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		a := newApplier(nil, nil, nil)
+		unlock, err := a.lock(t.Context(), "alice", "1001")
+		if err != nil {
+			t.Fatalf("lock error = %v", err)
+		}
+		var beats atomic.Int32
+		ctx := progress.With(t.Context(), func() { beats.Add(1) })
+		acquired := make(chan func())
+		go func() {
+			u, err := a.lock(ctx, "alice", "1001")
+			if err != nil {
+				t.Errorf("waiting lock error = %v", err)
+			}
+			acquired <- u
+		}()
+		time.Sleep(3*progress.Interval + progress.Interval/2)
+		if got := beats.Load(); got != 3 {
+			t.Errorf("beats over 3.5 intervals of waiting = %d, want 3", got)
+		}
+		unlock()
+		release := <-acquired
+		time.Sleep(3 * progress.Interval)
+		if got := beats.Load(); got != 3 {
+			t.Errorf("beats while holding the show = %d, want 3", got)
+		}
+		release()
+	})
 }

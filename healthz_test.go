@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 )
@@ -19,8 +20,7 @@ import (
 // The reasons /healthz lists, one fixed sentence per check.
 const (
 	reasonServing   = "the app is starting or shutting down"
-	reasonWebSocket = "the Plex WebSocket listener stopped making progress"
-	reasonReconnect = "the Plex reconnect loop stopped making progress"
+	reasonWebSocket = "the Plex listener has stopped"
 	reasonDeepScan  = "the deep scan stopped making progress"
 	reasonTicker    = "the app stopped updating its health state"
 )
@@ -66,6 +66,8 @@ func getHealthz(t *testing.T, h http.Handler) healthz {
 // liveness logs its verdict changes through the default logger.
 func TestHealthzRoute(t *testing.T) {
 	live := newTestLiveness(t)
+	live.websocket.Beat()
+	live.deepScan.Beat()
 	base, _ := serveTestMetrics(t, obs.New("test"), live)
 	url := base + "/healthz"
 
@@ -82,6 +84,7 @@ func TestHealthzRoute(t *testing.T) {
 	}
 
 	live.start()
+	live.ownerRead() // the owner's tick, which this test does not run
 	if got := read("once serving"); got.code != http.StatusOK || got.Status != "ok" || got.Reasons != nil {
 		t.Errorf("GET /healthz once serving = %d %+v, want 200 ok with no reasons", got.code, got)
 	}
@@ -151,18 +154,17 @@ func agree(t *testing.T, when string, h http.Handler, path string, reasons ...st
 	}
 }
 
-// newAgreement wires a liveness, its ticker and the listener's /healthz
-// handler, every loop beaten once; stop ends the ticker.
+// newAgreement wires a liveness, its owner and the listener's /healthz
+// handler, every loop beaten once; stop ends the owner.
 func newAgreement(t *testing.T) (live *liveness, h http.Handler, path string, stop context.CancelFunc) {
 	t.Helper()
 	path = filepath.Join(t.TempDir(), "healthy")
-	live = newLiveness(path, defaultLeases())
-	for _, e := range live.loops() {
-		e.Beat()
-	}
+	live = mustLiveness(t, path, defaultConfig())
+	live.websocket.Beat()
+	live.deepScan.Beat()
 	ctx, stop := context.WithCancel(t.Context())
 	t.Cleanup(stop)
-	go live.run(ctx, livenessTick)
+	go live.loops.Run(ctx)
 	return live, newHealthz(live), path, stop
 }
 
@@ -174,42 +176,43 @@ func TestHealthzAgreesWithTheProbe(t *testing.T) {
 			synctest.Wait()
 			agree(t, "before start", h, path, reasonServing)
 			live.start()
+			agree(t, "right after start, before the owner's next tick", h, path, reasonServing)
+			time.Sleep(livenessTick)
+			synctest.Wait()
 			agree(t, "serving", h, path)
 			live.drain()
 			agree(t, "draining", h, path, reasonServing)
 		})
 	})
 
-	for name, reason := range map[string]string{
-		"websocket": reasonWebSocket, "reconnect": reasonReconnect, "deep_scan": reasonDeepScan,
+	for name, wedge := range map[string]struct {
+		reason string
+		lease  time.Duration
+	}{
+		"websocket": {reasonWebSocket, websocketLease.Duration()},
+		"deep_scan": {reasonDeepScan, deepScanLease(defaultConfig()).Duration()},
 	} {
 		t.Run("wedged "+name, func(t *testing.T) {
 			capture.Default(t)
 			synctest.Test(t, func(t *testing.T) {
 				live, h, path, _ := newAgreement(t)
-				var wedged *loopEntry
-				var others []*loopEntry
-				for _, e := range live.loops() {
-					if e.name == name {
-						wedged = e
-					} else {
-						others = append(others, e)
+				var others []*health.Loop
+				for id, lp := range live.registered() {
+					if id != name {
+						others = append(others, lp)
 					}
-				}
-				if wedged == nil {
-					t.Fatalf("no loop named %q", name)
 				}
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				go beatEvery(ctx, others...)
 				live.start()
 
-				time.Sleep(wedged.lease - livenessTick)
+				time.Sleep(wedge.lease - livenessTick)
 				synctest.Wait()
 				agree(t, "before the "+name+" lease ran out", h, path)
 				time.Sleep(livenessTick + markerLease.Duration())
 				synctest.Wait()
-				agree(t, "one ticker lease after the "+name+" lease ran out", h, path, reason)
+				agree(t, "one marker lease after the "+name+" lease ran out", h, path, wedge.reason)
 			})
 		})
 	}
@@ -220,8 +223,9 @@ func TestHealthzAgreesWithTheProbe(t *testing.T) {
 			live, h, path, stop := newAgreement(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			go beatEvery(ctx, live.loops()...)
+			go beatEvery(ctx, live.websocket, live.deepScan)
 			live.start()
+			time.Sleep(livenessTick)
 			synctest.Wait()
 			agree(t, "ticker running", h, path)
 
@@ -260,8 +264,9 @@ func TestHealthzAgreesWithTheProbe(t *testing.T) {
 				live, h, path, _ := newAgreement(t)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				go beatEvery(ctx, live.loops()...)
+				go beatEvery(ctx, live.websocket, live.deepScan)
 				live.start()
+				time.Sleep(livenessTick)
 				synctest.Wait()
 				agree(t, "marker written", h, path)
 
@@ -286,15 +291,14 @@ func TestHealthzAgreesWithTheProbe(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			live, h, path, stop := newAgreement(t)
 			live.start()
-			time.Sleep(live.reconnect.lease + 2*livenessTick)
+			time.Sleep(websocketLease.Duration() + 2*livenessTick)
 			synctest.Wait()
-			agree(t, "reconnect loop stale", h, path, reasonReconnect)
+			live.deepScan.Beat()
+			agree(t, "websocket loop stale", h, path, reasonWebSocket)
 
 			stop()
 			synctest.Wait()
-			for _, e := range live.loops() {
-				e.Beat()
-			}
+			live.websocket.Beat()
 			time.Sleep(markerLease.Duration() + time.Second)
 			synctest.Wait()
 			agree(t, "loops recovered with the ticker stopped", h, path, reasonTicker)

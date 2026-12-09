@@ -14,15 +14,38 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
+	"github.com/cplieger/plex-language-sync/internal/deepscan"
 	"github.com/cplieger/plex-language-sync/internal/notify"
+	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 )
 
-// defaultLeases are the leases of an install with every setting at its default.
-func defaultLeases() loopLeases {
-	return leasesFor(&config{schedulerEnabled: true, schedulerInterval: 24 * time.Hour}, notify.DefaultConfig())
+// defaultConfig is the part of an install's config with every setting at its
+// default that the liveness reads.
+func defaultConfig() *config {
+	return &config{schedulerEnabled: true, schedulerInterval: 24 * time.Hour}
+}
+
+// mustLiveness is newLiveness with its marker at path.
+func mustLiveness(t testing.TB, path string, cfg *config) *liveness {
+	t.Helper()
+	live, err := newLiveness(path, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return live
+}
+
+// registered is live's loops by the id each was added under.
+func (l *liveness) registered() map[string]*health.Loop {
+	loops := map[string]*health.Loop{"websocket": l.websocket}
+	if l.deepScan != nil {
+		loops["deep_scan"] = l.deepScan
+	}
+	return loops
 }
 
 // healthProbeEnv names the marker path when probe runs this test binary as
@@ -59,9 +82,9 @@ func probe(t testing.TB, path string) int {
 	return -1
 }
 
-// beatEvery beats each entry every minute until ctx ends, standing in for
+// beatEvery beats each loop every minute until ctx ends, standing in for
 // loops that keep working.
-func beatEvery(ctx context.Context, entries ...*loopEntry) {
+func beatEvery(ctx context.Context, loops ...*health.Loop) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	for {
@@ -69,22 +92,16 @@ func beatEvery(ctx context.Context, entries ...*loopEntry) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			for _, e := range entries {
-				e.Beat()
+			for _, lp := range loops {
+				lp.Beat()
 			}
 		}
 	}
 }
 
-func (e *loopEntry) isParked() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.parked
-}
-
 // The image's healthcheck reads the marker the app writes, in a folder a
 // read-only root filesystem leaves writable, and fails it 30 seconds after
-// the last refresh.
+// the last refresh, the lease of the owner that sets the verdict.
 func TestHealthMarker(t *testing.T) {
 	t.Parallel()
 	if want := "/dev/shm/plex-language-sync.healthy"; healthMarkerPath != want {
@@ -93,11 +110,18 @@ func TestHealthMarker(t *testing.T) {
 	if d := markerLease.Duration(); d != 30*time.Second {
 		t.Errorf("marker lease = %v, want 30s", d)
 	}
+	live := mustLiveness(t, filepath.Join(t.TempDir(), "healthy"), defaultConfig())
+	if d := live.loops.Lease().Duration(); d != markerLease.Duration() {
+		t.Errorf("the owner's own lease = %v, want the marker lease %v", d, markerLease.Duration())
+	}
 }
 
-func TestLeasesFor(t *testing.T) {
+func TestLeases(t *testing.T) {
 	t.Parallel()
-	ws := notify.DefaultConfig()
+	// One two-minute beat interval plus one five-minute connect attempt.
+	if d := websocketLease.Duration(); d != 7*time.Minute {
+		t.Errorf("websocket lease = %v, want 7m", d)
+	}
 	tests := []struct {
 		name     string
 		cfg      config
@@ -111,184 +135,96 @@ func TestLeasesFor(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := leasesFor(&tt.cfg, ws)
-			if d := got.deepScan; d != tt.deepScan {
+			if d := deepScanLease(&tt.cfg).Duration(); d != tt.deepScan {
 				t.Errorf("deep scan lease = %v, want %v", d, tt.deepScan)
 			}
-			// Two one-hour read deadlines: one for the read, one for the
-			// handler of the message read last.
-			if d := got.websocket; d != 2*time.Hour {
-				t.Errorf("websocket lease = %v, want 2h", d)
-			}
-			// One 30-second backoff plus one five-minute connect attempt.
-			if d := got.reconnect; d != 5*time.Minute+30*time.Second {
-				t.Errorf("reconnect lease = %v, want 5m30s", d)
-			}
 		})
 	}
 }
 
-// Each loop's receiver from wire arms that loop's entry and no other, so no
-// loop runs on another loop's lease.
-func TestLivenessWireGivesEachLoopItsOwnEntry(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		beat func(ws notify.Config, deepScan *loopEntry)
-		name string
-	}{
-		{func(ws notify.Config, _ *loopEntry) { ws.ReadLoop.Beat() }, "websocket"},
-		{func(ws notify.Config, _ *loopEntry) { ws.ReconnectLoop.Beat() }, "reconnect"},
-		{func(_ notify.Config, deepScan *loopEntry) { deepScan.Beat() }, "deep_scan"},
+// Each registered loop wedged in turn while the other keeps beating: it holds
+// its lease, reads stale within a tick of the lease running out, fails the
+// probe within the marker lease after that, and the log names it.
+func TestLivenessWedgedLoopGoesStaleWithinOneLease(t *testing.T) {
+	leases := map[string]time.Duration{
+		"websocket": websocketLease.Duration(),
+		"deep_scan": deepScanLease(defaultConfig()).Duration(),
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			live := newLiveness(filepath.Join(t.TempDir(), "healthy"), defaultLeases())
-			ws, deepScan := live.wire(notify.DefaultConfig())
-			tt.beat(ws, deepScan)
-			for _, e := range live.loops() {
-				if armed := !e.isParked(); armed != (e.name == tt.name) {
-					t.Errorf("after the %s receiver beat, %s entry armed = %v, want %v", tt.name, e.name, armed, e.name == tt.name)
-				}
-			}
-		})
-	}
-}
-
-// Each loop wedged in turn while the others keep beating: the probe passes
-// until that loop's lease runs out, fails within the ticker's lease after it,
-// and the log names the loop.
-func TestLivenessWedgedLoopTurnsTheProbeUnhealthy(t *testing.T) {
-	for _, name := range []string{"websocket", "reconnect", "deep_scan"} {
+	for name, lease := range leases {
 		t.Run(name, func(t *testing.T) {
 			rec := capture.Default(t)
 			synctest.Test(t, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "healthy")
-				live := newLiveness(path, defaultLeases())
-				var wedged *loopEntry
-				var others []*loopEntry
-				for _, e := range live.loops() {
-					e.Beat()
-					if e.name == name {
-						wedged = e
-					} else {
-						others = append(others, e)
+				live := mustLiveness(t, path, defaultConfig())
+				loops := live.registered()
+				wedged := loops[name]
+				var others []*health.Loop
+				for id, lp := range loops {
+					lp.Beat()
+					if id != name {
+						others = append(others, lp)
 					}
-				}
-				if wedged == nil {
-					t.Fatalf("no loop named %q", name)
 				}
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				go live.run(ctx, livenessTick)
+				go live.loops.Run(ctx)
 				go beatEvery(ctx, others...)
 				live.start()
 
-				time.Sleep(wedged.lease - livenessTick)
+				time.Sleep(lease - livenessTick)
 				synctest.Wait()
+				if !wedged.Healthy() {
+					t.Fatalf("%s read stale a tick before its lease ran out", name)
+				}
 				if got := probe(t, path); got != 0 {
 					t.Fatalf("probe before the %s lease ran out = %d, want 0", name, got)
 				}
-				time.Sleep(livenessTick + markerLease.Duration())
+				time.Sleep(2 * livenessTick)
+				synctest.Wait()
+				if wedged.Healthy() {
+					t.Errorf("%s still healthy a tick after its lease ran out", name)
+				}
+				time.Sleep(markerLease.Duration())
 				synctest.Wait()
 				if got := probe(t, path); got != 1 {
-					t.Errorf("probe one ticker lease after the %s lease ran out = %d, want 1", name, got)
+					t.Errorf("probe one marker lease after the %s lease ran out = %d, want 1", name, got)
 				}
 			})
-			if !rec.HasAttr("a loop stopped making progress", "loop", name) {
-				t.Errorf("no warning naming loop %q; got %v", name, rec.Messages())
+			if !rec.HasAttr("health.loop.stalled", "loop_id", name) {
+				t.Errorf("no stall line naming loop %q; got %v", name, rec.Messages())
 			}
 		})
 	}
 }
 
-// A stale loop that beats again logs its recovery once, with how long it was
-// stale: from the tick that saw it stale to the tick that sees it beat.
-func TestLivenessRecoveredLoopLogsHowLongItWasStale(t *testing.T) {
-	rec := capture.Default(t)
-	const staleFor = 30 * time.Minute
-	synctest.Test(t, func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "healthy")
-		live := newLiveness(path, defaultLeases())
-		for _, e := range live.loops() {
-			e.Beat()
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go live.run(ctx, livenessTick)
-		go beatEvery(ctx, live.reconnect, live.deepScan)
-		live.start()
-
-		time.Sleep(live.websocket.lease + livenessTick)
-		synctest.Wait()
-		if !rec.HasAttr("a loop stopped making progress", "loop", "websocket") {
-			t.Fatalf("the websocket loop was not reported stale; got %v", rec.Messages())
-		}
-		time.Sleep(staleFor)
-		live.websocket.Beat()
-		time.Sleep(livenessTick)
-		synctest.Wait()
-		if got := probe(t, path); got != 0 {
-			t.Errorf("probe after the websocket loop beat again = %d, want 0", got)
-		}
-	})
-	if n := rec.CountExact("a loop resumed making progress"); n != 1 {
-		t.Fatalf("recovery lines = %d, want 1; got %v", n, rec.Messages())
-	}
-	if !rec.HasAttr("a loop resumed making progress", "loop", "websocket") {
-		t.Errorf("the recovery line does not name the websocket loop")
-	}
-	raw, _ := rec.AttrValue("a loop resumed making progress", "duration")
-	got, err := time.ParseDuration(raw)
-	if err != nil || got < staleFor || got > staleFor+2*livenessTick {
-		t.Errorf("recovery duration = %q, want between %v and %v", raw, staleFor, staleFor+2*livenessTick)
-	}
-}
-
-// With DEEP_SCAN_INTERVAL=off the deep-scan entry is not checked, so a deep
-// scan that never beats again stays healthy.
-func TestLivenessScanOffSilentDeepScanStaysHealthy(t *testing.T) {
+// With DEEP_SCAN_INTERVAL=off no deep-scan loop is registered: /healthz has
+// no deep-scan check, and the verdict follows the websocket loop alone.
+func TestLivenessScanOffIsNotRegistered(t *testing.T) {
 	t.Setenv("DEEP_SCAN_INTERVAL", "off")
 	var cfg config
 	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval()
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "healthy")
-		live := newLiveness(path, leasesFor(&cfg, notify.DefaultConfig()))
-		for _, e := range live.loops() {
-			e.Beat()
+		live := mustLiveness(t, path, &cfg)
+		if live.deepScan != nil {
+			t.Fatal("a deep-scan loop is registered with the scan off")
 		}
+		for _, c := range live.checks() {
+			if c.Reason == reasonDeepScan {
+				t.Errorf("/healthz checks the deep scan with the scan off")
+			}
+		}
+		live.websocket.Beat()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		go live.run(ctx, livenessTick)
-		go beatEvery(ctx, live.websocket, live.reconnect)
+		go live.loops.Run(ctx)
+		go beatEvery(ctx, live.websocket)
 		live.start()
 
 		time.Sleep(100 * time.Hour)
 		synctest.Wait()
 		if got := probe(t, path); got != 0 {
-			t.Errorf("probe after 100h of a silent deep scan with the scan off = %d, want 0", got)
-		}
-	})
-}
-
-// A parked loop is idle by design: while Plex is unreachable only the
-// reconnect loop runs, and the read loop and a deep scan that has not started
-// stay healthy for as long as the outage lasts.
-func TestLivenessParkedLoopIsNoFault(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "healthy")
-		live := newLiveness(path, defaultLeases())
-		live.reconnect.Beat()
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go live.run(ctx, livenessTick)
-		go beatEvery(ctx, live.reconnect)
-		live.start()
-
-		time.Sleep(100 * time.Hour)
-		synctest.Wait()
-		if got := probe(t, path); got != 0 {
-			t.Errorf("probe after a 100h outage with only the reconnect loop beating = %d, want 0", got)
+			t.Errorf("probe after 100h with the scan off = %d, want 0", got)
 		}
 	})
 }
@@ -298,13 +234,11 @@ func TestLivenessParkedLoopIsNoFault(t *testing.T) {
 func TestLivenessStartAndDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "healthy")
-		live := newLiveness(path, defaultLeases())
-		for _, e := range live.loops() {
-			e.Beat()
-		}
+		live := mustLiveness(t, path, defaultConfig())
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		go live.run(ctx, livenessTick)
+		go beatEvery(ctx, live.websocket, live.deepScan)
+		go live.loops.Run(ctx)
 
 		time.Sleep(time.Minute)
 		synctest.Wait()
@@ -312,15 +246,14 @@ func TestLivenessStartAndDrain(t *testing.T) {
 			t.Errorf("probe before start = %d, want 1", got)
 		}
 		live.start()
+		time.Sleep(livenessTick)
+		synctest.Wait()
 		if got := probe(t, path); got != 0 {
-			t.Errorf("probe right after start = %d, want 0", got)
+			t.Errorf("probe a tick after start = %d, want 0", got)
 		}
 		live.drain()
 		if got := probe(t, path); got != 1 {
 			t.Errorf("probe right after the drain = %d, want 1", got)
-		}
-		for _, e := range live.loops() {
-			e.Beat()
 		}
 		time.Sleep(time.Minute)
 		synctest.Wait()
@@ -330,81 +263,76 @@ func TestLivenessStartAndDrain(t *testing.T) {
 	})
 }
 
-// The ticker refreshes the marker on every tick, and once it stops the marker
-// ages past the probe's deadline. Real time: the marker's age is its file
-// time, which a synctest clock does not move.
-func TestLivenessStoppedTickerTurnsTheProbeUnhealthy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "healthy")
-	live := newLiveness(path, defaultLeases())
-	for _, e := range live.loops() {
-		e.Beat()
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		live.run(ctx, 10*time.Millisecond)
-	}()
-	live.start()
-
-	old := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(path, old, old); err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(5 * time.Second); probe(t, path) != 0; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("a running ticker did not refresh an hour-old marker within 5s")
-		}
-	}
-
-	cancel()
-	<-done
-	aged := time.Now().Add(-markerLease.Duration() - time.Second)
-	if err := os.Chtimes(path, aged, aged); err != nil {
-		t.Fatal(err)
-	}
-	if got := probe(t, path); got != 1 {
-		t.Errorf("probe on a marker older than its lease after the ticker stopped = %d, want 1", got)
-	}
-}
-
-// An unreachable Plex at boot is the reconnect loop's work, not a fault: the
-// connect retry starts the app degraded and beats the reconnect entry, and
-// parks it once it returns.
-func TestConnectAndResolveAdminUnreachablePlexBeatsTheReconnectLoop(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer srv.Close()
-	client, err := plex.NewClient(plex.Options{ServerURL: srv.URL, Token: masked.NewSecret("test-token")})
+// unreachablePlex is a client of a Plex nothing answers: every attempt is
+// refused at once.
+func unreachablePlex(t *testing.T) *plex.Client {
+	t.Helper()
+	client, err := plex.NewClient(plex.Options{ServerURL: "http://127.0.0.1:1", Token: masked.NewSecret("test-token")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "healthy")
-	live := newLiveness(path, defaultLeases())
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	errc := make(chan error, 1)
-	go func() {
-		_, _, err := connectAndResolveAdmin(ctx, client, live)
-		errc <- err
-	}()
+	return client
+}
 
-	for deadline := time.Now().Add(10 * time.Second); probe(t, path) != 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("an unreachable Plex did not start the app degraded within 10s")
+// An unreachable Plex at boot is the websocket loop's first phase, not a
+// fault: the connect retry starts the app degraded and keeps the loop beating,
+// and the deep scan, waiting for Plex, beats its own. A hundred hours of
+// outage, past both leases, stay healthy.
+func TestConnectAndResolveAdminLongOutageStaysHealthy(t *testing.T) {
+	capture.Default(t)
+	synctest.Test(t, func(t *testing.T) {
+		client := unreachablePlex(t)
+		path := filepath.Join(t.TempDir(), "healthy")
+		live := mustLiveness(t, path, defaultConfig())
+		h := newHealthz(live)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go live.loops.Run(ctx)
+		go runDeepScan(ctx, make(chan *deepscan.Scheduler), live.deepScan)
+		errc := make(chan error, 1)
+		go func() {
+			_, _, err := connectAndResolveAdmin(ctx, client, live)
+			errc <- err
+		}()
+
+		time.Sleep(100 * time.Hour)
+		synctest.Wait()
+		agree(t, "a hundred hours into a Plex outage at boot", h, path)
+		cancel()
+		if err := <-errc; !errors.Is(err, context.Canceled) {
+			t.Errorf("connectAndResolveAdmin after cancel = %v, want context.Canceled", err)
 		}
-	}
-	if live.reconnect.isParked() {
-		t.Error("the connect retry did not beat the reconnect entry")
-	}
-	cancel()
-	if err := <-errc; !errors.Is(err, context.Canceled) {
-		t.Errorf("connectAndResolveAdmin after cancel = %v, want context.Canceled", err)
-	}
-	if !live.reconnect.isParked() {
-		t.Error("the reconnect entry stayed armed after the connect retry returned")
-	}
+	})
+}
+
+// A Plex that goes away after the start is the listener's reconnect phase:
+// ten hours of failed dials, far past the websocket lease, stay healthy.
+func TestListenLongOutageStaysHealthy(t *testing.T) {
+	capture.Default(t)
+	synctest.Test(t, func(t *testing.T) {
+		client := unreachablePlex(t)
+		path := filepath.Join(t.TempDir(), "healthy")
+		live := mustLiveness(t, path, defaultConfig())
+		h := newHealthz(live)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go live.loops.Run(ctx)
+		go beatEvery(ctx, live.deepScan)
+		live.start()
+		cfg := notify.DefaultConfig()
+		cfg.Loop = live.websocket
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			notify.NewListener(client, cfg).Listen(ctx, &notifyAdapter{metrics: obs.New("test")})
+		}()
+
+		time.Sleep(10 * time.Hour)
+		synctest.Wait()
+		agree(t, "ten hours into a Plex outage while serving", h, path)
+		cancel()
+		<-done
+	})
 }
 
 // A degraded start that ends logs the recovery with how long Plex was
@@ -412,7 +340,7 @@ func TestConnectAndResolveAdminUnreachablePlexBeatsTheReconnectLoop(t *testing.T
 // the app has started degraded, so every try of the first attempt fails.
 func TestConnectAndResolveAdminRecoveryLogsTheOutageDuration(t *testing.T) {
 	rec := capture.Default(t)
-	live := newLiveness(filepath.Join(t.TempDir(), "healthy"), defaultLeases())
+	live := mustLiveness(t, filepath.Join(t.TempDir(), "healthy"), defaultConfig())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case !live.serving.Load():

@@ -1,10 +1,7 @@
 package main
 
 import (
-	"context"
-	"log/slog"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -12,12 +9,14 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/notify"
 )
 
-// livenessTick is how often the ticker reads the loops and sets the verdict.
+var _ notify.Loop = (*health.Loop)(nil)
+
+// livenessTick is how often health.Loops reads the loops and sets the verdict.
 const livenessTick = 10 * time.Second
 
 // markerLease is how old the last healthy verdict may get, for the health
-// subcommand and /healthz alike: three ticks, so a late tick passes and only a
-// stopped ticker fails it.
+// subcommand and /healthz alike: three ticks, the lease health.Loops.Lease
+// returns, so a late tick passes and only a stopped owner fails it.
 var markerLease = health.Lease{Interval: livenessTick, Cycles: 3}
 
 // healthMarkerPath is the file the verdict is mirrored to for the health
@@ -28,10 +27,21 @@ var healthMarkerPath = health.MarkerPath("plex-language-sync")
 // intervals, the same 2h the deep scan alerts add; nothing bounds a pass.
 const deepScanPassAllowance = 2 * time.Hour
 
-// connectAttemptBudget is the longest one connect attempt may take: the
-// startup attempt makes two Plex requests, each bounded by plexapi's
-// two-minute request timeout.
-const connectAttemptBudget = 5 * time.Minute
+// websocketBeat is how often the websocket loop's waits wake to beat, and how
+// often it pings Plex while connected.
+const websocketBeat = 2 * time.Minute
+
+// listenerWorkBudget is the longest the websocket loop works between two
+// beats: a startup connect attempt, two Plex requests under plexapi's
+// two-minute request timeout. The initial user refresh (five 30s plex.tv
+// attempts and 75s of backoff) takes less, and a notification's handler beats
+// on each Plex request it makes (notify.Handler).
+const listenerWorkBudget = 5 * time.Minute
+
+// websocketLease is the websocket loop's: one beat interval and one unit of
+// work, so the loop turns healthy through a Plex outage of any length and goes
+// stale once it stops turning.
+var websocketLease = health.Lease{Interval: websocketBeat, Cycles: 1, Timeout: listenerWorkBudget, Attempts: 1}
 
 // runHealthProbe is the health subcommand: it exits 0 while the marker at path
 // is no older than markerLease, or cannot be written, and 1 otherwise.
@@ -39,152 +49,120 @@ func runHealthProbe(path string) {
 	health.RunProbe(path, health.WithMaxAge(markerLease.Duration()))
 }
 
-// loopLeases holds each loop's lease; a zero lease is not checked.
-type loopLeases struct {
-	websocket, reconnect, deepScan time.Duration
-}
-
-// leasesFor derives each loop's lease from the settings and the WebSocket
-// listener's config.
-func leasesFor(cfg *config, ws notify.Config) loopLeases {
-	ls := loopLeases{
-		// One read deadline, and one more for the handler of the last message.
-		websocket: health.Lease{Interval: ws.ReadIdleTimeout, Cycles: 2}.Duration(),
-		reconnect: health.Lease{
-			Interval: max(ws.MaxBackoff, startupMaxBackoff), Cycles: 1,
-			Timeout: connectAttemptBudget, Attempts: 1,
-		}.Duration(),
+// deepScanLease is the deep scan's lease, the zero Lease with the scan off.
+func deepScanLease(cfg *config) health.Lease {
+	if !cfg.schedulerEnabled || cfg.schedulerInterval <= 0 {
+		return health.Lease{}
 	}
-	if cfg.schedulerEnabled && cfg.schedulerInterval > 0 {
-		ls.deepScan = health.Lease{
-			Interval: cfg.schedulerInterval, Cycles: 2,
-			Timeout: deepScanPassAllowance, Attempts: 1,
-		}.Duration()
+	return health.Lease{
+		Interval: cfg.schedulerInterval, Cycles: 2,
+		Timeout: deepScanPassAllowance, Attempts: 1,
 	}
-	return ls
 }
 
-// loopEntry is one loop's liveness entry, and a health.Signal: healthy while
-// parked, while its lease is 0, or while its last beat is no older than the
-// lease, the comparison the probe's deadline makes.
-type loopEntry struct {
-	last time.Time
-	name string
-	// reason is the fixed sentence /healthz lists while the entry is stale.
-	reason string
-	lease  time.Duration
-	mu     sync.Mutex
-	parked bool
-}
-
-var (
-	_ notify.Loop   = (*loopEntry)(nil)
-	_ health.Signal = (*loopEntry)(nil)
-)
-
-func newLoopEntry(name, reason string, lease time.Duration) *loopEntry {
-	return &loopEntry{name: name, reason: reason, lease: lease, parked: true}
-}
-
-// Beat records progress and arms the entry.
-func (e *loopEntry) Beat() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.last = time.Now()
-	e.parked = false
-}
-
-// Park marks the loop idle by design, so its silence is no fault until the
-// next Beat.
-func (e *loopEntry) Park() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.parked = true
-}
-
-// Healthy reports whether the loop is inside its lease.
-func (e *loopEntry) Healthy() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.parked || e.lease <= 0 || time.Since(e.last) <= e.lease
-}
-
-// liveness is the one owner of the health verdict. Each loop beats its own
-// entry and one ticker sets the verdict from all of them, so a wedged loop
-// turns the container unhealthy while the others keep working.
+// liveness holds the health verdict, which health.Loops sets from the app's
+// loops on every tick, and /readyz's.
 type liveness struct {
 	status    *health.Status
-	websocket *loopEntry
-	reconnect *loopEntry
-	deepScan  *loopEntry
-	// staleSince holds when each loop now stale was first seen stale, so each
-	// stall logs once and its end line carries how long it lasted.
-	staleSince map[*loopEntry]time.Time
-	mu         sync.Mutex
-	// serving is atomic so /healthz never waits on l.mu, which a marker write
-	// holds.
+	loops     *health.Loops
+	websocket *health.Loop
+	// deepScan is nil with the scan off: its loop is not registered.
+	deepScan *health.Loop
+	// read is when the owner last read serving, nil before the first read,
+	// and seen what it read: the verdict on the marker follows them, not
+	// serving.
+	read    atomic.Pointer[time.Time]
 	serving atomic.Bool
+	seen    atomic.Bool
 	// opened is /readyz's verdict: the cache in cacheDir is open and no drain
 	// has begun. Plex never sets it, so an unreachable Plex never clears it.
 	opened atomic.Bool
 }
 
 // newLiveness returns a liveness mirroring its verdict to the marker at path,
-// unhealthy, with every entry parked and the app not yet serving. Build it in
-// the long-running process only: it removes the marker another process left.
-func newLiveness(path string, leases loopLeases) *liveness {
-	return &liveness{
-		status:     health.NewStatus(health.WithMarker(path)),
-		websocket:  newLoopEntry("websocket", "the Plex WebSocket listener stopped making progress", leases.websocket),
-		reconnect:  newLoopEntry("reconnect", "the Plex reconnect loop stopped making progress", leases.reconnect),
-		deepScan:   newLoopEntry("deep_scan", "the deep scan stopped making progress", leases.deepScan),
-		staleSince: map[*loopEntry]time.Time{},
+// unhealthy and not yet serving, with the websocket loop and, unless the scan
+// is off, the deep scan's registered. Build it in the long-running process
+// only: it removes the marker another process left.
+func newLiveness(path string, cfg *config) (*liveness, error) {
+	l := &liveness{status: health.NewStatus(health.WithMarker(path))}
+	loops, err := health.NewLoops(l.status, health.LoopsOptions{
+		Also: []health.Signal{health.SignalFunc(l.ownerRead)},
+		Tick: livenessTick,
+	})
+	if err != nil {
+		return nil, err
 	}
-}
-
-func (l *liveness) loops() []*loopEntry {
-	return []*loopEntry{l.websocket, l.reconnect, l.deepScan}
-}
-
-// wire returns ws with the WebSocket listener's two loops beating their
-// entries, and the entry the deep scan beats.
-func (l *liveness) wire(ws notify.Config) (notify.Config, *loopEntry) {
-	ws.ReadLoop, ws.ReconnectLoop = l.websocket, l.reconnect
-	return ws, l.deepScan
-}
-
-// verdictRefreshed fails once the ticker stops setting the verdict while
-// every other check passes; when one fails, that check names the cause.
-func (l *liveness) verdictRefreshed() bool {
-	if !l.serving.Load() {
-		return true
+	l.loops = loops
+	if l.websocket, err = loops.Add("websocket", websocketLease); err != nil {
+		return nil, err
 	}
-	for _, e := range l.loops() {
-		if !e.Healthy() {
-			return true
+	if lease := deepScanLease(cfg); lease.Duration() > 0 {
+		if l.deepScan, err = loops.Add("deep_scan", lease); err != nil {
+			return nil, err
 		}
 	}
-	return l.status.Healthy() && l.status.Fresh(markerLease.Duration()).Healthy()
+	return l, nil
 }
 
-// checks are /healthz's: one per loop, plus the two other conditions the
-// probe fails on, the app not serving and a verdict the ticker no longer
-// refreshes, so the endpoint and the probe give one verdict.
+// ownerRead is the owner's read of serving on each tick, before it sets the
+// verdict.
+func (l *liveness) ownerRead() bool {
+	ok := l.serving.Load()
+	l.seen.Store(ok)
+	t := time.Now()
+	l.read.Store(&t)
+	return ok
+}
+
+// servingSeen reports whether the app serves and the owner has read so, so
+// /healthz reads the app starting until the verdict it sets says serving.
+func (l *liveness) servingSeen() bool {
+	return l.serving.Load() && l.seen.Load()
+}
+
+// deepScanBeater is the deep scan's loop as deepscan.Deps.Liveness takes it,
+// a nil interface with the scan off rather than a nil *health.Loop.
+func (l *liveness) deepScanBeater() interface{ Beat() } {
+	if l.deepScan == nil {
+		return nil
+	}
+	return l.deepScan
+}
+
+// loopsHealthy reports whether every registered loop is inside its lease.
+func (l *liveness) loopsHealthy() bool {
+	return l.websocket.Healthy() && (l.deepScan == nil || l.deepScan.Healthy())
+}
+
+// verdictRefreshed fails once the owner has not set the verdict for a marker
+// lease while every other check passes; when one fails, that check names the
+// cause.
+func (l *liveness) verdictRefreshed() bool {
+	if !l.servingSeen() || !l.loopsHealthy() {
+		return true
+	}
+	read := l.read.Load()
+	return read == nil || time.Since(*read) <= markerLease.Duration()
+}
+
+// checks are /healthz's: one per registered loop, plus the two other
+// conditions the probe fails on, the app not serving and a verdict the owner
+// no longer refreshes, so the endpoint and the probe give one verdict.
 func (l *liveness) checks() []health.Check {
-	cs := []health.Check{{Signal: health.SignalFunc(l.serving.Load), Reason: "the app is starting or shutting down"}}
-	for _, e := range l.loops() {
-		cs = append(cs, health.Check{Signal: e, Reason: e.reason})
+	cs := []health.Check{
+		{Signal: health.SignalFunc(l.servingSeen), Reason: "the app is starting or shutting down"},
+		{Signal: l.websocket, Reason: "the Plex listener has stopped"},
+	}
+	if l.deepScan != nil {
+		cs = append(cs, health.Check{Signal: l.deepScan, Reason: "the deep scan stopped making progress"})
 	}
 	return append(cs, health.Check{Signal: health.SignalFunc(l.verdictRefreshed), Reason: "the app stopped updating its health state"})
 }
 
-// start marks the app able to serve, so from now on the verdict follows the
-// loops. Calling it again changes nothing.
+// start marks the app able to serve, so from the owner's next tick the
+// verdict follows the loops. Calling it again changes nothing.
 func (l *liveness) start() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.serving.Store(true)
-	l.updateLocked()
 }
 
 // ready marks the app's own prerequisites open, so /readyz answers 200 until
@@ -207,48 +185,7 @@ func (l *liveness) readyz() http.Handler {
 // drain turns the verdict unhealthy and the app unready for good, at shutdown
 // or a fatal exit.
 func (l *liveness) drain() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.opened.Store(false)
 	l.serving.Store(false)
 	l.status.BeginDrain()
-}
-
-// run is the ticker: it sets the verdict at once and then every tick, until
-// ctx ends.
-func (l *liveness) run(ctx context.Context, every time.Duration) {
-	tick := time.NewTicker(every)
-	defer tick.Stop()
-	for {
-		l.mu.Lock()
-		l.updateLocked()
-		l.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
-}
-
-// updateLocked sets the verdict healthy only while the app serves and every
-// loop is inside its lease, and logs each loop that has just gone stale or
-// just recovered. Caller holds l.mu.
-func (l *liveness) updateLocked() {
-	healthy := l.serving.Load()
-	for _, e := range l.loops() {
-		ok := e.Healthy()
-		since, wasStale := l.staleSince[e]
-		switch {
-		case !ok && !wasStale:
-			slog.Warn("a loop stopped making progress", "loop", e.name, "lease", e.lease.String())
-			l.staleSince[e] = time.Now()
-		case ok && wasStale:
-			slog.Info("a loop resumed making progress", "loop", e.name,
-				"duration", time.Since(since).Round(time.Second).String())
-			delete(l.staleSince, e)
-		}
-		healthy = healthy && ok
-	}
-	l.status.Set(healthy)
 }

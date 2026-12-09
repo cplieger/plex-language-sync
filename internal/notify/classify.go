@@ -1,7 +1,6 @@
 package notify
 
 import (
-	"context"
 	"errors"
 
 	"github.com/coder/websocket"
@@ -40,13 +39,10 @@ const (
 
 // classifyError maps a WebSocket disconnect error to a stable reason code so
 // a reader can tell causes apart without matching error text. The first
-// match wins; a context.DeadlineExceeded is the read-idle backstop.
+// match wins.
 func classifyError(err error) string {
 	if err == nil {
 		return reasonUnknown
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return reasonReadError
 	}
 	switch {
 	case errors.Is(err, errReadLimit):

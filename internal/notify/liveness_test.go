@@ -2,50 +2,101 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/cplieger/go/masked"
 )
 
-// fakeLoop is a liveness entry that records its beats and whether it is parked.
+// fakeLoop is a health loop whose C the test drives and which counts beats.
 type fakeLoop struct {
-	mu     sync.Mutex
-	beats  int
-	parked bool
+	c     chan time.Time
+	mu    sync.Mutex
+	beats int
 }
+
+func newFakeLoop() *fakeLoop { return &fakeLoop{c: make(chan time.Time)} }
 
 func (f *fakeLoop) Beat() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.beats++
-	f.parked = false
 }
 
-func (f *fakeLoop) Park() {
+func (f *fakeLoop) C() <-chan time.Time { return f.c }
+
+func (f *fakeLoop) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.parked = true
+	return f.beats
 }
 
-func (f *fakeLoop) state() (beats int, parked bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.beats, f.parked
+// tickingLoop is a fakeLoop whose C ticks every interval until ctx ends.
+func tickingLoop(ctx context.Context, interval time.Duration) *fakeLoop {
+	f := newFakeLoop()
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-t.C:
+				select {
+				case f.c <- now:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return f
 }
 
-// An unreachable Plex is the reconnect loop's work: every attempt beats it, and
-// the read loop, which never runs, stays parked.
-func TestListen_UnreachablePlexBeatsTheReconnectLoop(t *testing.T) {
+// A wait beats after every tick of C and once its time has passed, so a
+// backoff of any length keeps the loop turning.
+func TestWait_BeatsOnEveryWake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		lp := tickingLoop(ctx, time.Minute)
+		if !Wait(ctx, lp, 10*time.Minute+30*time.Second) {
+			t.Fatal("Wait = false with ctx live, want true")
+		}
+		if got := lp.count(); got != 11 {
+			t.Errorf("beats over a 10m30s wait on a 1m C = %d, want 11 (ten ticks and the end)", got)
+		}
+	})
+}
+
+func TestWait_ReturnsFalseOnceCtxEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		lp := newFakeLoop()
+		if Wait(ctx, lp, time.Hour) {
+			t.Error("Wait = true after ctx ended, want false")
+		}
+		if got := lp.count(); got != 0 {
+			t.Errorf("beats of a wait ctx ended = %d, want 0", got)
+		}
+	})
+}
+
+// An unreachable Plex keeps the loop beating through every failed dial and
+// every backoff.
+func TestListen_UnreachablePlexKeepsTheLoopBeating(t *testing.T) {
 	t.Parallel()
 	base, _ := url.Parse("http://127.0.0.1:1/")
-	read, reconnect := &fakeLoop{parked: true}, &fakeLoop{parked: true}
-	cfg := Config{MinBackoff: time.Millisecond, MaxBackoff: time.Millisecond, ReadLoop: read, ReconnectLoop: reconnect}
+	lp := newFakeLoop()
+	cfg := Config{MinBackoff: time.Millisecond, MaxBackoff: time.Millisecond, Loop: lp}
 	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -58,17 +109,15 @@ func TestListen_UnreachablePlexBeatsTheReconnectLoop(t *testing.T) {
 		}
 	}})
 
-	if beats, parked := reconnect.state(); beats < 3 || parked {
-		t.Errorf("reconnect loop after 3 failed dials: beats=%d parked=%v, want at least 3 beats and armed", beats, parked)
-	}
-	if beats, parked := read.state(); beats != 0 || !parked {
-		t.Errorf("read loop with no connection: beats=%d parked=%v, want 0 beats and parked", beats, parked)
+	// One as Listen starts, then one after each failed dial and each backoff.
+	if got := lp.count(); got < 1+3+2 {
+		t.Errorf("beats over 3 failed dials = %d, want at least 6", got)
 	}
 }
 
-// Only one of Listen's loops runs at a time, so the handshake hands liveness
-// to the read loop, every read beats it, and a drop hands it back.
-func TestListen_HandsLivenessBetweenItsLoops(t *testing.T) {
+// While connected, each tick of C pings Plex and each pong beats, so a quiet
+// connection keeps the loop turning.
+func TestListen_QuietConnectionBeatsOnEachPong(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -76,56 +125,278 @@ func TestListen_HandsLivenessBetweenItsLoops(t *testing.T) {
 			t.Errorf("server accept: %v", err)
 			return
 		}
+		// A server answers pings while it reads.
+		_, _, _ = c.Read(r.Context())
+	}))
+	defer srv.Close()
+
+	base, _ := url.Parse(srv.URL)
+	lp := newFakeLoop()
+	cfg := DefaultConfig()
+	cfg.Loop = lp
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	connected := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.Listen(ctx, &fakeHandler{onConnection: func(up bool) {
+			if up {
+				close(connected)
+			}
+		}})
+	}()
+	<-connected
+	before := lp.count()
+	for range 3 {
+		lp.c <- time.Now()
+	}
+	for deadline := time.Now().Add(3 * time.Second); lp.count() < before+3; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("beats after 3 ticks on a quiet connection = %d, want %d", lp.count()-before, 3)
+		}
+	}
+	cancel()
+	<-done
+}
+
+// A peer that stops answering pings while the reader waits on it is gone: the
+// keepalive drops the connection, and the drop reads as a read error.
+func TestConnectAndListen_UnansweredPingDropsTheConnection(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			t.Errorf("server accept: %v", err)
+			return
+		}
+		// Never reads, so never answers a ping.
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	base, _ := url.Parse(srv.URL)
+	lp := newFakeLoop()
+	cfg := DefaultConfig()
+	cfg.Loop, cfg.PongTimeout = lp, 50*time.Millisecond
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() {
+		// Every tick until the keepalive returns; the reader sits in Read.
+		for ctx.Err() == nil {
+			select {
+			case lp.c <- time.Now():
+			case <-ctx.Done():
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}()
+
+	connected, _, err := l.connectAndListen(ctx, &fakeHandler{}, time.Time{})
+	if !connected {
+		t.Fatalf("connected = false, want true")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("the connection was not dropped before the test deadline")
+	}
+	if !errors.Is(err, errNoPong) || classifyError(err) != reasonReadError {
+		t.Errorf("drop error = %v (reason %q), want errNoPong classified %q", err, classifyError(err), reasonReadError)
+	}
+}
+
+// A ping sent while a handler runs goes unanswered, since only a Read reads a
+// pong; that is no fault, and the connection stays up.
+func TestConnectAndListen_PingDuringAHandlerKeepsTheConnection(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			t.Errorf("server accept: %v", err)
+			return
+		}
+		go func() { _, _, _ = c.Read(r.Context()) }()
 		msg := []byte(`{"NotificationContainer":{"type":"playing",` +
 			`"PlaySessionStateNotification":[{"ratingKey":"42","state":"playing"}]}}`)
-		if err := c.Write(r.Context(), websocket.MessageText, msg); err != nil {
-			t.Errorf("server write: %v", err)
-			return
+		for range 2 {
+			if err := c.Write(r.Context(), websocket.MessageText, msg); err != nil {
+				t.Errorf("server write: %v", err)
+				return
+			}
+			<-release
 		}
 		c.Close(websocket.StatusNormalClosure, "")
 	}))
 	defer srv.Close()
 
 	base, _ := url.Parse(srv.URL)
-	read, reconnect := &fakeLoop{parked: true}, &fakeLoop{parked: true}
+	lp := newFakeLoop()
 	cfg := DefaultConfig()
-	cfg.MinBackoff, cfg.MaxBackoff = time.Millisecond, time.Millisecond
-	cfg.ReadLoop, cfg.ReconnectLoop = read, reconnect
+	cfg.Loop, cfg.PongTimeout = lp, 50*time.Millisecond
 	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	plays := 0
+	h := &fakeHandler{onPlay: func(context.Context) {
+		plays++
+		if plays == 1 {
+			// Hold the reader in the handler past the pong timeout.
+			lp.c <- time.Now()
+			time.Sleep(4 * cfg.PongTimeout)
+		}
+		release <- struct{}{}
+	}}
 
-	type snapshot struct {
-		readBeats                   int
-		readParked, reconnectParked bool
+	_, _, err := l.connectAndListen(ctx, h, time.Time{})
+	if plays != 2 {
+		t.Errorf("plays handled = %d, want 2: the connection dropped after a ping during the first", plays)
 	}
-	take := func() snapshot {
-		rb, rp := read.state()
-		_, cp := reconnect.state()
-		return snapshot{readBeats: rb, readParked: rp, reconnectParked: cp}
+	if errors.Is(err, errNoPong) || classifyError(err) != reasonServerClose {
+		t.Errorf("drop error = %v (reason %q), want the server's close", err, classifyError(err))
 	}
-	var atConnect, atPlay, atDrop snapshot
-	h := &fakeHandler{
-		onConnection: func(connected bool) {
-			if connected {
-				atConnect = take()
+}
+
+// playServer serves the notification socket: one playing notification, then,
+// once release delivers, a normal close. Other paths answer 200.
+func playServer(t *testing.T, release <-chan struct{}) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/:/websockets/notifications" {
+			return
+		}
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			t.Errorf("server accept: %v", err)
+			return
+		}
+		go func() { _, _, _ = c.Read(r.Context()) }()
+		msg := []byte(`{"NotificationContainer":{"type":"playing",` +
+			`"PlaySessionStateNotification":[{"ratingKey":"42","state":"playing"}]}}`)
+		if err := c.Write(r.Context(), websocket.MessageText, msg); err != nil {
+			t.Errorf("server write: %v", err)
+			return
+		}
+		<-release
+		c.Close(websocket.StatusNormalClosure, "")
+	}))
+}
+
+// A handler that stops turning is never beaten for: the keepalive's pings go
+// unanswered while it runs, so the loop goes stale.
+func TestConnectAndListen_WedgedHandlerIsNotBeaten(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	srv := playServer(t, release)
+	defer srv.Close()
+	base, _ := url.Parse(srv.URL)
+	lp := newFakeLoop()
+	cfg := DefaultConfig()
+	cfg.Loop, cfg.PongTimeout = lp, 50*time.Millisecond
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	h := &fakeHandler{onPlay: func(context.Context) {
+		before := lp.count()
+		for range 3 {
+			lp.c <- time.Now()
+		}
+		// Past the last ping's pong timeout.
+		time.Sleep(4 * cfg.PongTimeout)
+		if got := lp.count() - before; got != 0 {
+			t.Errorf("beats while the handler is wedged = %d, want 0", got)
+		}
+		close(release)
+	}}
+
+	if _, _, err := l.connectAndListen(ctx, h, time.Time{}); classifyError(err) != reasonServerClose {
+		t.Errorf("drop error = %v (reason %q), want the server's close", err, classifyError(err))
+	}
+}
+
+// Each HTTP request a handler makes with its context beats the loop, so a
+// handler that keeps reaching Plex keeps the listener healthy.
+func TestConnectAndListen_HandlerRequestsBeatTheLoop(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	srv := playServer(t, release)
+	defer srv.Close()
+	base, _ := url.Parse(srv.URL)
+	lp := newFakeLoop()
+	cfg := DefaultConfig()
+	cfg.Loop = lp
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	h := &fakeHandler{onPlay: func(ctx context.Context) {
+		defer close(release)
+		before := lp.count()
+		for range 2 {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/library", http.NoBody)
+			if err != nil {
+				t.Errorf("request: %v", err)
 				return
 			}
-			atDrop = take()
-			cancel()
-		},
-		onPlay: func() { atPlay = take() },
-	}
-	l.Listen(ctx, h)
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				t.Errorf("handler request: %v", err)
+				return
+			}
+			resp.Body.Close()
+		}
+		if got := lp.count() - before; got != 2 {
+			t.Errorf("beats over two handler requests = %d, want 2", got)
+		}
+	}}
 
-	if want := (snapshot{readBeats: 1, readParked: false, reconnectParked: true}); atConnect != want {
-		t.Errorf("at the handshake: %+v, want %+v", atConnect, want)
+	_, _, _ = l.connectAndListen(ctx, h, time.Time{})
+	if len(h.plays) != 1 {
+		t.Errorf("plays handled = %d, want 1", len(h.plays))
 	}
-	if atPlay.readBeats != 2 {
-		t.Errorf("read beats when the first message is handled = %d, want 2 (handshake and one read)", atPlay.readBeats)
+}
+
+// A ping that fails because the connection closed is no missing pong: the
+// keepalive leaves the drop to the reader, which reports the real cause.
+func TestKeepalive_ClosedConnectionIsNoDrop(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}); err != nil {
+			t.Errorf("server accept: %v", err)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, resp, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):], nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
 	}
-	if !atDrop.readParked || atDrop.reconnectParked {
-		t.Errorf("after the drop: read parked=%v reconnect parked=%v, want the read loop parked and the reconnect loop armed",
-			atDrop.readParked, atDrop.reconnectParked)
+	if resp.Body != nil {
+		resp.Body.Close()
+	}
+	_ = conn.CloseNow()
+
+	var k keepalive
+	k.reading.Store(time.Now().Add(-time.Second).UnixNano())
+	lp := newFakeLoop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		k.run(ctx, conn, lp, 30*time.Second)
+	}()
+	for i := range 2 {
+		select {
+		case lp.c <- time.Now():
+		case <-done:
+			t.Fatalf("keepalive returned after ping %d on a closed connection, want it to wait for the next tick", i)
+		}
+	}
+	cancel()
+	<-done
+	if k.dropped.Load() {
+		t.Errorf("dropped = true after a ping on a closed connection, want false")
 	}
 }

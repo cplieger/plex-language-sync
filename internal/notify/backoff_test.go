@@ -94,7 +94,7 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.StableThreshold != time.Minute {
 		t.Errorf("DefaultConfig().StableThreshold = %v, want 1m", cfg.StableThreshold)
 	}
-	if cfg.ReadIdleTimeout != time.Hour {
-		t.Errorf("DefaultConfig().ReadIdleTimeout = %v, want 1h", cfg.ReadIdleTimeout)
+	if cfg.PongTimeout != 30*time.Second {
+		t.Errorf("DefaultConfig().PongTimeout = %v, want 30s", cfg.PongTimeout)
 	}
 }
