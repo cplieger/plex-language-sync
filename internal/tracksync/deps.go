@@ -6,7 +6,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/users"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // plexReader is the read half of the per-user client: resolve one episode,

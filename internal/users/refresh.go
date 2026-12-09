@@ -68,7 +68,7 @@ func (m *Manager) refreshTokens(ctx context.Context, adminClient *plex.Client, m
 	// Evict cached clients for users who are no longer shared or whose
 	// token rotated.
 	for uid, cc := range m.clients {
-		if info, ok := newShared[uid]; !ok || info.Token != cc.Token() {
+		if info, ok := newShared[uid]; !ok || !info.Token.Equal(cc.Token()) {
 			delete(m.clients, uid)
 		}
 	}
@@ -84,7 +84,7 @@ func (m *Manager) refreshTokens(ctx context.Context, adminClient *plex.Client, m
 
 	tokensCopy := make(map[string]string, len(newShared))
 	for uid, info := range newShared {
-		tokensCopy[string(uid)] = string(info.Token)
+		tokensCopy[string(uid)] = info.Token.Reveal()
 	}
 	m.mu.Unlock()
 
@@ -115,7 +115,7 @@ func (m *Manager) refreshTokens(ctx context.Context, adminClient *plex.Client, m
 func sharedMapFromServers(servers []plex.SharedServerXML, adminID id) map[id]record {
 	newShared := make(map[id]record, len(servers))
 	for _, s := range servers {
-		if s.UserID == "" || s.AccessToken == "" {
+		if s.UserID == "" || s.AccessToken.IsZero() {
 			continue
 		}
 		uid := id(s.UserID)
@@ -125,7 +125,7 @@ func sharedMapFromServers(servers []plex.SharedServerXML, adminID id) map[id]rec
 		newShared[uid] = record{
 			ID:    uid,
 			Name:  s.Username,
-			Token: plex.Token(s.AccessToken),
+			Token: s.AccessToken,
 		}
 	}
 	return newShared

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/cplieger/go/masked"
 )
 
 // fakeLoop is a liveness entry that records its beats and whether it is parked.
@@ -45,7 +46,7 @@ func TestListen_UnreachablePlexBeatsTheReconnectLoop(t *testing.T) {
 	base, _ := url.Parse("http://127.0.0.1:1/")
 	read, reconnect := &fakeLoop{parked: true}, &fakeLoop{parked: true}
 	cfg := Config{MinBackoff: time.Millisecond, MaxBackoff: time.Millisecond, ReadLoop: read, ReconnectLoop: reconnect}
-	l := NewListener(&fakePlexClient{base: base, token: "t"}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	drops := 0
@@ -90,7 +91,7 @@ func TestListen_HandsLivenessBetweenItsLoops(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.MinBackoff, cfg.MaxBackoff = time.Millisecond, time.Millisecond
 	cfg.ReadLoop, cfg.ReconnectLoop = read, reconnect
-	l := NewListener(&fakePlexClient{base: base, token: "t", client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 

@@ -15,8 +15,9 @@ import (
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpclient/v2/certtest"
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // newClientForServer builds a Client whose requests to the Plex server go
@@ -31,21 +32,21 @@ import (
 // swapping it aims the server client at plex.tv and vice versa — the test
 // would then pass or fail for the wrong reason. No call site needs both, so
 // the pair never has to exist.
-func newClientForServer(t *testing.T, baseURL *url.URL, token plexapi.Token, hc *http.Client) *Client {
+func newClientForServer(t *testing.T, baseURL *url.URL, token masked.Secret, hc *http.Client) *Client {
 	t.Helper()
 	return newClient(t, baseURL, token, plexapi.WithHTTPClient(hc))
 }
 
 // newClientForTV builds a Client whose plex.tv (shared-server) lookups go
 // through tv, leaving the server client on the library's hardened default.
-func newClientForTV(t *testing.T, baseURL *url.URL, token plexapi.Token, tv *http.Client) *Client {
+func newClientForTV(t *testing.T, baseURL *url.URL, token masked.Secret, tv *http.Client) *Client {
 	t.Helper()
 	c := newClient(t, baseURL, token)
 	c.TVClient = tv
 	return c
 }
 
-func newClient(t *testing.T, baseURL *url.URL, token plexapi.Token, opts ...plexapi.Option) *Client {
+func newClient(t *testing.T, baseURL *url.URL, token masked.Secret, opts ...plexapi.Option) *Client {
 	t.Helper()
 	api, err := plexapi.New(baseURL.String(), token, opts...)
 	if err != nil {
@@ -65,7 +66,7 @@ func newTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newClientForServer(t, u, "test-token", srv.Client())
+	return newClientForServer(t, u, masked.NewSecret("test-token"), srv.Client())
 }
 
 // captureSlog redirects the default slog logger to a buffer for the duration
@@ -83,7 +84,7 @@ func captureSlog(t *testing.T, fn func()) string {
 
 func TestNewClient_HappyPath(t *testing.T) {
 	t.Parallel()
-	c, err := NewClient(Options{ServerURL: "http://plex:32400", Token: "tok"})
+	c, err := NewClient(Options{ServerURL: "http://plex:32400", Token: masked.NewSecret("tok")})
 	if err != nil {
 		t.Fatalf("NewClient() error = %v", err)
 	}
@@ -94,7 +95,7 @@ func TestNewClient_HappyPath(t *testing.T) {
 
 func TestNewClient_InvalidURL(t *testing.T) {
 	t.Parallel()
-	_, err := NewClient(Options{ServerURL: "://bad", Token: "tok"})
+	_, err := NewClient(Options{ServerURL: "://bad", Token: masked.NewSecret("tok")})
 	if err == nil {
 		t.Fatal("NewClient() with invalid URL should return error")
 	}
@@ -102,7 +103,7 @@ func TestNewClient_InvalidURL(t *testing.T) {
 
 func TestNewClient_BadScheme(t *testing.T) {
 	t.Parallel()
-	_, err := NewClient(Options{ServerURL: "ftp://plex:32400", Token: "tok"})
+	_, err := NewClient(Options{ServerURL: "ftp://plex:32400", Token: masked.NewSecret("tok")})
 	if err == nil {
 		t.Fatal("NewClient() with ftp scheme should return error")
 	}
@@ -122,7 +123,7 @@ func TestNewClient_RefusedURLOmitsTheAddress(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var err error
 			logged := captureSlog(t, func() {
-				_, err = NewClient(Options{ServerURL: tc.url, Token: "tok"})
+				_, err = NewClient(Options{ServerURL: tc.url, Token: masked.NewSecret("tok")})
 			})
 			// Identity, not errors.Is: the error must be the app's own
 			// sentinel, which names PLEX_URL and nothing from the input.
@@ -144,7 +145,7 @@ func TestNewClient_CAWithoutCertsKeepsItsError(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not a certificate"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := NewClient(Options{ServerURL: "https://plex:32400", Token: "tok", CACertPath: path})
+	_, err := NewClient(Options{ServerURL: "https://plex:32400", Token: masked.NewSecret("tok"), CACertPath: path})
 	if !errors.Is(err, httpclient.ErrNoCertsInPEM) || errors.Is(err, errInvalidServerURL) {
 		t.Fatalf("NewClient error = %v, want httpclient.ErrNoCertsInPEM", err)
 	}
@@ -172,7 +173,7 @@ func TestNewClient_CAReadErrorOmitsThePath(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			var err error
 			logged := captureSlog(t, func() {
-				_, err = NewClient(Options{ServerURL: "https://plex:32400", Token: "tok", CACertPath: path})
+				_, err = NewClient(Options{ServerURL: "https://plex:32400", Token: masked.NewSecret("tok"), CACertPath: path})
 			})
 			if want := "cannot read PLEX_CA_CERT_PATH: " + reason; err == nil || err.Error() != want {
 				t.Fatalf("NewClient(CACertPath %q) error = %v, want %q", path, err, want)
@@ -191,13 +192,13 @@ func TestNewClient_CAReadErrorOmitsThePath(t *testing.T) {
 
 func TestForToken(t *testing.T) {
 	t.Parallel()
-	c, err := NewClient(Options{ServerURL: "http://plex:32400", Token: "admin-token"})
+	c, err := NewClient(Options{ServerURL: "http://plex:32400", Token: masked.NewSecret("admin-token")})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	u := c.ForToken("user-token")
-	if u.Token() != "user-token" {
-		t.Errorf("token = %q, want user-token", u.Token())
+	u := c.ForToken(masked.NewSecret("user-token"))
+	if u.Token().Reveal() != "user-token" {
+		t.Errorf("token = %q, want user-token", u.Token().Reveal())
 	}
 	if u.BaseURL().String() != c.BaseURL().String() {
 		t.Error("ForToken must keep the same server base URL")
@@ -208,7 +209,7 @@ func TestForToken(t *testing.T) {
 	if u.BaseTransport() == nil {
 		t.Error("ForToken derivation lost the hardened base transport")
 	}
-	if c.Token() != "admin-token" {
+	if c.Token().Reveal() != "admin-token" {
 		t.Error("ForToken must not mutate the source client's token")
 	}
 }
@@ -218,7 +219,7 @@ func TestForToken(t *testing.T) {
 func TestNewClient_CACert(t *testing.T) {
 	t.Parallel()
 	caPath := certtest.WriteSelfSignedCA(t)
-	c, err := NewClient(Options{ServerURL: "https://plex:32400", Token: "test-token", CACertPath: caPath})
+	c, err := NewClient(Options{ServerURL: "https://plex:32400", Token: masked.NewSecret("test-token"), CACertPath: caPath})
 	if err != nil {
 		t.Fatalf("NewClient with CA path: %v", err)
 	}
@@ -227,7 +228,7 @@ func TestNewClient_CACert(t *testing.T) {
 	}
 	// The pinned base transport must survive into ForToken derivations —
 	// the per-user write path keeps the same trust anchors.
-	if c.ForToken("other").BaseTransport() == nil {
+	if c.ForToken(masked.NewSecret("other")).BaseTransport() == nil {
 		t.Error("ForToken derivation lost the hardened base transport")
 	}
 }
@@ -938,7 +939,7 @@ func TestSharedUserTokens(t *testing.T) {
 		}
 		tv := &http.Client{Transport: plexTVRewriteTransport{http.DefaultTransport, u.Host}}
 		base, _ := url.Parse("http://plex.local:32400")
-		return newClientForTV(t, base, "admin-token", tv)
+		return newClientForTV(t, base, masked.NewSecret("admin-token"), tv)
 	}
 
 	t.Run("happy path parses servers and sends auth", func(t *testing.T) {
@@ -958,7 +959,7 @@ func TestSharedUserTokens(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SharedUserTokens() error = %v", err)
 		}
-		if len(servers) != 2 || servers[0].AccessToken != "tok-a" || servers[1].UserID != "2" {
+		if len(servers) != 2 || servers[0].AccessToken.Reveal() != "tok-a" || servers[1].UserID != "2" {
 			t.Errorf("servers = %+v, want 2 parsed entries", servers)
 		}
 		if gotToken != "admin-token" {
@@ -1009,7 +1010,7 @@ func TestSharedUserTokens_ResponseExceedingCapErrors(t *testing.T) {
 	}
 	tv := &http.Client{Transport: plexTVRewriteTransport{http.DefaultTransport, u.Host}}
 	base, _ := url.Parse("http://plex.local:32400")
-	c := newClientForTV(t, base, "admin-token", tv)
+	c := newClientForTV(t, base, masked.NewSecret("admin-token"), tv)
 
 	_, stErr := c.SharedUserTokens(t.Context(), "machine-id")
 	if stErr == nil {
@@ -1033,7 +1034,7 @@ func TestSharedUserTokens_EmptyBodyReturnsNoServers(t *testing.T) {
 	}
 	tv := &http.Client{Transport: plexTVRewriteTransport{http.DefaultTransport, u.Host}}
 	base, _ := url.Parse("http://plex.local:32400")
-	c := newClientForTV(t, base, "admin-token", tv)
+	c := newClientForTV(t, base, masked.NewSecret("admin-token"), tv)
 
 	servers, stErr := c.SharedUserTokens(t.Context(), "machine-id")
 	if stErr != nil {
@@ -1141,7 +1142,7 @@ func TestSharedUserTokens_AcceptsResponseExactlyAtCap(t *testing.T) {
 	}
 	tv := &http.Client{Transport: plexTVRewriteTransport{http.DefaultTransport, u.Host}}
 	base, _ := url.Parse("http://plex.local:32400")
-	c := newClientForTV(t, base, "admin-token", tv)
+	c := newClientForTV(t, base, masked.NewSecret("admin-token"), tv)
 
 	servers, stErr := c.SharedUserTokens(t.Context(), "machine-id")
 	if stErr != nil {

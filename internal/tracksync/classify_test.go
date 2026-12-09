@@ -6,7 +6,7 @@ import (
 
 	"github.com/cplieger/langtag/v3"
 	"github.com/cplieger/plex-language-sync/internal/streams"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // pairView is a pair reduced to "<id>:<language>" per kind, "" for none. An

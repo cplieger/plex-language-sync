@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/obs"
@@ -40,7 +41,7 @@ func flakyTV(t *testing.T, failing *atomic.Bool) *plex.Client {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	return plexclient.NewFromHTTP(parsed, "admin-token", plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	return plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
 }
 
 func within(got float64, from, to time.Time) bool {

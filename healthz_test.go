@@ -101,6 +101,33 @@ func TestHealthzRoute(t *testing.T) {
 	}
 }
 
+// TestReadyzRoute reads /readyz on the served listener: 503 until the cache
+// is open, 200 while the app is ready, and 503 from the drain.
+func TestReadyzRoute(t *testing.T) {
+	live := newTestLiveness(t)
+	base, _ := serveTestMetrics(t, obs.New("test"), live)
+	url := base + "/readyz"
+
+	if code, _, _ := get(t, http.MethodGet, url); code != http.StatusServiceUnavailable {
+		t.Errorf("GET /readyz before the cache opens = %d, want 503", code)
+	}
+	live.ready()
+	code, body, header := get(t, http.MethodGet, url)
+	if code != http.StatusOK || len(body) != 0 {
+		t.Errorf("GET /readyz once ready = %d %q, want 200 with no body", code, body)
+	}
+	if v := header.Get("Cache-Control"); v != "no-store" {
+		t.Errorf("GET /readyz Cache-Control = %q, want no-store", v)
+	}
+	if code, _, _ := get(t, http.MethodHead, url); code != http.StatusOK {
+		t.Errorf("HEAD /readyz = %d, want 200", code)
+	}
+	live.drain()
+	if code, _, _ := get(t, http.MethodGet, url); code != http.StatusServiceUnavailable {
+		t.Errorf("GET /readyz after the drain = %d, want 503", code)
+	}
+}
+
 // verdicts reads /healthz and the health subcommand at one instant.
 func verdicts(t *testing.T, h http.Handler, path string) (healthz, int) {
 	t.Helper()

@@ -13,7 +13,7 @@ This page describes the metrics, log lines, alert rules and Grafana dashboard of
 
 ## Metrics
 
-Set `METRICS_LISTEN_ADDR` to an address such as `:9471`, and the app serves `GET /metrics` and `GET /healthz` there. Unset, it opens no port. An address the app cannot listen on stops the container at start with `cannot start the ops listener` and `cannot listen on METRICS_LISTEN_ADDR`, followed by the reason, such as `address already in use`, but not the address. Neither route has a login, so keep the port on your network, and set `ALLOWED_HOSTS` to the names your scraper and prober use. With it set, a request whose `Host` is not listed gets `403` with the code `host_not_allowed`. A request from the container itself passes, so the Docker health check needs no entry, and an entry no `Host` can match stops the start with an error naming `ALLOWED_HOSTS`. No label carries a user name, a show or a token, because every label takes its value from a fixed list.
+Set `METRICS_LISTEN_ADDR` to an address such as `:9471`, and the app serves `GET /metrics`, `GET /healthz` and `GET /readyz` there. Unset, it opens no port. An address the app cannot listen on stops the container at start with `cannot start the ops listener` and `cannot listen on METRICS_LISTEN_ADDR`, followed by the reason, such as `address already in use`, but not the address. No route has a login, so keep the port on your network, and set `ALLOWED_HOSTS` to the names your scraper and prober use. With it set, a request whose `Host` is not listed gets `403` with the code `host_not_allowed`. A request from the container itself passes, so the Docker health check needs no entry, and an entry no `Host` can match stops the start with an error naming `ALLOWED_HOSTS`. No label carries a user name, a show or a token, because every label takes its value from a fixed list.
 
 | Series | Type | Labels | Meaning |
 | --- | --- | --- | --- |
@@ -45,7 +45,7 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 - When no playback can be attributed to any user for a sustained run, it logs `play event: user resolution stalled` once at WARN with a `cause` field. It logs `play event: user resolution recovered` when attribution works again, with `duration` the time since the stall line.
 - When the Plex notification stream drops, it logs `websocket disconnected, reconnecting`, and again after each failed reconnect. The `websocket connected` line that follows carries how long the stream was down as `duration`. When Plex is unreachable at start, `plex connection recovered; leaving degraded state` carries the same field.
 - When the WebSocket listener, the reconnect loop or the deep scan stops making progress, it logs `a loop stopped making progress` once at WARN. The `loop` field is `websocket`, `reconnect` or `deep_scan`, and `lease` is how long that loop may stay silent. When the loop makes progress again it logs `a loop resumed making progress` with how long it was stale as `duration`.
-- With `METRICS_LISTEN_ADDR` set, the listener logs one `http` line per request: at DEBUG for `/metrics` and `/healthz`, so scrapes and probes stay out of the INFO log, and at INFO for any other path.
+- With `METRICS_LISTEN_ADDR` set, the listener logs one `http` line per request: at DEBUG for `/metrics`, `/healthz` and `/readyz`, so scrapes and probes stay out of the INFO log, and at INFO for any other path.
 - Every 12 hours, and once at start, the app asks plex.tv for the shared users' tokens. A success logs `shared user tokens refreshed`, and a failure logs `failed to refresh shared user tokens` at WARN. The first success after failures logs `shared user token refresh recovered`, with how long refreshes failed as `duration`.
 - `LOG_LEVEL=debug` adds the reason each event was skipped and the detail of each track match.
 
@@ -107,6 +107,7 @@ The dashboard is versioned with the image, and the `grafana-dashboard.json` of r
 | Route | Method | Port | Login | Answers |
 | --- | --- | --- | --- | --- |
 | `/healthz` | `GET`, `HEAD` | `METRICS_LISTEN_ADDR`, unset by default | none | `200 {"status":"ok"}`, or `503 {"status":"unhealthy","reasons":[...]}` |
+| `/readyz` | `GET`, `HEAD` | the same port | none | `200` once the app has opened `/config`, whether or not Plex answers, or `503` before that and from the start of a shutdown, with no body |
 | `/metrics` | `GET` | the same port | none. Keep the port on your network | Prometheus text format |
 
 **What healthy means.** The app is healthy once it has reached Plex, or has started retrying a Plex that was unreachable at start, and until it begins to shut down. Each of its three loops must also show progress within its own limit:

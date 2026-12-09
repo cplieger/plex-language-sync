@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
@@ -34,11 +35,11 @@ type id string
 // carry a secret must not cross a package boundary. Callers get Account
 // instead.
 type record struct {
-	ID   id
-	Name string
-	// Token is plex.Token, not a string: it is compared against
+	// Token is a masked.Secret, not a string: it is compared against
 	// (*Client).Token() and handed to ForToken.
-	Token plex.Token
+	Token masked.Secret
+	ID    id
+	Name  string
 }
 
 // Account is a user's identity as every other package sees it: an ID with no
@@ -110,13 +111,13 @@ func (m *Manager) LoadFromCache() {
 	defer m.mu.Unlock()
 	for uidStr, token := range tokensCopy {
 		uid := id(uidStr)
-		// Mirrors the s.AccessToken == "" guard in refreshTokens so a
+		// Mirrors the s.AccessToken.IsZero() guard in refreshTokens so a
 		// corrupted-cache phantom user never enters m.shared.
 		if uid == m.admin.ID || token == "" {
 			continue
 		}
 		if _, exists := m.shared[uid]; !exists {
-			m.shared[uid] = record{ID: uid, Token: plex.Token(token), Name: "user-" + uidStr}
+			m.shared[uid] = record{ID: uid, Token: masked.NewSecret(token), Name: "user-" + uidStr}
 		}
 	}
 	m.metrics.SharedUsers(len(m.shared))
@@ -138,12 +139,12 @@ func (m *Manager) ClientForUser(userID string, adminClient *plex.Client) *plex.C
 	}
 	// Return cached client if token hasn't changed.
 	if cached, ok := m.clients[uid]; ok {
-		if info, exists := m.shared[uid]; exists && cached.Token() == info.Token {
+		if info, exists := m.shared[uid]; exists && cached.Token().Equal(info.Token) {
 			return cached
 		}
 	}
 	info, ok := m.shared[uid]
-	if !ok || info.Token == "" {
+	if !ok || info.Token.IsZero() {
 		return nil
 	}
 	c := adminClient.ForToken(info.Token)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/cache"
@@ -45,7 +46,7 @@ func sessionServer(t *testing.T, userID, title, client string) *plex.Client {
 	}))
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
-	return plexclient.NewFromHTTP(base, "test-token", plexclient.Options{HTTP: srv.Client()})
+	return plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 }
 
 func TestHandlePlayEvent_sanitizesNotificationValuesInLogs(t *testing.T) {
