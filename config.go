@@ -80,11 +80,12 @@ type config struct {
 func loadConfig() config {
 	// Install the configured handler BEFORE the first envx read so a
 	// malformed value warns through it rather than Go's pre-setup default
-	// logger. The required settings are read at this INFO level, before
-	// LOG_LEVEL applies, so no threshold can hide their refusal.
+	// logger. The required settings and the proxy are read at this INFO
+	// level, before LOG_LEVEL applies, so no threshold can hide their refusal.
 	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo})
 	plexURL := requireEnv("PLEX_URL").Reveal()
 	plexToken := requireEnv("PLEX_TOKEN")
+	proxy := loadProxy()
 	rawLevel := envx.String("LOG_LEVEL")
 	logLevel, recognized := slogx.ParseLevel(rawLevel, slog.LevelInfo)
 	if !recognized {
@@ -94,7 +95,7 @@ func loadConfig() config {
 	levelVar.Set(logLevel)
 
 	cfg := config{
-		proxy:            loadProxy(),
+		proxy:            proxy,
 		plexURL:          plexURL,
 		plexToken:        plexToken,
 		updateLevel:      cmp.Or(envx.String("UPDATE_LEVEL"), defaultUpdateLevel),
@@ -207,9 +208,8 @@ func requireEnv(key envx.Key) masked.Secret {
 	return masked.NewSecret(v)
 }
 
-// loadProxy reads HTTP_PROXY, HTTPS_PROXY and NO_PROXY, lowercase forms
-// first, and exits on a malformed value. envx's error names the key and the
-// reason, never the value, whose userinfo can hold the proxy's password.
+// loadProxy reads the outbound proxy and exits on a refusal, whose text
+// envx.Proxy owns.
 func loadProxy() func(*http.Request) (*url.URL, error) {
 	proxy, err := envx.Proxy(httpclient.ProxyFunc)
 	if err != nil {

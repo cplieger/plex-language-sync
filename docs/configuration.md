@@ -72,7 +72,7 @@ A plain `http://` address to another machine works, but the app logs a warning a
 
 Set `HTTPS_PROXY` to the proxy's address, such as `http://proxy.lan:3128`, to send the app's `https://` requests through it, and `HTTP_PROXY` for `http://` ones. They cover every request the app makes: Plex at `PLEX_URL`, its notification listener, and plex.tv for the users you shared the server with. `NO_PROXY` lists the hosts, domains such as `.lan`, or networks such as `192.0.2.0/24` that skip the proxy, comma-separated. `localhost` and loopback addresses never use a proxy. Each lowercase form, such as `https_proxy`, wins over its uppercase one. Unset, the app connects direct.
 
-The app reads these once at start. A proxy needs a scheme, `http://` or `https://`, a host and an optional port, and no path, query or fragment. A user and password before the host, as in `http://user:password@proxy.lan:3128`, are sent to the proxy. A malformed value stops the start with `invalid proxy setting`, naming the variables you set and the reason, but never the value, which can hold that password.
+The app reads these once at start. A proxy needs a scheme, `http://` or `https://`, a host and an optional port, and no path, query or fragment, so `proxy.lan:3128` and `socks5://proxy.lan:1080` are refused. A user and password before the host, as in `http://user:password@proxy.lan:3128`, are sent to the proxy. A malformed `HTTP_PROXY` or `HTTPS_PROXY` stops the start with `invalid proxy setting`, naming the variables you set and the reason, but never the value, which can hold that password. `NO_PROXY` is not checked: an entry the app cannot read is skipped, so requests to that host go through the proxy.
 
 ## What is kept in `/config`
 

@@ -406,23 +406,15 @@ func (l *Listener) dialClient() *http.Client {
 	if t == nil {
 		var err error
 		if t, err = httpclient.CloneDefaultTransport(); err != nil {
-			// Only when another package replaced http.DefaultTransport.
-			t = &http.Transport{}
+			panic(err)
 		}
 	}
 	t.DialContext = dialer.DialContext
-	// Bound the WebSocket upgrade handshake. net.Dialer.Timeout above
-	// bounds only the TCP connect; ResponseHeaderTimeout / TLSHandshakeTimeout
-	// are zero on a bare DefaultTransport-fallback clone, and websocket.Dial
-	// gets the parent ctx (no per-attempt deadline), so a peer that accepts
-	// the socket but stalls the HTTP 101 upgrade response would hang the
-	// dial indefinitely. BaseTransport already carries both bounds; the
-	// guards below only harden the fallback path.
+	// Bound the upgrade's response header: websocket.Dial gets the parent
+	// ctx, so a peer that stalls the 101 would hang it, and the fallback
+	// clone sets no ResponseHeaderTimeout.
 	if t.ResponseHeaderTimeout == 0 {
 		t.ResponseHeaderTimeout = 30 * time.Second
-	}
-	if t.TLSHandshakeTimeout == 0 {
-		t.TLSHandshakeTimeout = 10 * time.Second
 	}
 	return &http.Client{
 		Transport: t,

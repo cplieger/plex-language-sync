@@ -248,6 +248,29 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 }
 
+// TestLoadConfigProxy pins that the proxy settings reach cfg.proxy: a host
+// outside NO_PROXY goes to HTTP_PROXY, one inside it dials direct.
+func TestLoadConfigProxy(t *testing.T) {
+	setPlexEnv(t, "http://plex:32400")
+	t.Setenv("HTTP_PROXY", "http://proxy.example:3128")
+	t.Setenv("NO_PROXY", "direct.example")
+
+	cfg := loadConfig()
+	if cfg.proxy == nil {
+		t.Fatal("cfg.proxy is nil, want the HTTP_PROXY func")
+	}
+	for host, want := range map[string]string{"plex.example:32400": "http://proxy.example:3128", "direct.example:32400": ""} {
+		u, err := cfg.proxy(&http.Request{URL: &url.URL{Scheme: "http", Host: host}})
+		got := ""
+		if u != nil {
+			got = u.String()
+		}
+		if err != nil || got != want {
+			t.Errorf("cfg.proxy(http://%s) = %q, %v; want %q, nil", host, got, err, want)
+		}
+	}
+}
+
 func TestLoadConfigInvalidUpdateLevel(t *testing.T) {
 	setPlexEnv(t, "http://plex:32400")
 	t.Setenv("UPDATE_LEVEL", "invalid")
@@ -356,6 +379,7 @@ func TestLoadConfigWithFileSecrets(t *testing.T) {
 	t.Setenv("PLEX_TOKEN", "direct-token")
 	t.Setenv("PLEX_URL_FILE", urlFile)
 	t.Setenv("PLEX_TOKEN_FILE", tokenFile)
+	unsetProxyEnv(t)
 	t.Setenv("UPDATE_LEVEL", "")
 	t.Setenv("UPDATE_STRATEGY", "")
 	t.Setenv("TRIGGER_ON_PLAY", "")
@@ -500,6 +524,7 @@ func TestLoadConfigTrimsFileSecrets(t *testing.T) {
 	unsetEnv(t, "PLEX_TOKEN")
 	t.Setenv("PLEX_URL_FILE", urlFile)
 	t.Setenv("PLEX_TOKEN_FILE", tokenFile)
+	unsetProxyEnv(t)
 	t.Setenv("UPDATE_LEVEL", "")
 	t.Setenv("UPDATE_STRATEGY", "")
 	t.Setenv("TRIGGER_ON_PLAY", "")
@@ -1766,9 +1791,13 @@ func inheritedEnv(prefixes []string) []string {
 // LOG_LEVEL=error+1 and requires each refusal to exit 1 with empty stdout and
 // a stderr of exactly one ERROR record whose only attributes are the ones
 // listed, so a refusal that adds the value, or prints it anywhere, fails. The
-// blank PLEX_URL_FILE row keeps the URL read ahead of LOG_LEVEL too.
+// blank PLEX_URL_FILE and proxy rows keep those reads ahead of LOG_LEVEL too.
 func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
-	const token = "sentinel-record-token"
+	const (
+		token     = "sentinel-record-token"
+		proxyPass = "sentinel-proxy-pass"
+		proxyHost = "sentinel-proxy-host.example"
+	)
 	missingBase := "plex-token-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	missing := filepath.Join(t.TempDir(), missingBase)
 	cases := []struct {
@@ -1797,6 +1826,11 @@ func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
 			env:    []string{"PLEX_TOKEN=   "},
 			record: `msg="required environment variable is blank" key=PLEX_TOKEN`,
 		},
+		{
+			name:   "HTTPS_PROXY without a scheme",
+			env:    []string{"PLEX_TOKEN=" + token, "HTTPS_PROXY=user:" + proxyPass + "@" + proxyHost + ":3128"},
+			record: `msg="invalid proxy setting" error="environment variable HTTPS_PROXY: no_scheme"`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1815,7 +1849,7 @@ func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
 			if strings.Contains(out, "unrecognized reason") {
 				t.Errorf("stderr %q, want a recognized open failure reason", out)
 			}
-			for _, secret := range []string{token, missingBase} {
+			for _, secret := range []string{token, missingBase, proxyPass, proxyHost} {
 				if strings.Contains(out, secret) {
 					t.Errorf("stderr %q carries %q", out, secret)
 				}
@@ -1832,6 +1866,16 @@ func setPlexEnv(t *testing.T, url string) {
 	t.Setenv("PLEX_TOKEN", "test-token")
 	unsetEnv(t, "PLEX_URL_FILE")
 	unsetEnv(t, "PLEX_TOKEN_FILE")
+	unsetProxyEnv(t)
+}
+
+// unsetProxyEnv removes both spellings of the proxy settings, so an inherited
+// proxy neither stops an in-process loadConfig nor configures it.
+func unsetProxyEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"} {
+		unsetEnv(t, k)
+	}
 }
 
 // unsetEnv removes key for the test and restores it afterwards. An empty
@@ -1864,6 +1908,7 @@ func TestLoadConfigProcess(t *testing.T) {
 var configEnvPrefixes = []string{
 	"PLEX_", "LOG_LEVEL=", "GORACE=", "UPDATE_LEVEL=", "UPDATE_STRATEGY=", "SUBTITLE_MATCH_TIER=",
 	"DEEP_SCAN_INTERVAL=", "TRIGGER_ON_PLAY=", "TRIGGER_ON_SCAN=", "LEARN_LANGUAGE_PROFILES=",
+	"HTTP_PROXY=", "HTTPS_PROXY=", "NO_PROXY=",
 }
 
 // runConfigChild runs TestLoadConfigProcess in a child whose environment is

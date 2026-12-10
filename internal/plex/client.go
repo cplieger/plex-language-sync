@@ -46,8 +46,7 @@ type Options struct {
 	TVClient *http.Client
 	// Proxy picks the proxy for each request to the Plex server, the
 	// WebSocket upgrade and plex.tv: a nil URL dials direct. Nil dials every
-	// request direct. The app builds it once from HTTP_PROXY, HTTPS_PROXY
-	// and NO_PROXY.
+	// request direct.
 	Proxy func(*http.Request) (*url.URL, error)
 	// ServerURL is the Plex server base URL. Required.
 	ServerURL string
