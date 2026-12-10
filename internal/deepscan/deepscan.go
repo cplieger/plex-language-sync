@@ -122,7 +122,7 @@ type Deps struct {
 	// Cache holds the dedup keys that keep an added episode from being seeded twice.
 	Cache runLedger
 	// Stamp is the persisted record of the last complete pass, the only kind
-	// written: it gates the startup pass and anchors the replay look-back window.
+	// written: it times the first pass and anchors the replay look-back window.
 	Stamp *scheduler.Stamp
 	// UserClient returns the per-user episode reader for a userID.
 	UserClient userClientFunc
@@ -157,11 +157,11 @@ func New(cfg Config, deps *Deps) *Scheduler {
 	return s
 }
 
-// Run is the outer scheduler loop: it runs a deep-analysis pass at
-// startup when the last-run stamp is absent or older than one Interval,
-// then runs one every Interval via a time.Ticker. Returns when the
-// context is cancelled. A disabled scheduler (Enable=false or
-// Interval<=0) returns immediately.
+// Run is the outer scheduler loop: it runs a deep-analysis pass at once when
+// the last-run stamp is absent or older than one Interval, otherwise one
+// Interval after it, then one Interval after each pass ends. Returns when the
+// context is cancelled. A disabled scheduler (Enable=false or Interval<=0)
+// returns immediately.
 func (s *Scheduler) Run(ctx context.Context) {
 	defer slog.Info("scheduler stopped")
 
@@ -173,38 +173,21 @@ func (s *Scheduler) Run(ctx context.Context) {
 	slog.Info("scheduler enabled", "interval", s.cfg.Interval.String())
 	s.live.Beat()
 
-	// Run immediately when never run before or the last run is older than
-	// one interval, so a container restarting more often than the interval
-	// is never starved of a safety-net pass, while one that ran recently
-	// does not double-run on restart. CountFailed because only complete
-	// passes are recorded and the ticker owns the retry.
-	if s.stamp.Due(s.cfg.Interval, time.Now(), scheduler.CountFailed) {
-		slog.Info("running initial deep analysis")
-		s.deepAnalysis(ctx)
-	}
-
-	// Fixed-interval scheduling via scheduler.RunLoop, like the cplieger
-	// docker-*-scheduler images. FireOnStart is false: the conditional
-	// startup pass above already handled the immediate run (RunLoop's
-	// unconditional FireOnStart would ignore the last-run stamp and double-run
-	// on a recent restart), and FirstDelay phases the first tick from the
-	// recorded previous pass so a restart does not delay the cadence.
-	// Overlapping ticks collapse via the singleflight in deepAnalysis, RunLoop
-	// is sequential, so no wall-clock slot-dedup is needed.
+	// CountFailed because only complete passes are recorded and the loop owns
+	// the retry.
 	scheduler.RunLoop(ctx, func(ctx context.Context) {
 		slog.Info("scheduled deep analysis starting")
 		s.deepAnalysis(ctx)
 	}, scheduler.LoopOptions{
-		Interval:   s.cfg.Interval,
-		FirstDelay: s.stamp.Remaining(s.cfg.Interval, time.Now(), scheduler.CountFailed),
+		Cadence: scheduler.Scheduled(s.cfg.Interval),
+		Last:    s.stamp.LastRun(scheduler.CountFailed),
 	})
 }
 
 // deepAnalysis runs the recent-history replay + recently-added sweep,
-// deduplicating concurrent invocations via singleflight so overlapping
-// ticks (e.g. initial + scheduled firing close together) collapse to
-// a single run. Callers that lose the race receive no error and
-// observe a WARN log from this method — they do NOT re-run.
+// deduplicating concurrent invocations via singleflight so the ticks of
+// concurrent Run calls collapse to a single run. Callers that lose the race
+// receive no error and observe a WARN log from this method — they do NOT re-run.
 func (s *Scheduler) deepAnalysis(ctx context.Context) {
 	// singleflight.Do returns shared=true to EVERY caller that received
 	// this result once a duplicate joined — including the goroutine
@@ -238,8 +221,8 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 		// the OLDER end unprocessed; recording then would move the next
 		// run's look-back origin past those unswept events and drop them
 		// permanently. An unrecorded pass re-sweeps the same window, which
-		// is idempotent. The outcome bit is informational: the startup gate
-		// reads the record under CountFailed, which considers age alone.
+		// is idempotent. The outcome bit is informational: Run reads the
+		// record under CountFailed, which considers age alone.
 		if complete {
 			if err := s.stamp.Record(true); err != nil {
 				slog.Warn("last-run stamp write failed", "error", err)

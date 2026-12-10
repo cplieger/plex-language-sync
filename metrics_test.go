@@ -363,13 +363,19 @@ func TestCacheSaveFailuresCountedOnBothPaths(t *testing.T) {
 
 	mgr := users.NewManager(c, nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// The stamp holds no record, so the first pass runs at once and its save
+	// ends Run.
+	saveAndStop := func() error {
+		defer cancel()
+		return p.save()
+	}
 	sched := deepscan.New(deepscan.Config{Enable: true, Interval: time.Hour}, &deepscan.Deps{
 		Plex: &fakeapi.Plex{}, Cache: c, Stamp: scheduler.NewStamp(filepath.Join(t.TempDir(), "stamp")),
 		UserClient: func(string) deepscan.EpisodeReader { return nil },
-		Sync:       newTimelineSyncer(c, mgr, false), SaveCache: p.save,
+		Sync:       newTimelineSyncer(c, mgr, false), SaveCache: saveAndStop,
 	})
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
 	sched.Run(ctx)
 	if got := metrictest.Value(t, m, family); got != 1 {
 		t.Errorf("cache save failures = %v after a failed deep-scan save, want 1", got)

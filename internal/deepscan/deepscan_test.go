@@ -599,171 +599,131 @@ func TestRun_NonPositiveIntervalIsDisabled(t *testing.T) {
 	}
 }
 
-// TestRun_RunsInitialAnalysisWhenNeverRun verifies the "run immediately when the
-// last-run record is absent" branch. A pre-cancelled context makes the scheduling
-// loop return as soon as the initial pass is dispatched, so the timer wait
-// (timing-bound, intentionally untested) is never entered. Because the initial
-// pass therefore runs under an already-cancelled ctx, the h-f1 watermark-on-cancel
-// guard means it does NOT record the run; the proof that the initial
-// branch fired is the Plex History + ShowSections queries below (fetched at the
-// top of the pass before any ctx short-circuit). Recording on a COMPLETED
-// pass is pinned separately by
-// TestDeepAnalysisCore_CancelledPassLeavesWatermarkUnchanged.
-func TestRun_RunsInitialAnalysisWhenNeverRun(t *testing.T) {
-	t.Parallel()
-	plx := &fakeapi.Plex{}
-	sched := New(
-		Config{Enable: true, Interval: 24 * time.Hour},
-		&Deps{
-			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
-			Stamp:      testStamp(t), // no record -> initial pass should fire
-			UserClient: func(_ string) EpisodeReader { return plx },
-			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
-		},
-	)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // loop returns on ctx.Done() right after the initial pass
-	sched.Run(ctx)
-
-	names := plx.CallNames()
-	var sawHistory, sawSections bool
-	for _, n := range names {
-		if n == "History" {
-			sawHistory = true
-		}
-		if n == "ShowSections" {
-			sawSections = true
-		}
-	}
-	if !sawHistory || !sawSections {
-		t.Errorf("initial pass did not query Plex (calls=%v); want History and ShowSections", names)
-	}
-}
-
-// TestRun_InitialPassDecisionFromStamp pins Run's initial-pass gate
-// (stamp.Due(Interval, now, CountFailed)). The other Run tests cover only the
-// disabled short-circuit and the no-record arm; neither stages an existing
-// record, so the documented cold-restart idempotency guard (a record newer
-// than one interval must NOT double-run the analysis on restart) and its
-// stale-record catch-up companion have no coverage -- and are not covered
-// transitively, since the deepAnalysisCore-level tests call deepAnalysisCore
-// directly and bypass this gate. A pre-cancelled context makes Run return on
-// ctx.Done() right after the gate, so the timing-bound ticker loop is never
-// entered (the technique TestRun_RunsInitialAnalysisWhenNeverRun uses).
-func TestRun_InitialPassDecisionFromStamp(t *testing.T) {
-	t.Parallel()
-	t.Run("recent record skips the initial pass", func(t *testing.T) {
-		t.Parallel()
-		plx := &fakeapi.Plex{}
-		st := testStamp(t)
-		if err := st.Record(true); err != nil { // ran within the last interval
-			t.Fatalf("seed stamp: %v", err)
-		}
-		sched := New(
-			Config{Enable: true, Interval: 24 * time.Hour},
-			&Deps{
-				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
-				Stamp:      st,
-				UserClient: func(_ string) EpisodeReader { return plx },
-				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
-			},
-		)
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel() // pre-cancelled on purpose; Background, not t.Context()
-		sched.Run(ctx)
-		if got := plx.Calls.Load(); got != 0 {
-			t.Errorf("Run made %d Plex calls with a recent last-run record; want 0 (the cold-restart guard must skip the initial pass, not re-run a full sweep)", got)
-		}
-	})
-	t.Run("stale record runs a catch-up pass", func(t *testing.T) {
-		t.Parallel()
-		plx := &fakeapi.Plex{}
-		st := stampAt(t, time.Now().Add(-72*time.Hour)) // older than the 24h interval
-		sched := New(
-			Config{Enable: true, Interval: 24 * time.Hour},
-			&Deps{
-				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
-				Stamp:      st,
-				UserClient: func(_ string) EpisodeReader { return plx },
-				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
-			},
-		)
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel() // pre-cancelled on purpose; Background, not t.Context()
-		sched.Run(ctx)
-		names := plx.CallNames()
-		var sawHistory, sawSections bool
-		for _, n := range names {
-			if n == "History" {
-				sawHistory = true
-			}
-			if n == "ShowSections" {
-				sawSections = true
-			}
-		}
-		if !sawHistory || !sawSections {
-			t.Errorf("stale record did not trigger a catch-up pass (calls=%v); want History and ShowSections", names)
-		}
-	})
-}
-
 // countingBeater counts liveness beats.
 type countingBeater struct{ n atomic.Int32 }
 
 func (b *countingBeater) Beat() { b.n.Add(1) }
 
-// beatSnapshotPlex records how many beats had landed when the pass first read
-// Plex.
-type beatSnapshotPlex struct {
+// onePassPlex cancels the Run under test when its first pass reads history, so
+// Run returns after that pass, and records when that read came and how many
+// beats had landed by then.
+type onePassPlex struct {
 	*fakeapi.Plex
 	beats     *countingBeater
+	cancel    context.CancelFunc
+	at        atomic.Pointer[time.Time]
 	atHistory atomic.Int32
 }
 
-func (p *beatSnapshotPlex) History(ctx context.Context, since int64) ([]plex.HistoryItem, error) {
-	p.atHistory.Store(p.beats.n.Load())
+func (p *onePassPlex) History(ctx context.Context, since int64) ([]plex.HistoryItem, error) {
+	now := time.Now()
+	p.at.CompareAndSwap(nil, &now)
+	if p.beats != nil {
+		p.atHistory.Store(p.beats.n.Load())
+	}
+	p.cancel()
 	return p.Plex.History(ctx, since)
+}
+
+// runOnePass runs a Scheduler with cfg, st and beats (nil for none) until its
+// first pass reads history, and answers when that read came. Call it inside a
+// synctest bubble, whose clock jumps to each timer once the loop waits, so the
+// answer is exact and a pass that never comes is a reported deadlock.
+func runOnePass(t *testing.T, cfg Config, st *scheduler.Stamp, beats *countingBeater) (*onePassPlex, time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	plx := &onePassPlex{Plex: &fakeapi.Plex{}, beats: beats, cancel: cancel}
+	deps := &Deps{
+		Plex:       plx,
+		Cache:      fakeapi.NewCache(),
+		Stamp:      st,
+		UserClient: func(_ string) EpisodeReader { return plx },
+		Sync:       &fakeSyncer{},
+	}
+	if beats != nil {
+		deps.Liveness = beats
+	}
+	New(cfg, deps).Run(ctx)
+	at := plx.at.Load()
+	if at == nil {
+		t.Fatal("Run returned without starting a pass")
+	}
+	return plx, *at
+}
+
+// TestRun_FirstPassTimedFromStamp pins when Run's first pass comes: at once
+// with no record or one older than an Interval, so a container restarting more
+// often than the interval still gets its pass, and otherwise one Interval after
+// the record, so a recent pass is not run twice on restart.
+func TestRun_FirstPassTimedFromStamp(t *testing.T) {
+	t.Parallel()
+	const interval = 24 * time.Hour
+	cfg := Config{Enable: true, Interval: interval}
+	t.Run("no record runs at once", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			plx, at := runOnePass(t, cfg, testStamp(t), nil)
+			if !at.Equal(start) {
+				t.Errorf("first pass came %v after Run started, want at once", at.Sub(start))
+			}
+			if names := plx.CallNames(); !slices.Contains(names, "ShowSections") {
+				t.Errorf("first pass did not sweep the sections (calls=%v)", names)
+			}
+		})
+	})
+	t.Run("stale record runs at once", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			_, at := runOnePass(t, cfg, stampAt(t, start.Add(-3*interval)), nil)
+			if !at.Equal(start) {
+				t.Errorf("first pass came %v after Run started, want at once", at.Sub(start))
+			}
+		})
+	})
+	t.Run("recent record waits one interval after it", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			last := time.Now().Add(-interval / 4)
+			_, at := runOnePass(t, cfg, stampAt(t, last), nil)
+			if want := last.Add(interval); !at.Equal(want) {
+				t.Errorf("first pass came at %v, want one interval after the record, %v", at, want)
+			}
+		})
+	})
 }
 
 // The deep-scan loop beats when it starts and as each pass starts and ends, so
 // a pass that never returns stops the beats; a disabled loop never beats.
 func TestRun_BeatsItsLivenessAroundEachPass(t *testing.T) {
 	t.Parallel()
-	newSched := func(cfg Config, beats *countingBeater) (*Scheduler, *beatSnapshotPlex) {
-		plx := &beatSnapshotPlex{Plex: &fakeapi.Plex{}, beats: beats}
-		return New(cfg, &Deps{
+	t.Run("enabled", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			beats := &countingBeater{}
+			plx, _ := runOnePass(t, Config{Enable: true, Interval: 24 * time.Hour}, testStamp(t), beats)
+			if got := plx.atHistory.Load(); got != 2 {
+				t.Errorf("beats before the pass read Plex = %d, want 2 (loop start and pass start)", got)
+			}
+			if got := beats.n.Load(); got != 3 {
+				t.Errorf("beats after one pass = %d, want 3 (loop start, pass start, pass end)", got)
+			}
+		})
+	})
+	t.Run("disabled", func(t *testing.T) {
+		t.Parallel()
+		beats := &countingBeater{}
+		plx := &fakeapi.Plex{}
+		sched := New(Config{Enable: false, Interval: 24 * time.Hour}, &Deps{
 			Plex:       plx,
 			Cache:      fakeapi.NewCache(),
 			Stamp:      testStamp(t),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
 			Liveness:   beats,
-		}), plx
-	}
-	t.Run("enabled", func(t *testing.T) {
-		t.Parallel()
-		beats := &countingBeater{}
-		sched, plx := newSched(Config{Enable: true, Interval: 24 * time.Hour}, beats)
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel() // pre-cancelled on purpose: Run returns after the initial pass
-		sched.Run(ctx)
-		if got := plx.atHistory.Load(); got != 2 {
-			t.Errorf("beats before the pass read Plex = %d, want 2 (loop start and pass start)", got)
-		}
-		if got := beats.n.Load(); got != 3 {
-			t.Errorf("beats after one pass = %d, want 3 (loop start, pass start, pass end)", got)
-		}
-	})
-	t.Run("disabled", func(t *testing.T) {
-		t.Parallel()
-		beats := &countingBeater{}
-		sched, _ := newSched(Config{Enable: false, Interval: 24 * time.Hour}, beats)
+		})
 		sched.Run(t.Context())
 		if got := beats.n.Load(); got != 0 {
 			t.Errorf("a disabled deep scan beat %d times, want 0", got)
