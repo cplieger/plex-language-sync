@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"syscall"
 
 	"github.com/cplieger/go/filesafe"
@@ -31,6 +32,9 @@ type Client struct {
 	// value rather than a package global, which forced serial tests for
 	// a seam production never used. ForToken propagates it.
 	TVClient *http.Client
+	// proxy is the outbound proxy NewClient was given, kept for the plex.tv
+	// client SharedUserTokens builds. ForToken propagates it.
+	proxy func(*http.Request) (*url.URL, error)
 }
 
 // Options configures NewClient. Field order is govet fieldalignment's,
@@ -40,6 +44,10 @@ type Options struct {
 	// lookups. Nil leaves the library's hardened default; set only by
 	// tests pointing those lookups at a local httptest server.
 	TVClient *http.Client
+	// Proxy picks the proxy for each request to the Plex server, the
+	// WebSocket upgrade and plex.tv: a nil URL dials direct. Nil dials every
+	// request direct.
+	Proxy func(*http.Request) (*url.URL, error)
 	// ServerURL is the Plex server base URL. Required.
 	ServerURL string
 	// Token authenticates every request.
@@ -61,6 +69,7 @@ func NewClient(opts Options) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	apiOpts = append(apiOpts, plexapi.WithProxy(opts.Proxy))
 	api, err := plexapi.New(opts.ServerURL, opts.Token, apiOpts...)
 	if err != nil {
 		// plexapi has no sentinel for an address refusal; the pinned CA's
@@ -71,7 +80,7 @@ func NewClient(opts Options) (*Client, error) {
 		}
 		return nil, errInvalidServerURL
 	}
-	return &Client{Client: api, TVClient: opts.TVClient}, nil
+	return &Client{Client: api, TVClient: opts.TVClient, proxy: opts.Proxy}, nil
 }
 
 // ForToken derives a same-server Client for a different (user-scoped)
@@ -79,7 +88,7 @@ func NewClient(opts Options) (*Client, error) {
 // stream-selection writes against the requesting token's user, so
 // per-user writes must go through a per-user client.
 func (c *Client) ForToken(token masked.Secret) *Client {
-	return &Client{Client: c.Client.ForToken(token), TVClient: c.TVClient}
+	return &Client{Client: c.Client.ForToken(token), TVClient: c.TVClient, proxy: c.proxy}
 }
 
 // maxCACertSize caps the PLEX_CA_CERT_PATH read; a CA bundle is a few KB.

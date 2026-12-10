@@ -10,12 +10,16 @@ import (
 // shared_servers endpoint. This calls the plex.tv API (not the local
 // server) through the library's TV client, which never skips TLS
 // verification and never follows redirects — the admin token must not be
-// forwarded anywhere but plex.tv.
+// forwarded anywhere but plex.tv. The TV client sends through the proxy
+// NewClient was given, unless TVClient replaces it.
 func (c *Client) SharedUserTokens(ctx context.Context, machineIdentifier string) ([]SharedServerXML, error) {
-	var opts []plexapi.TVOption
+	opt := plexapi.WithTVProxy(c.proxy)
 	if c.TVClient != nil {
-		opts = append(opts, plexapi.WithTVHTTPClient(c.TVClient))
+		opt = plexapi.WithTVHTTPClient(c.TVClient)
 	}
-	tv := plexapi.NewTV(c.Token(), opts...)
+	tv, err := plexapi.NewTV(c.Token(), opt)
+	if err != nil {
+		return nil, err
+	}
 	return tv.SharedServers(ctx, machineIdentifier)
 }

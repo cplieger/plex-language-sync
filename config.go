@@ -10,11 +10,14 @@ package main
 import (
 	"cmp"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/cplieger/go/envx/v3"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx"
@@ -51,6 +54,7 @@ const (
 // ---------------------------------------------------------------------------
 
 type config struct {
+	proxy             func(*http.Request) (*url.URL, error) // from HTTP_PROXY, HTTPS_PROXY, NO_PROXY; nil dials direct
 	plexURL           string
 	plexToken         masked.Secret
 	updateLevel       string // "show" or "season"
@@ -70,16 +74,18 @@ type config struct {
 }
 
 // loadConfig reads environment variables into a config value, applying
-// the defaults and validation rules. On missing required vars it emits
-// slog.Error and terminates the process via os.Exit(1).
+// the defaults and validation rules. On missing required vars or a
+// malformed proxy setting it emits slog.Error and terminates the process
+// via os.Exit(1).
 func loadConfig() config {
 	// Install the configured handler BEFORE the first envx read so a
 	// malformed value warns through it rather than Go's pre-setup default
-	// logger. The required settings are read at this INFO level, before
-	// LOG_LEVEL applies, so no threshold can hide their refusal.
+	// logger. The required settings and the proxy are read at this INFO
+	// level, before LOG_LEVEL applies, so no threshold can hide their refusal.
 	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo})
 	plexURL := requireEnv("PLEX_URL").Reveal()
 	plexToken := requireEnv("PLEX_TOKEN")
+	proxy := loadProxy()
 	rawLevel := envx.String("LOG_LEVEL")
 	logLevel, recognized := slogx.ParseLevel(rawLevel, slog.LevelInfo)
 	if !recognized {
@@ -89,6 +95,7 @@ func loadConfig() config {
 	levelVar.Set(logLevel)
 
 	cfg := config{
+		proxy:            proxy,
 		plexURL:          plexURL,
 		plexToken:        plexToken,
 		updateLevel:      cmp.Or(envx.String("UPDATE_LEVEL"), defaultUpdateLevel),
@@ -199,6 +206,17 @@ func requireEnv(key envx.Key) masked.Secret {
 		os.Exit(1)
 	}
 	return masked.NewSecret(v)
+}
+
+// loadProxy reads the outbound proxy and exits on a refusal, whose text
+// envx.Proxy owns.
+func loadProxy() func(*http.Request) (*url.URL, error) {
+	proxy, err := envx.Proxy(httpclient.ProxyFunc)
+	if err != nil {
+		slog.Error("invalid proxy setting", "error", err)
+		os.Exit(1)
+	}
+	return proxy
 }
 
 // loadBool reads a boolean setting through envx.BoolStrict, whose error names

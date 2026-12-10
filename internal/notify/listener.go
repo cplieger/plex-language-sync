@@ -58,8 +58,8 @@ type Handler interface {
 
 // PlexClient is the part of a Plex client the Listener needs, satisfied by
 // *plex.Client. BaseTransport supplies the hardened base transport (CA trust
-// included, retry wrapper excluded) for the WebSocket upgrade; nil means a
-// DefaultTransport clone. RedirectPolicy supplies the client's redirect
+// and proxy included, retry wrapper excluded) for the WebSocket upgrade; nil
+// means a direct DefaultTransport clone. RedirectPolicy supplies the client's redirect
 // policy without exposing its *http.Client; nil means net/http's default.
 type PlexClient interface {
 	BaseURL() *url.URL
@@ -391,10 +391,12 @@ func dialError(err error) error {
 
 // dialClient returns the HTTP client for the websocket upgrade. It starts
 // from the Plex client's BaseTransport, an independent clone carrying the
-// configured CA trust and header timeout without the retry round-tripper, so
-// a pinned CA is kept and the shared client is never mutated. A nil
-// BaseTransport (a test fixture owning its http.Client) falls back to a
-// DefaultTransport clone. The dialer adds 30s TCP keepalive either way.
+// configured CA trust, proxy and header timeout without the retry
+// round-tripper, so the upgrade goes through the same proxy and pinned CA as
+// every other Plex request and the shared client is never mutated. A nil
+// BaseTransport (a test fixture owning its http.Client) falls back to
+// httpclient's DefaultTransport clone, which dials direct. The dialer adds
+// 30s TCP keepalive either way.
 func (l *Listener) dialClient() *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   30 * time.Second,
@@ -402,27 +404,17 @@ func (l *Listener) dialClient() *http.Client {
 	}
 	t := l.client.BaseTransport()
 	if t == nil {
-		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-			t = dt.Clone()
-		} else {
-			// Unreachable in practice (stdlib guarantees DefaultTransport is
-			// *http.Transport); explicit fallback avoids the //nolint:errcheck.
-			t = &http.Transport{}
+		var err error
+		if t, err = httpclient.CloneDefaultTransport(); err != nil {
+			panic(err)
 		}
 	}
 	t.DialContext = dialer.DialContext
-	// Bound the WebSocket upgrade handshake. net.Dialer.Timeout above
-	// bounds only the TCP connect; ResponseHeaderTimeout / TLSHandshakeTimeout
-	// are zero on a bare DefaultTransport-fallback clone, and websocket.Dial
-	// gets the parent ctx (no per-attempt deadline), so a peer that accepts
-	// the socket but stalls the HTTP 101 upgrade response would hang the
-	// dial indefinitely. BaseTransport already carries both bounds; the
-	// guards below only harden the fallback path.
+	// Bound the upgrade's response header: websocket.Dial gets the parent
+	// ctx, so a peer that stalls the 101 would hang it, and the fallback
+	// clone sets no ResponseHeaderTimeout.
 	if t.ResponseHeaderTimeout == 0 {
 		t.ResponseHeaderTimeout = 30 * time.Second
-	}
-	if t.TLSHandshakeTimeout == 0 {
-		t.TLSHandshakeTimeout = 10 * time.Second
 	}
 	return &http.Client{
 		Transport: t,
