@@ -68,6 +68,12 @@ With `PLEX_CA_CERT_PATH` set, the app still checks the certificate, and trusts o
 
 A plain `http://` address to another machine works, but the app logs a warning at start, because your Plex token then crosses the network unencrypted.
 
+## Sending through a proxy
+
+Set `HTTPS_PROXY` to the proxy's address, such as `http://proxy.lan:3128`, to send the app's `https://` requests through it, and `HTTP_PROXY` for `http://` ones. They cover every request the app makes: Plex at `PLEX_URL`, its notification listener, and plex.tv for the users you shared the server with. `NO_PROXY` lists the hosts, domains such as `.lan`, or networks such as `192.0.2.0/24` that skip the proxy, comma-separated. `localhost` and loopback addresses never use a proxy. Each lowercase form, such as `https_proxy`, wins over its uppercase one. Unset, the app connects direct.
+
+The app reads these once at start. A proxy needs a scheme, `http://` or `https://`, a host and an optional port, and no path, query or fragment. A user and password before the host, as in `http://user:password@proxy.lan:3128`, are sent to the proxy. A malformed value stops the start with `invalid proxy setting`, naming the variables you set and the reason, but never the value, which can hold that password.
+
 ## What is kept in `/config`
 
 | File | Holds |

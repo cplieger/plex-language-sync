@@ -195,7 +195,7 @@ func (f *fakePlexClient) RedirectPolicy() func(*http.Request, []*http.Request) e
 
 // BaseTransport returns nil: the fake owns its http.Client (like any
 // WithHTTPClient-built plexapi client), so dialClient exercises its
-// DefaultTransport-clone fallback path.
+// direct DefaultTransport-clone fallback path.
 func (*fakePlexClient) BaseTransport() *http.Transport { return nil }
 
 // TestNewListener_UsesProvidedConfig confirms the Config shrinkage
@@ -555,6 +555,61 @@ func TestConnectAndListen_PinnedCAHandshake(t *testing.T) {
 	}
 	if handshakeAt.IsZero() {
 		t.Error("handshakeAt is zero, want the post-handshake instant")
+	}
+}
+
+// The WebSocket upgrade goes through the proxy plex.NewClient was given.
+func TestConnectAndListen_DialsThroughTheProxy(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var got string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = r.Host + r.URL.Path
+		mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer proxy.Close()
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := plex.NewClient(plex.Options{
+		ServerURL: "http://plex.example:32400",
+		Token:     masked.NewSecret("test-token"),
+		Proxy:     http.ProxyURL(proxyURL),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	l := NewListener(client, DefaultConfig())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	if connected, _, _ := l.connectAndListen(ctx, &fakeHandler{}, time.Time{}); connected {
+		t.Fatal("handshake through a refusing proxy succeeded")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := "plex.example:32400/:/websockets/notifications"; got != want {
+		t.Errorf("proxy saw %q, want %q", got, want)
+	}
+}
+
+// The fallback dial transport reads no proxy from the environment: the app
+// passes its proxy through the Plex client or none is used.
+func TestDialClient_FallbackIgnoresProxyEnvironment(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://proxy.example:3128")
+	t.Setenv("HTTPS_PROXY", "http://proxy.example:3128")
+	base, _ := url.Parse("http://plex.example:32400")
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, DefaultConfig())
+	tr, ok := l.dialClient().Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("dial transport is %T, want *http.Transport", l.dialClient().Transport)
+	}
+	if tr.Proxy != nil {
+		t.Error("fallback dial transport has a proxy, want direct")
 	}
 }
 

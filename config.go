@@ -10,11 +10,14 @@ package main
 import (
 	"cmp"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/cplieger/go/envx/v3"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx"
@@ -51,6 +54,7 @@ const (
 // ---------------------------------------------------------------------------
 
 type config struct {
+	proxy             func(*http.Request) (*url.URL, error) // from HTTP_PROXY, HTTPS_PROXY, NO_PROXY; nil dials direct
 	plexURL           string
 	plexToken         masked.Secret
 	updateLevel       string // "show" or "season"
@@ -70,8 +74,9 @@ type config struct {
 }
 
 // loadConfig reads environment variables into a config value, applying
-// the defaults and validation rules. On missing required vars it emits
-// slog.Error and terminates the process via os.Exit(1).
+// the defaults and validation rules. On missing required vars or a
+// malformed proxy setting it emits slog.Error and terminates the process
+// via os.Exit(1).
 func loadConfig() config {
 	// Install the configured handler BEFORE the first envx read so a
 	// malformed value warns through it rather than Go's pre-setup default
@@ -89,6 +94,7 @@ func loadConfig() config {
 	levelVar.Set(logLevel)
 
 	cfg := config{
+		proxy:            loadProxy(),
 		plexURL:          plexURL,
 		plexToken:        plexToken,
 		updateLevel:      cmp.Or(envx.String("UPDATE_LEVEL"), defaultUpdateLevel),
@@ -199,6 +205,18 @@ func requireEnv(key envx.Key) masked.Secret {
 		os.Exit(1)
 	}
 	return masked.NewSecret(v)
+}
+
+// loadProxy reads HTTP_PROXY, HTTPS_PROXY and NO_PROXY, lowercase forms
+// first, and exits on a malformed value. envx's error names the key and the
+// reason, never the value, whose userinfo can hold the proxy's password.
+func loadProxy() func(*http.Request) (*url.URL, error) {
+	proxy, err := envx.Proxy(httpclient.ProxyFunc)
+	if err != nil {
+		slog.Error("invalid proxy setting", "error", err)
+		os.Exit(1)
+	}
+	return proxy
 }
 
 // loadBool reads a boolean setting through envx.BoolStrict, whose error names
