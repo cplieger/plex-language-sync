@@ -1,13 +1,13 @@
-# Recommended LogQL alert rules for plex-language-sync. Ship the container's
-# logs to Loki and load this file into its ruler, with LOG_LEVEL at info or
-# debug, since the rules read INFO lines. This is the alternative to
-# alerts/promql.yaml: load one, not both. PlexLanguageSyncErrorLog is only
-# here, and PlexLanguageSyncDown and PlexLanguageSyncWebSocketDown only there.
-# Each side's alerts cover the other side's causes.
-# The deadman's 50h window fits the default 24h DEEP_SCAN_INTERVAL. For
-# another interval, set it to two intervals plus 2h. With the scan off, drop it.
-# Thresholds and severity labels are starting points. Change the container
-# selector to the label your log collector sets, such as job or service.
+# Recommended LogQL alert rules for plex-language-sync, for Loki's ruler over
+# the container's logs, with LOG_LEVEL at info or debug for the INFO lines they
+# read. Load this or alerts/promql.yaml, not both. PlexLanguageSyncErrorLog is
+# only here, and PlexLanguageSyncDown and PlexLanguageSyncWebSocketDown, only
+# there, cover its causes. Here it covers a restart loop and a WebSocket that
+# will not reconnect. A clean stop logs nothing, so only the two Stalled
+# deadmans notice it. The deep scan deadman's 50h window fits the default 24h
+# DEEP_SCAN_INTERVAL: for another, set two intervals plus 2h, and with the scan
+# off, drop it. Thresholds and severity labels are starting points. Change the
+# container selector to your log collector's label, such as job or service.
 groups:
   - name: plex-language-sync
     rules:
