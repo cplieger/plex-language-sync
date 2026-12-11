@@ -1,13 +1,13 @@
 # Monitoring and alerts
 
-This page describes the metrics, log lines, alert rules and Grafana dashboard of plex-language-sync, and what its healthcheck proves. Read it when you want to be told that the app has stopped doing its job. The app serves a metrics page when you turn it on, and ships metric alert rules and a dashboard for it. If you run Loki and no metric store, a log rule file gives you the deep scan and user attribution alerts, and one on the app's ERROR lines.
+This page describes the metrics, log lines, alert rules and Grafana dashboard of plex-language-sync, and what its healthcheck proves. Read it when you want to be told that the app has stopped doing its job. The app serves a metrics page when you turn it on, and ships metric alert rules and a dashboard for it. If you run Loki and no metric store, a log rule file gives you the deep scan, token refresh, user attribution and cache save alerts, and one on the app's ERROR lines.
 
 ## What you get
 
 | You run | You get | You set up |
 | --- | --- | --- |
-| Prometheus, Mimir or VictoriaMetrics, with Alertmanager | The five metric alerts, `up` and the [dashboard](#dashboard) | `METRICS_LISTEN_ADDR`, a scrape job named `plex-language-sync`, and [`alerts/promql.yaml`](../alerts/promql.yaml) on your ruler |
-| Loki and Alertmanager, no metric store | The three log alerts | [`alerts/logql.yaml`](../alerts/logql.yaml) on Loki's ruler, with `LOG_LEVEL` at `info` |
+| Prometheus, Mimir or VictoriaMetrics, with Alertmanager | The six metric alerts, `up` and the [dashboard](#dashboard) | `METRICS_LISTEN_ADDR`, a scrape job named `plex-language-sync`, and [`alerts/promql.yaml`](../alerts/promql.yaml) on your ruler |
+| Loki and Alertmanager, no metric store | The five log alerts | [`alerts/logql.yaml`](../alerts/logql.yaml) on Loki's ruler, with `LOG_LEVEL` at `info` |
 | Grafana-managed alerting only | The same rules, imported into Grafana | A Prometheus or Loki data source, and the rules |
 | Docker or Unraid only | Docker health, which notifies nobody on its own | An uptime prober on `/healthz`, or something that watches Docker health |
 
@@ -51,13 +51,13 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 
 ERROR lines are kept for four failures that need you. A bad setting and a `/config` folder the app cannot write to stop the start. The other two are a WebSocket connection that keeps failing to reconnect and a cache save that failed on shutdown.
 
-The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled` and the `level=ERROR` lines. The deep scan and token refresh lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
+The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `cache save on shutdown failed` and the `level=ERROR` lines. The deep scan and token refresh lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
 
 ## Alerting
 
 Load [`alerts/promql.yaml`](../alerts/promql.yaml) into your Prometheus-compatible ruler, or [`alerts/logql.yaml`](../alerts/logql.yaml) into Loki's ruler. Load one, not both, or each alert arrives twice under the same name. [Loading metric alert rules](https://github.com/cplieger/docs/blob/main/docs/monitoring.md#loading-metric-alert-rules) and [Loading an app's alert rules](https://github.com/cplieger/docs/blob/main/docs/monitoring.md#loading-an-apps-alert-rules) show how.
 
-`PlexLanguageSyncErrorLog` exists only in `alerts/logql.yaml`. In `alerts/promql.yaml`, `PlexLanguageSyncDown` and `PlexLanguageSyncWebSocketDown` cover its causes. `PlexLanguageSyncDown` and `PlexLanguageSyncCacheSaveFailed` exist only in `alerts/promql.yaml`, because a stopped process and a failed save during a deep scan leave no line a log rule reads.
+`PlexLanguageSyncErrorLog` exists only in `alerts/logql.yaml`. In `alerts/promql.yaml`, `PlexLanguageSyncDown` and `PlexLanguageSyncWebSocketDown` cover its causes. Those two exist only in `alerts/promql.yaml`. In `alerts/logql.yaml`, `PlexLanguageSyncErrorLog` covers a container in a restart loop and a WebSocket that will not reconnect. A container that stopped cleanly writes no line, so only `PlexLanguageSyncTokenRefreshStalled` and `PlexLanguageSyncDeepScanStalled` notice it, about 24 hours 45 minutes and 51 hours later, each window plus its `for:`.
 
 | Alert | File | Fires when | Severity |
 | --- | --- | --- | --- |
@@ -66,7 +66,7 @@ Load [`alerts/promql.yaml`](../alerts/promql.yaml) into your Prometheus-compatib
 | `PlexLanguageSyncWebSocketDown` | `promql.yaml` | the Plex notification stream has been down for 10 minutes | warning |
 | `PlexLanguageSyncResolutionStalled` | both | no playback is being attributed to any user | warning |
 | `PlexLanguageSyncTokenRefreshStalled` | both | plex.tv has not returned the shared users' tokens in two 12-hour refreshes | warning |
-| `PlexLanguageSyncCacheSaveFailed` | `promql.yaml` | a save to `/config` failed in the last hour | warning |
+| `PlexLanguageSyncCacheSaveFailed` | both | a save to `/config` failed in the last hour | warning |
 | `PlexLanguageSyncErrorLog` | `logql.yaml` | 3 or more ERROR lines in 15 minutes, such as a token Plex rejects or a WebSocket that will not reconnect | warning |
 
 Each rule's description in its file says what to check first when it fires. Notes on each rule:
@@ -82,7 +82,7 @@ Each rule's description in its file says what to check first when it fires. Note
 - One failed refresh, a short plex.tv outage, never fires it: the window is two refreshes, 24 hours, plus 15 minutes, and the alert waits 15 more under its `for:`. In `alerts/promql.yaml` the rule reads the deadline from the metrics. In `alerts/logql.yaml` the window is a fixed 24 hours and 30 minutes since the last `shared user tokens refreshed` line.
 - The log rule cannot tell a stalled refresh from a container that never started or a log pipeline that stopped shipping this stream.
 - `PlexLanguageSyncErrorLog` counts ERROR lines. A fatal setting is a bad `PLEX_TOKEN`, a URL that points at another server, a TLS failure on an `https://` `PLEX_URL`, an unusable `METRICS_LISTEN_ADDR`, a malformed `HTTP_PROXY` or `HTTPS_PROXY`, or a `/config` folder the container cannot write. A Plex server error that repeats, such as 501, is fatal too. The app logs it and exits, so the container restarts in a loop. An unreachable Plex at start is not an ERROR, because the app retries at WARN. In `alerts/logql.yaml` this rule is what reports a container that is up and failing, and in `alerts/promql.yaml` `PlexLanguageSyncWebSocketDown` does.
-- A cache save that failed on shutdown logs one ERROR, which alone does not fire `PlexLanguageSyncErrorLog`. `PlexLanguageSyncCacheSaveFailed` counts the saves that fail while the app runs.
+- `PlexLanguageSyncCacheSaveFailed` fires for an hour after a save to `/config` fails. In `alerts/promql.yaml` it counts the saves that fail while the app runs, at the end of a deep scan. A save that fails at shutdown ends before a scrape reads the count, so only `alerts/logql.yaml` reports it: the log rule reads the `cache save failed` WARN of a deep scan and the `cache save on shutdown failed` ERROR. That ERROR alone does not fire `PlexLanguageSyncErrorLog`.
 - `PlexLanguageSyncResolutionStalled` follows the app's own stall. The app finds the viewer by matching each playback notification with the server's active sessions. It skips an event it cannot attribute rather than save a language choice under the wrong user. With `cause=sessions_unreadable`, the session list could not be read for 20 events in a row. With `cause=all_clients_absent`, the list was read every time but 5 different client and item pairs were missing from it, and the log's `absent_pairs` field carries that count.
 - Repetition alone never fires `PlexLanguageSyncResolutionStalled`, and a paused client never counts toward it. Three normal cases look like a missing session. Plex announces playback a few seconds before the session can be read. An idle web client keeps announcing a finished item while its tab stays open. A client whose session Plex removed keeps announcing it as paused. Individual skips log at DEBUG.
 - The metric rule holds until playback is attributed again. The log rule holds for 6 hours after the stall line and does not follow recovery, so check for a later `play event: user resolution recovered` line.
@@ -126,7 +126,7 @@ Docker marks the container unhealthy after 3 failures, and allows 15 seconds aft
 | You run | A dead app | A wedged app |
 | --- | --- | --- |
 | Prometheus with this app's rules | `PlexLanguageSyncDown` | `PlexLanguageSyncDeepScanStalled` for the deep scan, and `PlexLanguageSyncWebSocketDown` for a Plex listener stuck while disconnected. For one stuck while connected, an uptime prober on `/healthz` |
-| Loki only | `PlexLanguageSyncErrorLog` for a restart loop, and `PlexLanguageSyncDeepScanStalled` once 50 hours pass with no complete deep scan | `PlexLanguageSyncDeepScanStalled` for the deep scan. For the Plex listener, something that watches Docker health |
+| Loki only | `PlexLanguageSyncErrorLog` for a restart loop, `PlexLanguageSyncTokenRefreshStalled` about 24 hours 45 minutes after the last token refresh, and `PlexLanguageSyncDeepScanStalled` about 51 hours after the last complete deep scan | `PlexLanguageSyncDeepScanStalled` for the deep scan. For the Plex listener, something that watches Docker health |
 | Docker or Unraid only | an uptime prober on `/healthz`, or something that watches Docker health | the same |
 
 **Probing from outside.** Check `GET http://<host>:<port>/healthz` and pass on status 200 only. Do not match the body. Use a 5-second timeout, check every 60 seconds, alert after 3 failures, and wait 15 seconds after a first start. A Kubernetes liveness probe that must ignore readiness uses a `tcpSocket` probe on the port. With `METRICS_LISTEN_ADDR` unset, the app opens no port, so nothing outside the container can probe it. Watch Docker health, or set `METRICS_LISTEN_ADDR` and probe its `/healthz`.

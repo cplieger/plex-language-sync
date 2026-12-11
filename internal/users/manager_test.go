@@ -213,31 +213,6 @@ func TestManager_ConcurrentClientForUser_TokenRotation(t *testing.T) {
 
 // --- refreshTokens + retry loop tests ---
 
-// roundTripFunc adapts a function to http.RoundTripper for redirecting
-// plex.tv API calls to a local httptest server.
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
-// plexTVClientFor builds the plex.tv override client that redirects
-// shared-server lookups at the given test server. It is passed to the client
-// under test (plex.Client.TVClient) rather than swapped into a package
-// global, so it imposes no serialization of its own: the tests using it run
-// t.Parallel() unless they have a separate reason not to (a global slog swap, a
-// wall-clock budget), each stated at the test.
-func plexTVClientFor(srv *httptest.Server) *http.Client {
-	return &http.Client{
-		Timeout: 5 * time.Second,
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			req.URL.Scheme = "http"
-			req.URL.Host = srv.Listener.Addr().String()
-			return http.DefaultTransport.RoundTrip(req)
-		}),
-	}
-}
-
 func TestRefreshTokens_HappyPath(t *testing.T) {
 	t.Parallel()
 
@@ -253,7 +228,7 @@ func TestRefreshTokens_HappyPath(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	fc := fakeapi.NewCache()
 	m := NewManager(fc, nil)
@@ -286,7 +261,7 @@ func TestManager_NameSanitizesAccountNames(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	m := NewManager(fakeapi.NewCache(), nil)
 	m.Init(&plex.User{ID: "1", Name: "admin\r\nlevel=ERROR"})
@@ -319,7 +294,7 @@ func TestRefreshTokens_EvictsRevokedUsers(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	fc := fakeapi.NewCache()
 	fc.SetUserTokens(map[string]string{"100": "old-token-100", "200": "token-200"})
@@ -366,7 +341,7 @@ func TestRefreshTokens_APIFailureKeepsExistingState(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	fc := fakeapi.NewCache()
 	fc.SetUserTokens(map[string]string{"100": "existing-token"})
@@ -398,7 +373,7 @@ func TestRefreshTokens_SkipsEmptyUserIDOrToken(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	fc := fakeapi.NewCache()
 	m := NewManager(fc, nil)
@@ -428,7 +403,7 @@ func TestInitialRefreshWithRetry_cached_users_short_circuit(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	fc := fakeapi.NewCache()
 	fc.SetUserTokens(map[string]string{"100": "cached-token"})
@@ -462,7 +437,7 @@ func TestInitialRefreshWithRetry_success_on_second_attempt(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	m := NewManager(fakeapi.NewCache(), nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
@@ -488,7 +463,7 @@ func TestInitialRefreshWithRetry_gives_up_after_max_attempts(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	m := NewManager(fakeapi.NewCache(), nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
@@ -515,7 +490,7 @@ func TestInitialRefreshWithRetry_context_cancellation(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	m := NewManager(fakeapi.NewCache(), nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
@@ -739,7 +714,7 @@ func TestRefreshTokens_SkipsAdminIDInSharedList(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	fc := fakeapi.NewCache()
 	m := NewManager(fc, nil)
@@ -810,7 +785,7 @@ func TestRefreshTokens_LogsPrunedUsersAudit(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	fc := fakeapi.NewCache()
 	fc.SetUserTokens(map[string]string{"100": "old-token-100", "200": "token-200"})
@@ -849,7 +824,7 @@ func TestRefreshTokens_PrunedUserIDsSanitizedInLog(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
 	fc := fakeapi.NewCache()
 	fc.SetUserTokens(map[string]string{"100": "old-token-100", hostile: "token-200"})
@@ -881,7 +856,7 @@ func TestSharedUsersGaugeFollowsTheSharedMap(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 	fc := fakeapi.NewCache()
 	fc.SetUserTokens(map[string]string{"100": "token-100"})
 	metrics := obs.New("test")
