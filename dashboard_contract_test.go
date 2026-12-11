@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cplieger/go/apptest/alertrules"
 	"github.com/cplieger/plex-language-sync/internal/obs"
-	"github.com/cplieger/plex-language-sync/internal/testsupport/alertrules"
 )
 
 const dashboardFile = "grafana-dashboard.json"

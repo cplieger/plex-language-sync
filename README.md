@@ -121,7 +121,7 @@ When Plex is unreachable at start, the app keeps retrying instead of exiting, so
 
 ## Monitoring
 
-plex-language-sync serves Prometheus metrics when you set `METRICS_LISTEN_ADDR`, and opens a port only then. Five alert rules ship in [`alerts/promql.yaml`](alerts/promql.yaml), and [`grafana-dashboard.json`](grafana-dashboard.json) is a dashboard for Grafana 13.2 or newer. Without a metric store, load the three Loki rules in [`alerts/logql.yaml`](alerts/logql.yaml) instead, with `LOG_LEVEL` at `info`. [Knowing the app is alive](docs/monitoring.md#knowing-the-app-is-alive) says what the Docker healthcheck proves and who is told. [Monitoring and alerts](docs/monitoring.md) lists the metrics, the dashboard, the log lines and the rules.
+plex-language-sync serves Prometheus metrics when you set `METRICS_LISTEN_ADDR`, and opens a port only then. Six alert rules ship in [`alerts/promql.yaml`](alerts/promql.yaml), and [`grafana-dashboard.json`](grafana-dashboard.json) is a dashboard for Grafana 13.2 or newer. Without a metric store, load the five Loki rules in [`alerts/logql.yaml`](alerts/logql.yaml) instead, with `LOG_LEVEL` at `info`. [Knowing the app is alive](docs/monitoring.md#knowing-the-app-is-alive) says what the Docker healthcheck proves and who is told. [Monitoring and alerts](docs/monitoring.md) lists the metrics, the dashboard, the log lines and the rules.
 
 ## Documentation
 

@@ -2,8 +2,9 @@
 # Mimir or vmalert ruler. They need METRICS_LISTEN_ADDR set and a scrape job
 # named plex-language-sync. This file is the alternative to alerts/logql.yaml:
 # load one of the two, not both, or each fault pages twice.
-# PlexLanguageSyncErrorLog exists only in alerts/logql.yaml. Here
-# PlexLanguageSyncDown and PlexLanguageSyncWebSocketDown cover its causes.
+# PlexLanguageSyncErrorLog is only in alerts/logql.yaml, and
+# PlexLanguageSyncDown and PlexLanguageSyncWebSocketDown only here. Each side's
+# alerts cover the other side's causes.
 # The deep scan alert reads DEEP_SCAN_INTERVAL from the metrics, so it needs no
 # editing and stays silent with the scan off. Thresholds and severity labels
 # are starting points.

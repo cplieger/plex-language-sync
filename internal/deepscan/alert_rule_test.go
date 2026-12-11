@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cplieger/go/apptest/alertrules"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/plex-language-sync/internal/testsupport/alertrules"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 )
 
@@ -32,9 +32,6 @@ func passLog(t *testing.T, plx plexReader) []string {
 // pass leaves its window unswept, so it must not count as a heartbeat. Not
 // parallel: it swaps the process-global default logger.
 func TestDeepScanStalledRuleMatchesCompletePassesOnly(t *testing.T) {
-	rules := alertrules.Load(t, "../../alerts/logql.yaml")
-	filters := alertrules.LineFilters(t, alertrules.Expr(t, rules, "PlexLanguageSyncDeepScanStalled"))
-
 	tests := []struct {
 		plx  plexReader
 		name string
@@ -48,12 +45,12 @@ func TestDeepScanStalledRuleMatchesCompletePassesOnly(t *testing.T) {
 			lines := passLog(t, tt.plx)
 			got := 0
 			for _, line := range lines {
-				if alertrules.Match(line, filters) {
+				if alertrules.Matches(t, "../../alerts/logql.yaml", "PlexLanguageSyncDeepScanStalled", line) {
 					got++
 				}
 			}
 			if got != tt.want {
-				t.Errorf("%d lines satisfy the deadman's filters %+v, want %d; log:\n%s", got, filters, tt.want, strings.Join(lines, "\n"))
+				t.Errorf("%d lines match the deadman, want %d; log:\n%s", got, tt.want, strings.Join(lines, "\n"))
 			}
 		})
 	}

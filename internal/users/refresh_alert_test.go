@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/apptest/alertrules"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
-	"github.com/cplieger/plex-language-sync/internal/testsupport/alertrules"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/plexclient"
@@ -41,7 +41,7 @@ func flakyTV(t *testing.T, failing *atomic.Bool) *plex.Client {
 	}))
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
-	return plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexTVClientFor(srv)})
+	return plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 }
 
 func within(got float64, from, to time.Time) bool {
@@ -105,8 +105,6 @@ func refreshLog(t *testing.T, m *Manager, client *plex.Client) []string {
 // The log rule's deadman resets only on a successful refresh. Not parallel:
 // it swaps the process-global default logger.
 func TestTokenRefreshStalledRuleMatchesSuccessesOnly(t *testing.T) {
-	rules := alertrules.Load(t, "../../alerts/logql.yaml")
-	filters := alertrules.LineFilters(t, alertrules.Expr(t, rules, "PlexLanguageSyncTokenRefreshStalled"))
 	for _, tt := range []struct {
 		name    string
 		failing bool
@@ -123,12 +121,12 @@ func TestTokenRefreshStalledRuleMatchesSuccessesOnly(t *testing.T) {
 			lines := refreshLog(t, m, flakyTV(t, &failing))
 			got := 0
 			for _, line := range lines {
-				if alertrules.Match(line, filters) {
+				if alertrules.Matches(t, "../../alerts/logql.yaml", "PlexLanguageSyncTokenRefreshStalled", line) {
 					got++
 				}
 			}
 			if got != tt.want {
-				t.Errorf("%d lines satisfy the deadman's filters %+v, want %d; log:\n%s", got, filters, tt.want, strings.Join(lines, "\n"))
+				t.Errorf("%d lines match the deadman, want %d; log:\n%s", got, tt.want, strings.Join(lines, "\n"))
 			}
 		})
 	}
