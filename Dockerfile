@@ -1,5 +1,5 @@
 # check=error=true
-FROM golang:1.27.0-alpine@sha256:7d5cbf6833f7331dafd25a2e8b9673477f559759ff8ed4ca8efabe6795ad08db AS builder
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 # GOTOOLCHAIN=auto: a Renovate dep bump requiring a newer Go downloads that toolchain
 # instead of failing the build; still reproducible because go.mod pins the
 # toolchain version. `local` would hard-fail such a build.
