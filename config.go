@@ -82,12 +82,14 @@ type config struct {
 func loadConfig() config {
 	// Install the configured handler BEFORE the first envx read so a
 	// malformed value warns through it rather than Go's pre-setup default
-	// logger. The required settings and the proxy are read at this INFO
-	// level, before LOG_LEVEL applies, so no threshold can hide their refusal.
+	// logger. The required settings, the proxy and ALLOWED_HOSTS are read at
+	// this INFO level, before LOG_LEVEL applies, so no threshold can hide their
+	// refusal or a dropped entry.
 	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo})
 	plexURL := requireEnv("PLEX_URL").Reveal()
 	plexToken := requireEnv("PLEX_TOKEN")
 	proxy := loadProxy()
+	hostPolicy := loadHostPolicy()
 	rawLevel := envx.String("LOG_LEVEL")
 	logLevel, recognized := slogx.ParseLevel(rawLevel, slog.LevelInfo)
 	if !recognized {
@@ -98,6 +100,7 @@ func loadConfig() config {
 
 	cfg := config{
 		proxy:            proxy,
+		hostPolicy:       hostPolicy,
 		plexURL:          plexURL,
 		plexToken:        plexToken,
 		updateLevel:      cmp.Or(envx.String("UPDATE_LEVEL"), defaultUpdateLevel),
@@ -112,7 +115,6 @@ func loadConfig() config {
 	cfg.keyPath = loadKeyPath()
 	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval()
 	cfg.metricsListenAddr = loadMetricsListenAddr()
-	cfg.hostPolicy = loadHostPolicy()
 
 	if v := os.Getenv("IGNORE_LABELS"); v != "" {
 		cfg.ignoreLabels = splitTrim(v)

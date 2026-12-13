@@ -425,6 +425,17 @@ func TestListenOpsAppliesAllowedHosts(t *testing.T) {
 			t.Errorf("start log = %q, want one ALLOWED_HOSTS line naming positions 1 and 2", log)
 		}
 	})
+	t.Run("LOG_LEVEL=error still logs a dropped entry", func(t *testing.T) {
+		out, stdout, err := runConfigChild(t, []string{
+			"PLEX_URL=http://plex:32400", "PLEX_TOKEN=x", "LOG_LEVEL=error", "ALLOWED_HOSTS=plex-language-sync,*.lan",
+		})
+		if err != nil {
+			t.Fatalf("loadConfig child = %v, want success; stderr %q, stdout %q", err, out, stdout)
+		}
+		if strings.Count(out, "level=WARN msg=\"ALLOWED_HOSTS entries dropped") != 1 || !strings.Contains(out, "positions=[2]") {
+			t.Errorf("stderr %q, want one ALLOWED_HOSTS warning naming position 2", out)
+		}
+	})
 }
 
 // serveAllowedHosts serves the ops listener on a free loopback port with
