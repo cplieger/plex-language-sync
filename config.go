@@ -56,14 +56,14 @@ const (
 
 type config struct {
 	proxy             func(*http.Request) (*url.URL, error) // from HTTP_PROXY, HTTPS_PROXY, NO_PROXY; nil dials direct
+	hostPolicy        *httpserver.HostPolicy                // the ops listener's Host allowlist, from ALLOWED_HOSTS
 	plexURL           string
 	plexToken         masked.Secret
 	updateLevel       string // "show" or "season"
 	updateStrategy    string // "all" or "next"
 	caCertPath        string
-	keyPath           string   // the key file that seals user tokens; absolute
-	metricsListenAddr string   // empty: no ops listener
-	allowedHosts      []string // ALLOWED_HOSTS entries for the ops listener; none answers only the container's own requests
+	keyPath           string // the key file that seals user tokens; absolute
+	metricsListenAddr string // empty: no ops listener
 	ignoreLabels      []string
 	ignoreLibraries   []string
 	schedulerInterval time.Duration // deep-analysis cadence; 0 = disabled
@@ -82,12 +82,14 @@ type config struct {
 func loadConfig() config {
 	// Install the configured handler BEFORE the first envx read so a
 	// malformed value warns through it rather than Go's pre-setup default
-	// logger. The required settings and the proxy are read at this INFO
-	// level, before LOG_LEVEL applies, so no threshold can hide their refusal.
+	// logger. The required settings, the proxy and ALLOWED_HOSTS are read at
+	// this INFO level, before LOG_LEVEL applies, so no threshold can hide their
+	// refusal or a dropped entry.
 	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo})
 	plexURL := requireEnv("PLEX_URL").Reveal()
 	plexToken := requireEnv("PLEX_TOKEN")
 	proxy := loadProxy()
+	hostPolicy := loadHostPolicy()
 	rawLevel := envx.String("LOG_LEVEL")
 	logLevel, recognized := slogx.ParseLevel(rawLevel, slog.LevelInfo)
 	if !recognized {
@@ -98,6 +100,7 @@ func loadConfig() config {
 
 	cfg := config{
 		proxy:            proxy,
+		hostPolicy:       hostPolicy,
 		plexURL:          plexURL,
 		plexToken:        plexToken,
 		updateLevel:      cmp.Or(envx.String("UPDATE_LEVEL"), defaultUpdateLevel),
@@ -112,7 +115,6 @@ func loadConfig() config {
 	cfg.keyPath = loadKeyPath()
 	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval()
 	cfg.metricsListenAddr = loadMetricsListenAddr()
-	cfg.allowedHosts = strings.Split(os.Getenv("ALLOWED_HOSTS"), ",")
 
 	if v := os.Getenv("IGNORE_LABELS"); v != "" {
 		cfg.ignoreLabels = splitTrim(v)
@@ -305,4 +307,21 @@ func loadSchedulerInterval() (interval time.Duration, enabled bool) {
 // /metrics and /healthz listener; empty means no listener and no port.
 func loadMetricsListenAddr() string {
 	return httpserver.ListenAddr(os.Getenv("METRICS_LISTEN_ADDR"), "")
+}
+
+// loadHostPolicy parses ALLOWED_HOSTS with the ops listener's loopback
+// exemption. An entry no Host can match is dropped and logged by its one-based
+// position, never its text, which can hold a credential; the other entries
+// still apply, so a broken entry never stops the start.
+func loadHostPolicy() *httpserver.HostPolicy {
+	policy, invalid := httpserver.ParseHostList(strings.Split(os.Getenv("ALLOWED_HOSTS"), ","), httpserver.WithLoopbackExempt(true))
+	if len(invalid) > 0 {
+		positions := make([]int, len(invalid))
+		for i, index := range invalid {
+			positions[i] = index + 1
+		}
+		slog.Warn("ALLOWED_HOSTS entries dropped: give a bare host name or IP address, with no scheme, path or CIDR prefix",
+			"setting", "ALLOWED_HOSTS", "positions", positions)
+	}
+	return policy
 }
