@@ -14,7 +14,7 @@ Leave it on a network that can reach the internet. On a Docker network created w
 
 The admin's Plex token is never logged and never written to `/config`. The start-up log shows it only as `configured`, and the server address too, since an address can carry a token. A token copied into another setting by mistake is not printed either: the start-up log shows `PLEX_CA_CERT_PATH` and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and `IGNORE_LABELS` and `IGNORE_LIBRARIES` only as how many entries they hold. An unreadable `PLEX_CA_CERT_PATH` or an address the app cannot listen on stops the start with an error naming the setting and the reason, never the path or the address. Set `PLEX_TOKEN_FILE` to read it from a Docker secret rather than the environment.
 
-The shared users' tokens are stored in `/config/tokens.json`, encrypted with a key derived from the admin token, so the app can restart while plex.tv is unreachable. Protect the `/config` folder like any folder that holds credentials.
+The shared users' tokens are stored in `/config/tokens.json`, sealed with AES-256-GCM under the key file at `KEY_PATH`, so the app can restart while plex.tv is unreachable. The admin token is not used for the key. The key file is in `/config/keys/` by default, so protect the `/config` folder and its backups like any folder that holds credentials. [The key file](configuration.md#the-key-file) covers where to keep it and how to back it up.
 
 A plain `http://` Plex address to another machine sends the token unencrypted, and the app logs a warning at start when you use one. [Configuration](configuration.md#connecting-to-plex-over-https) shows how to use https with your own certificate.
 
@@ -24,6 +24,7 @@ A plain `http://` Plex address to another machine sends the token unencrypted, a
 - Plex item IDs must be numeric before they go into a request URL.
 - https connections use TLS 1.2 or newer, and certificate checks are always on.
 - Each file in `/config` is written to a temporary file and renamed, so a crash never leaves half a file.
+- The key file, its lock file and its folder must belong to the container user, with no access for group or others, or the start stops.
 
 ## Hardened compose settings
 

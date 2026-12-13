@@ -109,9 +109,9 @@ func caOptions(caCertPath string) ([]plexapi.Option, error) {
 	return []plexapi.Option{plexapi.WithCACertPEM(pemBytes)}, nil
 }
 
-// caReadReason is a path-free reason for a filesafe.ReadBounded failure:
-// fs.PathError and filesafe's own errors quote the path in their text, so
-// only the errno or a fixed phrase is kept.
+// caReadReason maps a filesafe.ReadBounded failure to a fixed phrase or its
+// errno's text, so the reason holds no path whatever the error's text holds:
+// filesafe's own messages hold none, but the *fs.PathError in its chain does.
 func caReadReason(err error) string {
 	var errno syscall.Errno
 	switch {
