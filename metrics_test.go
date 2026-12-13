@@ -389,44 +389,83 @@ func TestCacheSaveFailuresCountedOnBothPaths(t *testing.T) {
 
 func TestListenOpsAppliesAllowedHosts(t *testing.T) {
 	setPlexEnv(t, "http://plex.invalid:32400")
-	t.Run("unset stores no entry", func(t *testing.T) {
-		t.Setenv("ALLOWED_HOSTS", "")
-		cfg := loadConfig()
-		if len(strings.TrimSpace(strings.Join(cfg.allowedHosts, ""))) != 0 {
-			t.Fatalf("allowedHosts = %q, want no entry", cfg.allowedHosts)
+	t.Run("loadConfig parses the setting", func(t *testing.T) {
+		t.Setenv("ALLOWED_HOSTS", "plex-language-sync, scrape.example")
+		if got := loadConfig().hostPolicy.Size(); got != 2 {
+			t.Errorf("ALLOWED_HOSTS lists %d hosts, want 2", got)
 		}
 	})
-	t.Run("a listed Host is served and another is refused", func(t *testing.T) {
-		t.Setenv("ALLOWED_HOSTS", "plex-language-sync")
-		cfg := loadConfig()
-		cfg.metricsListenAddr = "127.0.0.1:0"
-		ctx, cancel := context.WithCancel(t.Context())
-		ops, err := listenOps(ctx, &cfg, obs.New("test"), newTestLiveness(t))
+	t.Run("unset serves only the container's own requests", func(t *testing.T) {
+		addr, log := serveAllowedHosts(t, "")
+		wantHostStatus(t, addr, map[string]int{"": http.StatusOK, "plex-language-sync": http.StatusForbidden})
+		if strings.Contains(log, "ALLOWED_HOSTS") {
+			t.Errorf("start log = %q, want no ALLOWED_HOSTS line", log)
+		}
+	})
+	t.Run("a listed Host is served on any port and another is refused", func(t *testing.T) {
+		addr, _ := serveAllowedHosts(t, "plex-language-sync,192.0.2.10")
+		wantHostStatus(t, addr, map[string]int{
+			"plex-language-sync": http.StatusOK, "plex-language-sync:9471": http.StatusOK,
+			"192.0.2.10:9471": http.StatusOK, "attacker.example": http.StatusForbidden,
+		})
+	})
+	t.Run("a malformed entry is dropped and logged once by position", func(t *testing.T) {
+		addr, log := serveAllowedHosts(t, "plex-language-sync, https://sentinel-bad-entry ,192.0.2.10")
+		wantHostStatus(t, addr, map[string]int{
+			"plex-language-sync": http.StatusOK, "192.0.2.10": http.StatusOK, "attacker.example": http.StatusForbidden,
+		})
+		if strings.Count(log, "ALLOWED_HOSTS entries dropped") != 1 || !strings.Contains(log, "positions=[2]") || strings.Contains(log, "sentinel-bad-entry") {
+			t.Errorf("start log = %q, want one ALLOWED_HOSTS line naming position 2 without the entry's text", log)
+		}
+	})
+	t.Run("only malformed entries behave as unset", func(t *testing.T) {
+		addr, log := serveAllowedHosts(t, "https://plex-language-sync,192.0.2.0/24")
+		wantHostStatus(t, addr, map[string]int{"": http.StatusOK, "plex-language-sync": http.StatusForbidden, "192.0.2.10": http.StatusForbidden})
+		if strings.Count(log, "ALLOWED_HOSTS entries dropped") != 1 || !strings.Contains(log, "positions=\"[1 2]\"") {
+			t.Errorf("start log = %q, want one ALLOWED_HOSTS line naming positions 1 and 2", log)
+		}
+	})
+}
+
+// serveAllowedHosts serves the ops listener on a free loopback port with
+// ALLOWED_HOSTS set to allowed, and returns its address and what loading the
+// setting logged.
+func serveAllowedHosts(t *testing.T, allowed string) (addr, log string) {
+	t.Helper()
+	buf := captureLogs(t, slog.LevelInfo)
+	t.Setenv("ALLOWED_HOSTS", allowed)
+	cfg := config{metricsListenAddr: "127.0.0.1:0", hostPolicy: loadHostPolicy()}
+	log = buf.String()
+	ctx, cancel := context.WithCancel(t.Context())
+	ops, err := listenOps(ctx, &cfg, obs.New("test"), newTestLiveness(t))
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	done := serveOps(ctx, ops)
+	t.Cleanup(func() { cancel(); <-done })
+	return ops.Addr().String(), log
+}
+
+// wantHostStatus requests /metrics at addr with each Host, "" for the address
+// itself, and requires its status.
+func wantHostStatus(t *testing.T, addr string, want map[string]int) {
+	t.Helper()
+	for host, status := range want {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/metrics", http.NoBody)
 		if err != nil {
-			cancel()
 			t.Fatal(err)
 		}
-		done := serveOps(ctx, ops)
-		t.Cleanup(func() { cancel(); <-done })
-		for host, want := range map[string]int{"plex-language-sync:9471": http.StatusOK, "attacker.example": http.StatusForbidden} {
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ops.Addr().String()+"/metrics", http.NoBody)
+		if host != "" {
 			req.Host = host
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = resp.Body.Close()
-			if resp.StatusCode != want {
-				t.Errorf("Host %q = %d, want %d", host, resp.StatusCode, want)
-			}
 		}
-	})
-	t.Run("a malformed entry stops the start naming the setting", func(t *testing.T) {
-		t.Setenv("ALLOWED_HOSTS", "https://bad")
-		cfg := loadConfig()
-		cfg.metricsListenAddr = "127.0.0.1:0"
-		if _, err := listenOps(t.Context(), &cfg, obs.New("test"), newTestLiveness(t)); err == nil || !strings.Contains(err.Error(), "ALLOWED_HOSTS") {
-			t.Errorf("listenOps = %v, want an error naming ALLOWED_HOSTS", err)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
+		_ = resp.Body.Close()
+		if resp.StatusCode != status {
+			t.Errorf("Host %q = %d, want %d", host, resp.StatusCode, status)
+		}
+	}
 }

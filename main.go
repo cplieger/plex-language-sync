@@ -318,17 +318,16 @@ func seedDeepScan(m *obs.Metrics, stamp *scheduler.Stamp, gap time.Duration, sta
 }
 
 // listenOps binds the opt-in ops listener before any work, so a bad address
-// or host list stops the container at once instead of leaving it running with
-// no page. An empty METRICS_LISTEN_ADDR opens nothing.
+// stops the container at once instead of leaving it running with no page. An
+// empty METRICS_LISTEN_ADDR opens nothing.
 func listenOps(ctx context.Context, cfg *config, m *obs.Metrics, live *liveness) (*httpserver.Ops, error) {
 	ops, err := httpserver.ListenOps(ctx, httpserver.OpsConfig{
-		Metrics:      m.Handler(),
-		Healthz:      newHealthz(live),
-		Readyz:       live.readyz(),
-		Setting:      "METRICS_LISTEN_ADDR",
-		Addr:         cfg.metricsListenAddr,
-		HostsSetting: "ALLOWED_HOSTS",
-		Hosts:        cfg.allowedHosts,
+		Metrics:    m.Handler(),
+		Healthz:    newHealthz(live),
+		Readyz:     live.readyz(),
+		Setting:    "METRICS_LISTEN_ADDR",
+		Addr:       cfg.metricsListenAddr,
+		HostPolicy: func() *httpserver.HostPolicy { return cfg.hostPolicy },
 	})
 	if reason, ok := bindReason(err); ok {
 		return nil, fmt.Errorf("cannot listen on METRICS_LISTEN_ADDR: %s", reason)
