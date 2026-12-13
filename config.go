@@ -63,7 +63,7 @@ type config struct {
 	caCertPath        string
 	keyPath           string   // the key file that seals user tokens; absolute
 	metricsListenAddr string   // empty: no ops listener
-	allowedHosts      []string // ALLOWED_HOSTS entries for the ops listener; none serves every Host
+	allowedHosts      []string // ALLOWED_HOSTS entries for the ops listener; none answers only the container's own requests
 	ignoreLabels      []string
 	ignoreLibraries   []string
 	schedulerInterval time.Duration // deep-analysis cadence; 0 = disabled
@@ -179,6 +179,7 @@ func logConfig(cfg *config) {
 		"ignore_libraries", len(cfg.ignoreLibraries),
 		"log_level", cfg.logLevel.String(),
 		"ca_cert_path", configuredOrUnset(cfg.caCertPath),
+		"key_path", configuredOrUnset(envx.String("KEY_PATH")), // cfg.keyPath holds the default when unset
 		"metrics_listen_addr", configuredOrUnset(cfg.metricsListenAddr))
 }
 

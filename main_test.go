@@ -2012,18 +2012,19 @@ func TestLoadBoolMalformedKeepsTheDefault(t *testing.T) {
 	}
 }
 
-// TestLogConfigHidesFreeFormSettings pins that the banner reports the CA path
-// and the listen address as configured or unset, and the ignore lists as
+// TestLogConfigHidesFreeFormSettings pins that the banner reports the CA path,
+// KEY_PATH and the listen address as configured or unset, and the ignore lists as
 // counts, so a token or its file's path set in one of them is not printed.
 func TestLogConfigHidesFreeFormSettings(t *testing.T) {
 	const token, path = "sentinel-banner-token", "/run/secrets/sentinel-token-file"
 	buf := captureLogs(t, slog.LevelInfo)
+	t.Setenv("KEY_PATH", path)
 	logConfig(&config{
 		plexToken: masked.NewSecret("x"), caCertPath: path, metricsListenAddr: token + ":9471",
 		ignoreLabels: []string{token, "PLS_IGNORE"}, ignoreLibraries: []string{path},
 	})
 	out := buf.String()
-	for _, w := range []string{"ca_cert_path=configured", "metrics_listen_addr=configured", "ignore_labels=2", "ignore_libraries=1"} {
+	for _, w := range []string{"ca_cert_path=configured", "key_path=configured", "metrics_listen_addr=configured", "ignore_labels=2", "ignore_libraries=1"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("logConfig = %q, want %q", out, w)
 		}
@@ -2032,8 +2033,9 @@ func TestLogConfigHidesFreeFormSettings(t *testing.T) {
 		t.Errorf("logConfig = %q, carries a setting's value", out)
 	}
 	buf = captureLogs(t, slog.LevelInfo)
-	logConfig(&config{plexToken: masked.NewSecret("x")})
-	for _, w := range []string{"ca_cert_path=unset", "metrics_listen_addr=unset", "ignore_labels=0", "ignore_libraries=0"} {
+	t.Setenv("KEY_PATH", "")
+	logConfig(&config{plexToken: masked.NewSecret("x"), keyPath: path})
+	for _, w := range []string{"ca_cert_path=unset", "key_path=unset", "metrics_listen_addr=unset", "ignore_labels=0", "ignore_libraries=0"} {
 		if out := buf.String(); !strings.Contains(out, w) {
 			t.Errorf("logConfig(unset) = %q, want %q", out, w)
 		}

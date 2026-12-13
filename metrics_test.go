@@ -389,7 +389,7 @@ func TestCacheSaveFailuresCountedOnBothPaths(t *testing.T) {
 
 func TestListenOpsAppliesAllowedHosts(t *testing.T) {
 	setPlexEnv(t, "http://plex.invalid:32400")
-	t.Run("unset serves every Host", func(t *testing.T) {
+	t.Run("unset stores no entry", func(t *testing.T) {
 		t.Setenv("ALLOWED_HOSTS", "")
 		cfg := loadConfig()
 		if len(strings.TrimSpace(strings.Join(cfg.allowedHosts, ""))) != 0 {

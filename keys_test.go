@@ -1,11 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/go/slogx/capture"
 )
@@ -97,5 +103,55 @@ func TestOpenKeysReopensTheSameKey(t *testing.T) {
 	defer closeKeys(again)
 	if _, _, err := again.Sealer().OpenAtRest("p", v); err != nil {
 		t.Errorf("the reopened key file does not open what the first sealed: %v", err)
+	}
+}
+
+// Not parallel: openKeys logs through the process-global default logger.
+func TestOpenStartupKeysShutdownLogsNoError(t *testing.T) {
+	rec := capture.Default(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	drained := false
+
+	_, code, ok := openStartupKeys(ctx, filepath.Join(t.TempDir(), "keys", "key"), func() { drained = true })
+	if ok || code != 0 || !drained {
+		t.Fatalf("openStartupKeys(cancelled) = code %d, ok %v, drained %v; want 0, false, true", code, ok, drained)
+	}
+	if n := rec.CountLevel(slog.LevelError, ""); n != 0 {
+		t.Errorf("a shutdown during the open logged %d ERROR lines: %v", n, rec.Messages())
+	}
+}
+
+func TestKeyFileCause(t *testing.T) {
+	t.Parallel()
+	const path = "/sentinel/key-folder/key"
+	notWritable := "the key file's folder is not writable by this user"
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{sealed.ErrUnsafeKeyFile, "the key file or its folder is not private to this user"},
+		{fmt.Errorf("%w: %w", sealed.ErrUnsafeKeyFile, os.ErrPermission), "the key file or its folder is not private to this user"},
+		{fmt.Errorf("%w: %w", sealed.ErrNotDurable, syscall.EACCES), notWritable},
+		{syscall.EACCES, notWritable},
+		{syscall.EROFS, notWritable},
+		{filesafe.ErrModeNotStored, "the key file's folder does not keep owner-only modes"},
+		{sealed.ErrKeyFileFormat, "the file is not a key file this release reads"},
+		{sealed.ErrKeyFileInUse, "another process holds the key file"},
+		{sealed.ErrKeyFileChanged, "the key file changed while it was read"},
+		{sealed.ErrNotDurable, "the key file write was not made durable"},
+		{fmt.Errorf("%w: %w", sealed.ErrNotDurable, syscall.ENOSPC), "the key file write was not made durable"},
+		{context.DeadlineExceeded, "the key file's lease was not free in time"},
+		{context.Canceled, "the key file could not be read or written"},
+	}
+	for _, tc := range cases {
+		err := fmt.Errorf("sealed: open %s: %w", path, tc.err)
+		got := keyFileCause(err)
+		if got != tc.want {
+			t.Errorf("keyFileCause(%v) = %q, want %q", err, got, tc.want)
+		}
+		if strings.Contains(got, path) || strings.Contains(got, "sentinel") {
+			t.Errorf("keyFileCause(%v) = %q, carries the path", err, got)
+		}
 	}
 }

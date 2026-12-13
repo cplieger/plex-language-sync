@@ -104,7 +104,7 @@ plex-language-sync opens no port unless you set `METRICS_LISTEN_ADDR`, which ser
 
 plex-language-sync listens on no port by default, and connects out only to your Plex server and plex.tv. With `METRICS_LISTEN_ADDR` set, it serves counts and health states there with no login, never a token or a user name. Publish that port only to your monitoring network.
 
-plex-language-sync never logs your Plex token or writes it to `/config`. The shared users' tokens are sealed in `/config/tokens.json` with the key file in `/config/keys/`, so protect that folder and its backups. A plain `http://` address to another machine sends the token unencrypted, and the app logs a warning at start when you use one. The image runs as a non-root user on a distroless base, which has no shell. [Security](docs/hardening.md) has a hardened compose setup.
+plex-language-sync never logs your Plex token or writes it to `/config`. The shared users' tokens are sealed in `/config/tokens.json` with the key file in `/config/keys/`, so protect that folder and [encrypt its backups](docs/configuration.md#the-key-file). A plain `http://` address to another machine sends the token unencrypted, and the app logs a warning at start when you use one. The image runs as a non-root user on a distroless base, which has no shell. [Security](docs/hardening.md) has a hardened compose setup.
 
 ## Troubleshooting
 

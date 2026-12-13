@@ -38,7 +38,7 @@ The page also carries the Go runtime and process families (`go_*`, `process_*`) 
 
 The app writes `key=value` text lines to standard error, with times in UTC.
 
-- At start it logs `configuration loaded` with every setting except `ALLOWED_HOSTS` and the proxy variables, showing the server address, the token, `PLEX_CA_CERT_PATH` and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and each ignore list as its number of entries. Then come `connected to plex server` and `authenticated as admin user`.
+- At start it logs `configuration loaded` with every setting except `ALLOWED_HOSTS` and the proxy variables, showing the server address, the token, `PLEX_CA_CERT_PATH`, `KEY_PATH` and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and each ignore list as its number of entries. Then come `connected to plex server` and `authenticated as admin user`.
 - On the first start it creates the key file at `KEY_PATH` and logs `keys.create.done`. Tokens in `tokens.json` that the key file cannot open, such as those of an older release, are dropped and fetched again from plex.tv. One `cache.tokens.dropped` line counts them as `old_format` and `unopenable`. A token sealed under a previous key is sealed again at start, and a save that fails then logs `cache.tokens.reseal_failed` at WARN.
 - Each play that sets or changes a choice logs `play event detected`, and each new or updated episode logs `library scan event detected`.
 - A subtitle matched past the `other-region` tier logs `track language substituted` with the codes and the `match_tier`. Closer matches log `track language matched` at DEBUG.

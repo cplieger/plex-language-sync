@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
+	"syscall"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/plex-language-sync/internal/cache"
 )
@@ -17,13 +20,16 @@ const keyFileWait = 10 * time.Second
 // openKeys opens the key file at path, creating it at a first start: when
 // cacheDir holds no token sealed under a key file. A missing key file beside
 // sealed tokens is an outage, not a first start, so it makes no new key. ok is
-// false on every failure, which is logged; startup then stops.
-func openKeys(ctx context.Context, path, cacheDir string) (kf *sealed.KeyFile, ok bool) {
-	ctx, cancel := context.WithTimeout(ctx, keyFileWait)
+// false on every failure, which is logged unless parent is done (a shutdown,
+// which the caller logs); startup then stops.
+func openKeys(parent context.Context, path, cacheDir string) (kf *sealed.KeyFile, ok bool) {
+	ctx, cancel := context.WithTimeout(parent, keyFileWait)
 	defer cancel()
 	kf, err := sealed.OpenKeyFile(ctx, path)
 	if err != nil {
-		slog.Error("keys.open.failed", "cause", keyFileCause(err))
+		if parent.Err() == nil {
+			slog.Error("keys.open.failed", "cause", keyFileCause(err))
+		}
 		return nil, false
 	}
 	if kf.Sealer().KeyIDs().Current != "" {
@@ -36,7 +42,9 @@ func openKeys(ctx context.Context, path, cacheDir string) (kf *sealed.KeyFile, o
 		return nil, false
 	}
 	if err := kf.Create(ctx); err != nil {
-		slog.Error("keys.create.failed", "cause", keyFileCause(err))
+		if parent.Err() == nil {
+			slog.Error("keys.create.failed", "cause", keyFileCause(err))
+		}
 		closeKeys(kf)
 		return nil, false
 	}
@@ -52,11 +60,16 @@ func closeKeys(kf *sealed.KeyFile) {
 }
 
 // keyFileCause names the class of a key file failure. sealed's error text
-// carries the file's path, an operator value, so it is never logged.
+// carries the file's path, an operator value, so it is never logged. The
+// folder arms precede ErrNotDurable, which sealed also wraps around EACCES.
 func keyFileCause(err error) string {
 	switch {
 	case errors.Is(err, sealed.ErrUnsafeKeyFile):
 		return "the key file or its folder is not private to this user"
+	case errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
+		return "the key file's folder is not writable by this user"
+	case errors.Is(err, filesafe.ErrModeNotStored):
+		return "the key file's folder does not keep owner-only modes"
 	case errors.Is(err, sealed.ErrKeyFileFormat):
 		return "the file is not a key file this release reads"
 	case errors.Is(err, sealed.ErrKeyFileInUse):

@@ -127,7 +127,7 @@ func TestCacheLoadDropsOldFormatTokens(t *testing.T) {
 			}
 		}
 	}
-	// A dropped token is no reason to write: the next refresh's save does.
+	// A dropped token is no reason to write: the next deep-scan or shutdown save does.
 	if stored := readTokens(t, dir); stored["old-a"] != "enc:AAAAold-a-ciphertext" {
 		t.Errorf("Load() rewrote tokens.json: %v", stored)
 	}

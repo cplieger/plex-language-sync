@@ -368,7 +368,7 @@ func (c *Cache) openTokensLocked() (reseal bool) {
 // none, since Load would start its section fresh.
 func HoldsSealedTokens(dir string) bool {
 	var td tokensData
-	if found, err := loadJSONFile(filepath.Join(dir, tokensFile), true, &td); !found || err != nil {
+	if found, err := loadJSONFile(filepath.Join(dir, tokensFile), false, &td); !found || err != nil {
 		return false
 	}
 	for _, val := range td.UserTokens {
