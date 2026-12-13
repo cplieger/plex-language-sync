@@ -126,6 +126,8 @@ func (s *Syncer) Observe(ctx context.Context, userID string, played *streams.Epi
 		slog.Debug("play keeps the recorded choice", "episode", played.ShortName(), "user", username,
 			"verdict", verdict.String(), "key", key.String())
 		return nil
+	case verdictChoice:
+		// The rest of Observe records and applies the choice.
 	}
 	// An ignored show learns and records nothing.
 	if s.cfg.Ignore != nil && s.cfg.Ignore.ShouldSkipEpisode(ctx, played) {
