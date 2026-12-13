@@ -176,11 +176,15 @@ func TestLoadConfig(t *testing.T) {
 	t.Setenv("IGNORE_LABELS", "SKIP,NOPE")
 	t.Setenv("IGNORE_LIBRARIES", "Music,Photos")
 	t.Setenv("LOG_LEVEL", "info")
+	t.Setenv("KEY_PATH", "/secrets/plex-language-sync/key")
 
 	cfg := loadConfig()
 
 	if cfg.plexURL != "http://plex:32400" {
 		t.Errorf("plexURL = %q", cfg.plexURL)
+	}
+	if cfg.keyPath != "/secrets/plex-language-sync/key" {
+		t.Errorf("keyPath = %q, want KEY_PATH's value", cfg.keyPath)
 	}
 	if cfg.updateLevel != "season" {
 		t.Errorf("updateLevel = %q, want season", cfg.updateLevel)
@@ -222,8 +226,13 @@ func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("IGNORE_LABELS", "")
 	t.Setenv("IGNORE_LIBRARIES", "")
 	t.Setenv("LOG_LEVEL", "")
+	t.Setenv("KEY_PATH", "")
 
 	cfg := loadConfig()
+
+	if cfg.keyPath != "/config/keys/key" {
+		t.Errorf("keyPath = %q, want /config/keys/key", cfg.keyPath)
+	}
 
 	if cfg.updateLevel != "show" {
 		t.Errorf("updateLevel = %q, want show", cfg.updateLevel)

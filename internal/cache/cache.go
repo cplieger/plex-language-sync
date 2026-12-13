@@ -5,7 +5,7 @@
 // never costs another class's state:
 //
 //	profiles.json  language_profiles, intents  irreplaceable learned state
-//	tokens.json    user_tokens                 re-fetchable encrypted secrets
+//	tokens.json    user_tokens                 re-fetchable sealed secrets
 //	state.json     processed_episodes, applied disposable operational state
 //
 // Field names, types and JSON tags are a contract across deploys: fields are
@@ -23,10 +23,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 )
 
@@ -45,6 +46,14 @@ const (
 	// legacyCacheFile is the pre-split union file, read only for migration.
 	legacyCacheFile = "cache.json"
 )
+
+// tokenPurpose binds each sealed user token, so it opens as nothing else.
+// Changing it makes every stored token unopenable.
+const tokenPurpose sealed.Purpose = "plex-language-sync.user-token" //nolint:gosec // a purpose label, not a credential
+
+// oldFormatPrefix starts a token sealed by releases before sealed, under a key
+// derived from PLEX_TOKEN. No key opens one, so Load drops it.
+const oldFormatPrefix = "enc:"
 
 // cacheData is the in-memory state shape. It doubles as the decode target for
 // the legacy pre-split cache.json union schema; a legacy key with no field
@@ -71,7 +80,7 @@ type cacheData struct {
 	// legacy union schema, so legacy migration leaves it empty.
 	Applied map[string]map[string]streams.Applied `json:"applied,omitempty"`
 	// UserTokens maps userID → accessToken for shared users. Persisted in
-	// tokens.json, encrypted at the disk boundary when a key is set.
+	// tokens.json, sealed at the disk boundary.
 	UserTokens map[string]string `json:"user_tokens"`
 }
 
@@ -81,7 +90,7 @@ type profilesData struct {
 	Intents          map[string]map[string]streams.Intent `json:"intents,omitempty"`
 }
 
-// tokensData is the tokens.json schema (re-fetchable encrypted secrets).
+// tokensData is the tokens.json schema (re-fetchable sealed secrets).
 type tokensData struct {
 	UserTokens map[string]string `json:"user_tokens"`
 }
@@ -96,7 +105,7 @@ type stateData struct {
 // prefer New for explicit initialization of the backing maps.
 type Cache struct {
 	data   cacheData
-	encKey []byte // AES-256 key for user-token encryption at rest; nil = no encryption
+	sealer *sealed.Sealer // seals user tokens at rest; nil holds no key
 	mu     sync.Mutex
 }
 
@@ -119,14 +128,14 @@ func freshData() cacheData {
 	}
 }
 
-// SetEncryptionKey configures the AES-256 key used to encrypt user tokens
-// at the disk boundary (Save/Load). The key should be derived from
-// the admin PLEX_TOKEN via DeriveKey. When nil, tokens are stored and read
-// as plaintext (backward-compatible with pre-encryption cache files).
-func (c *Cache) SetEncryptionKey(key []byte) {
+// SetSealer sets the Sealer that seals user tokens at the disk boundary
+// (Save and Load), the key file's own, so a rotated key reaches it. A Cache
+// with no Sealer, or one holding no key, opens no stored token, and its Save
+// fails while it holds a token, writing nothing.
+func (c *Cache) SetSealer(s *sealed.Sealer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.encKey = key
+	c.sealer = s
 }
 
 // Load reads the cache from the split-layout files in dir, migrating a
@@ -136,7 +145,7 @@ func (c *Cache) SetEncryptionKey(key []byte) {
 // failure — a non-nil return means at least one section started fresh,
 // not that the whole cache did.
 func (c *Cache) Load(dir string) error {
-	migrate, err := c.loadLocked(dir)
+	migrate, reseal, err := c.loadLocked(dir)
 
 	legacyPath := filepath.Join(dir, legacyCacheFile)
 	switch {
@@ -167,15 +176,22 @@ func (c *Cache) Load(dir string) error {
 				"path", legacyPath)
 		}
 	}
+	// A migration's save above already sealed every token again.
+	if reseal && !migrate {
+		if saveErr := c.Save(dir); saveErr != nil {
+			slog.Warn("cache.tokens.reseal_failed", "error", saveErr)
+		}
+	}
 	return err
 }
 
 // loadLocked resets in-memory state and loads it back from disk under the
 // lock: legacy baseline first (when present), then each split file
-// overlaying its own section. Returns whether an eager migration save
-// is owed (legacy decoded, split layout incomplete) and the joined
-// per-section error.
-func (c *Cache) loadLocked(dir string) (migrate bool, err error) {
+// overlaying its own section, then the tokens opened. Returns whether an
+// eager migration save is owed (legacy decoded, split layout incomplete),
+// whether a token sealed under the previous key must be sealed again, and
+// the joined per-section error.
+func (c *Cache) loadLocked(dir string) (migrate, reseal bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.data = freshData()
@@ -204,10 +220,11 @@ func (c *Cache) loadLocked(dir string) (migrate bool, err error) {
 	splitPresent += c.overlayProfilesLocked(dir, &errs)
 	splitPresent += c.overlayTokensLocked(dir, &errs)
 	splitPresent += c.overlayStateLocked(dir, &errs)
+	reseal = c.openTokensLocked()
 
 	if !legacyFound && splitPresent == 0 && len(errs) == 0 {
 		slog.Info("cache files not found, starting fresh", "dir", dir)
-		return false, nil
+		return false, false, nil
 	}
 
 	slog.Debug("cache loaded",
@@ -216,11 +233,11 @@ func (c *Cache) loadLocked(dir string) (migrate bool, err error) {
 		"language_profiles", len(c.data.LanguageProfiles),
 		"applied", appliedCount(c.data.Applied),
 		"user_tokens", len(c.data.UserTokens))
-	return legacyOK && splitPresent < 3, errors.Join(errs...)
+	return legacyOK && splitPresent < 3, reseal, errors.Join(errs...)
 }
 
 // applyLegacyLocked seeds in-memory state from a decoded legacy union
-// file, decrypting tokens and normalizing nil maps. Caller holds c.mu.
+// file, normalizing nil maps. Caller holds c.mu.
 func (c *Cache) applyLegacyLocked(legacy *cacheData) {
 	if legacy.ProcessedEpisodes != nil {
 		c.data.ProcessedEpisodes = legacy.ProcessedEpisodes
@@ -233,7 +250,6 @@ func (c *Cache) applyLegacyLocked(legacy *cacheData) {
 	}
 	if legacy.UserTokens != nil {
 		c.data.UserTokens = legacy.UserTokens
-		c.decryptTokensLocked()
 	}
 }
 
@@ -266,8 +282,8 @@ func (c *Cache) overlayProfilesLocked(dir string, errs *[]error) int {
 	return 1
 }
 
-// overlayTokensLocked loads tokens.json over the baseline, decrypting
-// values when a key is configured. Caller holds c.mu.
+// overlayTokensLocked loads tokens.json over the baseline, its values still
+// sealed. Caller holds c.mu.
 func (c *Cache) overlayTokensLocked(dir string, errs *[]error) int {
 	var td tokensData
 	found, err := loadJSONFile(filepath.Join(dir, tokensFile), true, &td)
@@ -287,7 +303,6 @@ func (c *Cache) overlayTokensLocked(dir string, errs *[]error) int {
 	if c.data.UserTokens == nil {
 		c.data.UserTokens = make(map[string]string)
 	}
-	c.decryptTokensLocked()
 	return 1
 }
 
@@ -318,26 +333,50 @@ func (c *Cache) overlayStateLocked(dir string, errs *[]error) int {
 	return 1
 }
 
-// decryptTokensLocked decrypts every stored token value in place when an
-// encryption key is configured. Plaintext values (pre-encryption files)
-// pass through unchanged — on the next Save they are encrypted
-// transparently. A value that fails to decrypt (e.g. after an admin-token
-// rotation) is treated as stale and dropped; the next plex.tv refresh
-// replaces it. Caller holds c.mu.
-func (c *Cache) decryptTokensLocked() {
-	if c.encKey == nil {
-		return
-	}
+// openTokensLocked replaces each stored token with the token it seals. It
+// drops a token in the old format, and one that opens under no key the
+// Sealer holds, such as legacy cache.json's plaintext, so the next plex.tv
+// refresh fetches it again; one Info line counts them, and names no user,
+// token or path. It reports whether a token opened under the previous key,
+// which Load then seals again under the current one. Caller holds c.mu.
+func (c *Cache) openTokensLocked() (reseal bool) {
+	var oldFormat, unopenable int
 	for uid, val := range c.data.UserTokens {
-		plain, decErr := decryptToken(c.encKey, val)
-		if decErr != nil {
-			slog.Warn("cache: failed to decrypt user token, will refresh from plex.tv",
-				"user", textsafe.SanitizeSingleLine(uid), "error", decErr)
+		if strings.HasPrefix(val, oldFormatPrefix) {
+			oldFormat++
 			delete(c.data.UserTokens, uid)
 			continue
 		}
-		c.data.UserTokens[uid] = plain
+		plain, current, err := c.sealer.OpenAtRest(tokenPurpose, val)
+		if err != nil {
+			unopenable++
+			delete(c.data.UserTokens, uid)
+			continue
+		}
+		c.data.UserTokens[uid] = string(plain)
+		reseal = reseal || !current
 	}
+	if oldFormat+unopenable > 0 {
+		slog.Info("cache.tokens.dropped", "old_format", oldFormat, "unopenable", unopenable)
+	}
+	return reseal
+}
+
+// HoldsSealedTokens reports whether dir's tokens.json holds a token sealed by
+// this release, one not in the old format, so a missing key file is an outage
+// rather than a first start. A file that is missing or does not load holds
+// none, since Load would start its section fresh.
+func HoldsSealedTokens(dir string) bool {
+	var td tokensData
+	if found, err := loadJSONFile(filepath.Join(dir, tokensFile), true, &td); !found || err != nil {
+		return false
+	}
+	for _, val := range td.UserTokens {
+		if !strings.HasPrefix(val, oldFormatPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // loadJSONFile stats, bounded-reads, and unmarshals one cache file.
@@ -377,17 +416,13 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// Save atomically writes the three split-layout files into dir (each temp
-// file + rename, 0o600). Encoding for all three files happens first, under
-// one lock acquisition, so the files are a consistent snapshot and an
-// encode failure (e.g. token encryption) writes nothing at all. Disk
-// writes then run lock-free so a concurrent MarkProcessed /
-// WasRecentlyProcessed never blocks on the scheduler goroutine's fsync.
-// Write failures are per-file: the remaining files are still attempted
-// and the joined error is returned. Each write is capped at
-// maxCacheSize: an over-cap section is refused with
-// filesafe.ErrFileTooLarge and the previous file stays intact, instead
-// of persisting a file the next boot's bounded read would reject.
+// Save atomically writes the three split-layout files into dir at 0o600. All
+// three are encoded first under one lock, so they are one snapshot and an
+// encode failure (such as sealing a token with no key) writes nothing; the
+// writes then run lock-free, so MarkProcessed never waits on an fsync. A
+// write failure is per file and the errors are joined. Each write is capped
+// at maxCacheSize (filesafe.ErrFileTooLarge), so the app never persists a
+// file its next boot's bounded read would reject.
 func (c *Cache) Save(dir string) error {
 	profiles, tokens, state, err := c.encodeAllForSave()
 	if err != nil {
@@ -459,7 +494,7 @@ func CheckWritable(ctx context.Context, dir string) error {
 	return nil
 }
 
-// encodeAllForSave prunes stale entries, encrypts user tokens for the
+// encodeAllForSave prunes stale entries, seals user tokens for the
 // on-disk copy (without mutating in-memory state), and marshals the three
 // split-layout payloads under a single lock acquisition so they form one
 // consistent snapshot. Any encode error aborts the whole save — no file
@@ -470,20 +505,20 @@ func (c *Cache) encodeAllForSave() (profiles, tokens, state []byte, err error) {
 	c.pruneOldEntriesLocked()
 	evictOldestApplied(c.data.Applied, maxAppliedEntries)
 
-	// Encrypt user tokens for the on-disk copy without mutating in-memory
+	// Seal user tokens for the on-disk copy without mutating in-memory
 	// state. A nil map stays nil so tokens.json keeps the frozen
 	// "user_tokens": null form (schema contract).
 	tokensOut := c.data.UserTokens
-	if c.encKey != nil && len(c.data.UserTokens) > 0 {
-		encrypted := make(map[string]string, len(c.data.UserTokens))
+	if len(c.data.UserTokens) > 0 {
+		out := make(map[string]string, len(c.data.UserTokens))
 		for uid, plain := range c.data.UserTokens {
-			ct, encErr := encryptToken(c.encKey, plain)
-			if encErr != nil {
-				return nil, nil, nil, fmt.Errorf("encrypt token for user %s: %w", uid, encErr)
+			v, sealErr := c.sealer.SealAtRest(tokenPurpose, []byte(plain))
+			if sealErr != nil {
+				return nil, nil, nil, fmt.Errorf("seal user token: %w", sealErr)
 			}
-			encrypted[uid] = ct
+			out[uid] = v
 		}
-		tokensOut = encrypted
+		tokensOut = out
 	}
 
 	if profiles, err = json.MarshalIndent(&profilesData{
