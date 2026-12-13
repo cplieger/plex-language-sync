@@ -32,6 +32,7 @@ import (
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/cache"
 	"github.com/cplieger/plex-language-sync/internal/deepscan"
@@ -138,27 +139,21 @@ func run() int {
 		return 1
 	}
 
-	// Derive the cache encryption key from the admin PLEX_TOKEN up front. It is
-	// a pure function of the token (no Plex round-trip) and is deterministic for
-	// a given token, so decryption works offline on restart. Computing it here,
-	// before the connect loop, means a malformed token is surfaced as a config
-	// error BEFORE the loop can mark the container healthy-degraded.
-	encKey, err := cache.DeriveKey(cfg.plexToken.Reveal())
-	if err != nil {
-		slog.Error("cannot derive encryption key", "error", err)
-		return 1
-	}
-
-	// Cache — load persistent state, or start fresh on error. The encryption
-	// key (derived above) makes user-token decryption work offline on restart.
-	// It needs no Plex answer, so it opens before the connect loop and
-	// /readyz never waits on Plex.
+	// Cache — load persistent state, or start fresh on error. The key file
+	// opens user tokens offline on restart. Neither needs a Plex answer, so
+	// both open before the connect loop and /readyz never waits on Plex.
 	c := cache.New()
-	c.SetEncryptionKey(encKey)
 	persist := &persister{cache: c, dir: cacheDir, metrics: metrics}
 	if code, ok := checkCacheDir(ctx, live.drain); !ok {
 		return code
 	}
+	keys, code, ok := openStartupKeys(ctx, cfg.keyPath, live.drain)
+	if !ok {
+		return code
+	}
+	// Deferred first, so it runs after the shutdown save that seals with it.
+	defer closeKeys(keys)
+	c.SetSealer(keys.Sealer())
 	if err = c.Load(cacheDir); err != nil {
 		slog.Warn("cache load incomplete, affected sections starting fresh", "error", err)
 	}
@@ -439,6 +434,21 @@ func checkCacheDir(ctx context.Context, drain func()) (code int, ok bool) {
 	}
 	logCacheUnwritable(cacheDir, err)
 	return 1, false
+}
+
+// openStartupKeys opens the key file at path for the cache in cacheDir and
+// reports whether startup may continue; when it may not, it calls drain and
+// code is the exit code.
+func openStartupKeys(ctx context.Context, path string, drain func()) (kf *sealed.KeyFile, code int, ok bool) {
+	if kf, ok = openKeys(ctx, path, cacheDir); ok {
+		return kf, 0, true
+	}
+	drain()
+	if ctx.Err() != nil {
+		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
+		return nil, 0, false
+	}
+	return nil, 1, false
 }
 
 // logCacheUnwritable names the remedy for a failed startup writability check.

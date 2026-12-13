@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -60,8 +61,9 @@ type config struct {
 	updateLevel       string // "show" or "season"
 	updateStrategy    string // "all" or "next"
 	caCertPath        string
+	keyPath           string   // the key file that seals user tokens; absolute
 	metricsListenAddr string   // empty: no ops listener
-	allowedHosts      []string // ALLOWED_HOSTS entries for the ops listener; none serves every Host
+	allowedHosts      []string // ALLOWED_HOSTS entries for the ops listener; none answers only the container's own requests
 	ignoreLabels      []string
 	ignoreLibraries   []string
 	schedulerInterval time.Duration // deep-analysis cadence; 0 = disabled
@@ -107,6 +109,7 @@ func loadConfig() config {
 		caCertPath:       envx.String("PLEX_CA_CERT_PATH"),
 		subtitleTier:     loadSubtitleTier(),
 	}
+	cfg.keyPath = loadKeyPath()
 	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval()
 	cfg.metricsListenAddr = loadMetricsListenAddr()
 	cfg.allowedHosts = strings.Split(os.Getenv("ALLOWED_HOSTS"), ",")
@@ -176,6 +179,7 @@ func logConfig(cfg *config) {
 		"ignore_libraries", len(cfg.ignoreLibraries),
 		"log_level", cfg.logLevel.String(),
 		"ca_cert_path", configuredOrUnset(cfg.caCertPath),
+		"key_path", configuredOrUnset(envx.String("KEY_PATH")), // cfg.keyPath holds the default when unset
 		"metrics_listen_addr", configuredOrUnset(cfg.metricsListenAddr))
 }
 
@@ -206,6 +210,19 @@ func requireEnv(key envx.Key) masked.Secret {
 		os.Exit(1)
 	}
 	return masked.NewSecret(v)
+}
+
+// loadKeyPath reads KEY_PATH, defaulting to a folder of its own inside
+// cacheDir, since sealed refuses a key file in a folder others can enter and
+// makes that folder at 0700. A relative path exits, naming the key and not the
+// value.
+func loadKeyPath() string {
+	path := cmp.Or(envx.String("KEY_PATH"), filepath.Join(cacheDir, "keys", "key"))
+	if !filepath.IsAbs(path) {
+		slog.Error("invalid KEY_PATH", "want", "an absolute path")
+		os.Exit(1)
+	}
+	return path
 }
 
 // loadProxy reads the outbound proxy and exits on a refusal, whose text

@@ -1,6 +1,6 @@
 # Configuration
 
-This page explains the settings of plex-language-sync in more depth than the README table. It covers how subtitle languages are matched, how to leave shows out, how to connect to a Plex server with its own certificate, and what the app keeps in `/config`. Read it when the quick start works and you want to change how it behaves.
+This page explains the settings of plex-language-sync in more depth than the README table. It covers how subtitle languages are matched, how to leave shows out, how to connect to a Plex server with its own certificate, and what the app keeps in `/config`, the key file included. Read it when the quick start works and you want to change how it behaves.
 
 ## Where settings live
 
@@ -79,11 +79,32 @@ The app reads these once at start. A proxy needs a scheme, `http://` or `https:/
 | File | Holds |
 | --- | --- |
 | `profiles.json` | The language habits learned per user, and each user's choice per show or season. This is the state you would lose. |
-| `tokens.json` | The shared users' Plex tokens, encrypted, so a restart works while plex.tv is unreachable |
+| `tokens.json` | The shared users' Plex tokens, sealed with the key file, so a restart works while plex.tv is unreachable |
+| `keys/key` and `keys/key.lock` | The key file at the default `KEY_PATH`, and the lock file that lets one process hold it. [The key file](#the-key-file) |
 | `state.json` | Recently handled events, so one event is not handled twice, and the tracks the app last set for each user. If it is lost, the app rebuilds it as it sets tracks again, and the next pass may set your choice again on an episode you changed on its page. |
 | `.plex-language-sync-last-run` | When the last deep scan finished, so a restart keeps the daily schedule |
 
 Each file is written to a temporary file first and then renamed, so a crash never leaves half a file. A damaged file resets only its own contents, and the others load normally. A single `cache.json` from an older layout is split into these files on the first start.
+
+## The key file
+
+The shared users' tokens in `tokens.json` are sealed with a key kept in a file of its own, at `KEY_PATH`. The default is `/config/keys/key`, in the `/config` mount. To keep it elsewhere, mount a folder and set `KEY_PATH` to a file inside it, as an absolute path. A relative path stops the start with `invalid KEY_PATH`. The start-up log shows this setting only as `configured` or `unset`.
+
+On the first start the app creates the key file at 0600, and its folder at 0700 when the folder is missing. It logs `keys.create.done` when it has. The folder must belong to the container user, with no access for group or others, and the app must be able to write in it at every start. Keep nothing else in that folder.
+
+Back up the key file with the rest of `/config`. A token in `tokens.json` opens only with the key file that sealed it, so restore the two together, with the container stopped. Such a backup holds the key beside the tokens, so anyone who can read it can open them: encrypt the backup, as you would any copy of credentials.
+
+Tokens saved by a release from before the key file cannot be opened. On the first start after the upgrade the app drops them, logs one `cache.tokens.dropped` line with how many it dropped, and fetches them again from plex.tv. Until that fetch succeeds, a shared user's tracks are not set.
+
+These log lines stop the start, and the container restarts in a loop until you fix the cause:
+
+- `keys.open.missing`: `tokens.json` holds sealed tokens, but no key file is at `KEY_PATH`, so the app makes no new key. Restore the key file from your backup of `/config`, or delete `tokens.json` so the app fetches the tokens again from plex.tv.
+- `keys.open.failed` or `keys.create.failed` with the cause `the key file or its folder is not private to this user`. Give the folder to the container user, with no access for group or others: `sudo chown -R 1000:1000 /opt/appdata/plex-language-sync/keys && sudo chmod -R go= /opt/appdata/plex-language-sync/keys`. If `.env` sets `PUID` and `PGID`, use those numbers.
+- `keys.open.failed` or `keys.create.failed` with the cause `the key file's folder is not writable by this user`. The folder belongs to another user, or sits on a read-only mount. Give the folder to the container user with the `chown` and `chmod` above, or mount it writable.
+- `keys.open.failed` or `keys.create.failed` with the cause `the key file's folder does not keep owner-only modes`. The filesystem widened the key file's 0600, through an inherited ACL or a mount option. Remove that ACL or option, or set `KEY_PATH` to a folder on a filesystem that keeps modes.
+- `keys.open.failed` with the cause `another process holds the key file` or `the key file's lease was not free in time`. Another container uses the same folder. Stop it. A container that is stopping still holds the key file, and a new one waits up to 10 seconds for it.
+- `keys.open.failed` or `keys.create.failed` with another `cause`. The cause names what failed, never the path. A key file in another format, for example, needs the backup restored.
+- `invalid KEY_PATH`. Set `KEY_PATH` to an absolute path, starting with `/`, or remove it to use the default.
 
 ## Stopping the container
 

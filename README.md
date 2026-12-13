@@ -49,7 +49,7 @@ services:
       - "UPDATE_STRATEGY=all"  # all = every episode, next = only the episodes after the one you played
 
     volumes:
-      - "/opt/appdata/plex-language-sync:/config"  # what it learns, the shared users' tokens and its schedule
+      - "/opt/appdata/plex-language-sync:/config"  # what it learns, the shared users' tokens, the key file that seals them and its schedule. Back it up whole
 ```
 
 1. Create the config folder and give it to the container user: `sudo mkdir -p /opt/appdata/plex-language-sync && sudo chown 1000:1000 /opt/appdata/plex-language-sync`. If your `.env` sets `PUID` and `PGID`, use those numbers instead of `1000`.
@@ -86,16 +86,17 @@ Settings are environment variables. The app reads them once at start, so recreat
 | `IGNORE_LABELS` | Comma-separated Plex labels that leave a show out. Setting it replaces the defaults | `PAL_IGNORE,PLS_IGNORE` |
 | `IGNORE_LIBRARIES` | Comma-separated library names to leave out | _(unset)_ |
 | `PLEX_CA_CERT_PATH` | Certificate authority file for an `https://` Plex address with a self-signed or private certificate | _(unset)_ |
+| `KEY_PATH` | Absolute path of the key file that seals the shared users' tokens, created on the first start. [The key file](docs/configuration.md#the-key-file) | `/config/keys/key` |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Proxy for requests to `http://` and `https://` addresses, such as `http://proxy.lan:3128`, and comma-separated hosts that skip it. They reach Plex, its listener and plex.tv; `localhost` and loopback addresses never use one. The lowercase forms win. A malformed `HTTP_PROXY` or `HTTPS_PROXY` stops the app at start. [Sending through a proxy](docs/configuration.md#sending-through-a-proxy) | _(unset)_ |
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. `debug` shows why each event was skipped | `info` |
 | `METRICS_LISTEN_ADDR` | Address for Prometheus metrics at `/metrics`, a health check at `/healthz` and a readiness check at `/readyz`, such as `:9471`. Unset opens no port | _(unset)_ |
-| `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs that port serves, such as `plex-language-sync,192.0.2.10`. Unset serves every `Host`. A request from the container itself is always served | _(unset)_ |
+| `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs that port serves, such as `plex-language-sync,192.0.2.10`. Unset serves only the container's own requests, which are always served | _(unset)_ |
 
 Labels and library names match exactly, with case counted. Audio never switches to another language, whatever the tier. [Configuration](docs/configuration.md) explains the subtitle tier, https setup and the files kept in `/config`.
 
 | Mount | Description |
 | --- | --- |
-| `/config` | Learned languages, each user's choices, the tracks the app set, the shared users' encrypted tokens and the deep-scan schedule. Keep it across updates. |
+| `/config` | What the app learns, the shared users' sealed tokens, their key file and the deep-scan schedule. Keep it across updates, and back it up whole. |
 
 plex-language-sync opens no port unless you set `METRICS_LISTEN_ADDR`, which serves `/metrics`, `/healthz` and `/readyz` on that address.
 
@@ -103,7 +104,7 @@ plex-language-sync opens no port unless you set `METRICS_LISTEN_ADDR`, which ser
 
 plex-language-sync listens on no port by default, and connects out only to your Plex server and plex.tv. With `METRICS_LISTEN_ADDR` set, it serves counts and health states there with no login, never a token or a user name. Publish that port only to your monitoring network.
 
-plex-language-sync never logs your Plex token or writes it to `/config`. The shared users' tokens are kept encrypted in `/config/tokens.json`, so protect that folder. A plain `http://` address to another machine sends the token unencrypted, and the app logs a warning at start when you use one. The image runs as a non-root user on a distroless base, which has no shell. [Security](docs/hardening.md) has a hardened compose setup.
+plex-language-sync never logs your Plex token or writes it to `/config`. The shared users' tokens are sealed in `/config/tokens.json` with the key file in `/config/keys/`, so protect that folder and [encrypt its backups](docs/configuration.md#the-key-file). A plain `http://` address to another machine sends the token unencrypted, and the app logs a warning at start when you use one. The image runs as a non-root user on a distroless base, which has no shell. [Security](docs/hardening.md) has a hardened compose setup.
 
 ## Troubleshooting
 
@@ -117,6 +118,7 @@ When Plex is unreachable at start, the app keeps retrying instead of exiting, so
 - The log keeps saying `plex still unreachable; retrying`. Use Plex's network address, not `localhost`, and check that Plex is running.
 - A user you shared the server with is not followed, and the log says `failed to refresh shared user tokens`. The container cannot reach plex.tv. Give it a network with internet access.
 - The container restarts in a loop with `cache directory is not writable`, or the log says `cache save on shutdown failed`. The container user cannot write to `/config`. Run the `chown` from the quick start. The app checks this at start, before it loads anything from `/config` and before it connects to Plex.
+- The container restarts in a loop with `keys.open.missing`, `keys.open.failed`, `keys.create.failed` or `invalid KEY_PATH`. [The key file](docs/configuration.md#the-key-file) says what each means and how to fix it.
 - The container restarts in a loop with `cache directory cannot hold owner-only files`. The storage under `/config` gives new files wider permissions than the app asks for, usually through an inherited ACL. Remove that ACL from the folder, because the cache keeps your users' Plex tokens.
 
 ## Monitoring

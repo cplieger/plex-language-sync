@@ -58,32 +58,6 @@ func TestCacheLogsSanitizePlexIdentifiers(t *testing.T) {
 			}
 		}
 	})
-	t.Run("undecryptable token user", func(t *testing.T) {
-		dir := t.TempDir()
-		keyA, err := DeriveKey("token-A")
-		if err != nil {
-			t.Fatalf("DeriveKey(A) error = %v", err)
-		}
-		keyB, err := DeriveKey("token-B")
-		if err != nil {
-			t.Fatalf("DeriveKey(B) error = %v", err)
-		}
-		orig := New()
-		orig.SetEncryptionKey(keyA)
-		orig.SetUserTokens(map[string]string{hostile: "secret-1"})
-		if err := orig.Save(dir); err != nil {
-			t.Fatalf("Save() error = %v", err)
-		}
-		rec := capture.Default(t)
-		loaded := New()
-		loaded.SetEncryptionKey(keyB)
-		if err := loaded.Load(dir); err != nil {
-			t.Fatalf("Load() error = %v", err)
-		}
-		if !rec.HasAttr("cache: failed to decrypt user token", "user", want) {
-			t.Errorf("user was not logged as %q: %v", want, rec.Records())
-		}
-	})
 }
 
 func TestCacheLanguageProfilePerUser(t *testing.T) {
