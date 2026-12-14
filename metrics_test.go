@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -68,20 +67,13 @@ func TestListenOps(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { taken.Close() })
-	// The taken-port reason is the platform's own errno text, read from a
-	// second bind on the port.
-	_, inUseErr := net.Listen("tcp", taken.Addr().String())
-	var inUse syscall.Errno
-	if !errors.As(inUseErr, &inUse) {
-		t.Fatalf("second bind on %s = %v, want an errno", taken.Addr(), inUseErr)
-	}
 	// Each refusal names the setting and its reason, never the address, which
 	// a miswired Compose entry can fill with the token.
-	for addr, reason := range map[string]string{
-		"sentinel-bind-token":       "missing port in address",
-		"tok:sentinel-bind-token:1": "too many colons in address",
-		":sentinel-bind-token":      "the host or port name does not resolve",
-		taken.Addr().String():       inUse.Error(),
+	for addr, tc := range map[string]struct{ secret, reason string }{
+		"sentinel-bind-token":       {"sentinel-bind-token", "missing port in address"},
+		"tok:sentinel-bind-token:1": {"sentinel-bind-token", "too many colons in address"},
+		":sentinel-bind-token":      {"sentinel-bind-token", "the host or port does not resolve"},
+		taken.Addr().String():       {taken.Addr().String(), "port already in use"},
 	} {
 		t.Run(addr, func(t *testing.T) {
 			t.Parallel()
@@ -89,30 +81,31 @@ func TestListenOps(t *testing.T) {
 			if err == nil {
 				t.Fatalf("listenOps(%q) bound %s, want an error", addr, ms.Addr())
 			}
-			if want := "cannot listen on METRICS_LISTEN_ADDR: " + reason; err.Error() != want {
-				t.Errorf("error %q, want %q", err, want)
-			}
-			if errors.Unwrap(err) != nil {
-				t.Errorf("error %q keeps a cause, want none", err)
-			}
+			assertBindError(t, err, tc.secret, tc.reason)
 		})
 	}
-	// A stop during the port-in-use retry ends the bind with the stop's
-	// cause, which httpserver reports with the address.
 	t.Run("a stop during the in-use retry", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		time.AfterFunc(300*time.Millisecond, cancel)
-		ms, err := listenOps(ctx, &config{metricsListenAddr: taken.Addr().String()}, obs.New("test"), newTestLiveness(t))
+		addr := taken.Addr().String()
+		ms, err := listenOps(ctx, &config{metricsListenAddr: addr}, obs.New("test"), newTestLiveness(t))
 		if err == nil {
-			t.Fatalf("listenOps(%q) bound %s, want an error", taken.Addr(), ms.Addr())
+			t.Fatalf("listenOps(%q) bound %s, want an error", addr, ms.Addr())
 		}
-		if want := "cannot listen on METRICS_LISTEN_ADDR: the address could not be bound"; err.Error() != want {
-			t.Errorf("error %q, want %q", err, want)
-		}
-		if errors.Unwrap(err) != nil {
-			t.Errorf("error %q keeps a cause, want none", err)
-		}
+		assertBindError(t, err, addr, "interrupted before the listener was bound")
 	})
+}
+
+// assertBindError checks err is the bind refusal for reason, and that no
+// rendering of it carries secret.
+func assertBindError(t *testing.T, err error, secret, reason string) {
+	t.Helper()
+	if want := "httpserver: cannot listen on METRICS_LISTEN_ADDR: " + reason; err.Error() != want {
+		t.Errorf("error %q, want %q", err, want)
+	}
+	if shown := fmt.Sprintf("%v %+v %#v", err, err, err); strings.Contains(shown, secret) {
+		t.Errorf("error renders %q, which carries %q from the address", shown, secret)
+	}
 }
 
 // newTestLiveness is a liveness with its marker in a test folder.
