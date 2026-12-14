@@ -21,6 +21,7 @@ import (
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/langtag/v3"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
@@ -265,42 +266,16 @@ func splitTrim(s string) []string {
 	return out
 }
 
-// loadSchedulerInterval parses DEEP_SCAN_INTERVAL and reports the daily
-// deep-analysis cadence and whether the scheduler runs at all. The value is a
-// Go duration ("24h", "12h"), like the cplieger docker-*-scheduler images. The
-// sentinels "off" and "disabled" (case-insensitive) or a zero duration ("0",
-// "0s") disable the scheduler: the app then runs WebSocket-only, since the daily
-// pass is a safety net over the real-time listener. Unset defaults to
-// defaultSchedulerInterval, enabled. Any other parse failure falls back to the
-// default (enabled) with a warning rather than refusing to start.
+// loadSchedulerInterval reads DEEP_SCAN_INTERVAL by scheduler.ParseInterval's
+// rules and reports the deep-scan cadence and whether the scan runs at all;
+// off, disabled or a zero duration turns it off, and the app then runs from
+// live events only.
 func loadSchedulerInterval() (interval time.Duration, enabled bool) {
-	interval = defaultSchedulerInterval
-	enabled = true
-	raw := strings.TrimSpace(os.Getenv("DEEP_SCAN_INTERVAL"))
-	if raw == "" {
-		return interval, enabled
-	}
-	if lower := strings.ToLower(raw); lower == "off" || lower == "disabled" {
+	s := scheduler.ParseInterval(os.Getenv("DEEP_SCAN_INTERVAL"), defaultSchedulerInterval, scheduler.WithName("DEEP_SCAN_INTERVAL"))
+	if s.Mode != scheduler.ModeBuiltin {
 		return 0, false
 	}
-	d, err := time.ParseDuration(raw)
-	switch {
-	case err != nil:
-		slog.Warn("cannot parse DEEP_SCAN_INTERVAL, using default",
-			"want", "a Go duration such as 24h, or off", "default", defaultSchedulerInterval.String())
-	case d == 0:
-		// "0"/"0s" disables the daily safety-net pass.
-		return 0, false
-	case d < 0:
-		// A negative duration is a likely typo, not a documented disable
-		// sentinel (off/disabled/0/0s); warn and fall back to the default
-		// rather than silently idling.
-		slog.Warn("DEEP_SCAN_INTERVAL is negative, using default",
-			"want", "a positive Go duration such as 24h, or off", "default", defaultSchedulerInterval.String())
-	default:
-		interval = d
-	}
-	return interval, enabled
+	return s.Interval, true
 }
 
 // loadMetricsListenAddr reads METRICS_LISTEN_ADDR, the opt-in address of the
