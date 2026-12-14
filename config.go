@@ -266,10 +266,8 @@ func splitTrim(s string) []string {
 	return out
 }
 
-// loadSchedulerInterval reads DEEP_SCAN_INTERVAL by scheduler.ParseInterval's
-// rules and reports the deep-scan cadence and whether the scan runs at all;
-// off, disabled or a zero duration turns it off, and the app then runs from
-// live events only.
+// loadSchedulerInterval reads DEEP_SCAN_INTERVAL through scheduler.ParseInterval,
+// which owns its values; any mode but ModeBuiltin turns the deep scan off.
 func loadSchedulerInterval() (interval time.Duration, enabled bool) {
 	s := scheduler.ParseInterval(os.Getenv("DEEP_SCAN_INTERVAL"), defaultSchedulerInterval, scheduler.WithName("DEEP_SCAN_INTERVAL"))
 	if s.Mode != scheduler.ModeBuiltin {
