@@ -195,7 +195,7 @@ func (f *fakePlexClient) RedirectPolicy() func(*http.Request, []*http.Request) e
 
 // BaseTransport returns nil: the fake owns its http.Client (like any
 // WithHTTPClient-built plexapi client), so dialClient exercises its
-// direct DefaultTransport-clone fallback path.
+// direct httpclient.Transport fallback path.
 func (*fakePlexClient) BaseTransport() *http.Transport { return nil }
 
 // TestNewListener_UsesProvidedConfig confirms the Config shrinkage

@@ -64,7 +64,7 @@ Pick the case that matches your `PLEX_URL`:
 | `https://<hash>.plex.direct:32400`, Plex's own certificate | Nothing. Its certificate is trusted by default. |
 | `https://192.0.2.10:32400` or `https://plex.local` with a self-signed or private certificate | Mount the PEM file of the certificate authority that signed it, and set `PLEX_CA_CERT_PATH` to its path inside the container. |
 
-With `PLEX_CA_CERT_PATH` set, the app still checks the certificate, and trusts only that authority. A certificate it cannot verify stops the start with an error. A file the app cannot read stops the start with `cannot read PLEX_CA_CERT_PATH` and the reason, such as `no such file or directory`, but not the path, so check the mount against the path you set. The start-up log shows this setting only as `configured` or `unset`.
+With `PLEX_CA_CERT_PATH` set, the app still checks the certificate, and trusts only that authority. A certificate it cannot verify stops the start with an error. A file the app cannot use stops the start with an error naming `PLEX_CA_CERT_PATH` and the reason, such as `PLEX_CA_CERT_PATH: cannot read the CA file: no such file or directory`, but not the path, so check the mount against the path you set. The path must be absolute, and the file a regular file of at most 1 MiB holding at least one PEM certificate. The start-up log shows this setting only as `configured` or `unset`.
 
 A plain `http://` address to another machine works, but the app logs a warning at start, because your Plex token then crosses the network unencrypted.
 
