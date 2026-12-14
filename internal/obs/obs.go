@@ -1,7 +1,7 @@
 // Package obs defines plex-language-sync's Prometheus metrics, served on the
 // opt-in METRICS_LISTEN_ADDR listener under the prefix plex_language_sync_.
-// Every label takes a value from a closed set this package names, and every
-// labelled series is seeded at 0 so its first event shows in increase().
+// Every label declares its closed set of values, so measure seeds each
+// labelled series at 0 and its first event shows in increase().
 //
 // A nil *Metrics records nothing, so a collaborator built without one works.
 package obs
@@ -29,10 +29,7 @@ const (
 	StallAllClientsAbsent   = "all_clients_absent"
 )
 
-var (
-	trackKinds  = []TrackKind{TrackAudio, TrackSubtitle}
-	stallCauses = []string{StallSessionsUnreadable, StallAllClientsAbsent}
-)
+var stallCauses = []string{StallSessionsUnreadable, StallAllClientsAbsent}
 
 // Metrics holds the app's instruments and the registry that serves them.
 type Metrics struct {
@@ -61,8 +58,7 @@ type Metrics struct {
 // New builds and registers every instrument, with each labelled series at 0.
 // version is the release this process runs, the build_info label.
 func New(version string) *Metrics {
-	buildInfo := measure.NewLabeledGauge("build_info",
-		"Always 1; the version label is the release this process runs.", measure.UnitNone, []string{"version"})
+	buildInfo := measure.NewInfo("build_info", "Always 1; the version label is the release this process runs.", []string{"version"})
 	m := &Metrics{
 		reg:          measure.NewRegistry("plex_language_sync"),
 		wsConnected:  measure.NewGauge("websocket_connected", "1 while the Plex WebSocket notification stream is connected, else 0.", measure.UnitNone),
@@ -74,13 +70,17 @@ func New(version string) *Metrics {
 		scanDeadline: measure.NewGauge("deep_scan_deadline_timestamp_seconds",
 			"Unix time by which the next complete deep scan is due; 0 while the deep scan is off.", measure.UnitSeconds),
 		scanRuns: measure.NewLabeledCounter("deep_scan_runs_total",
-			"Deep scans finished, by result: complete covered its whole window, incomplete stopped early.", measure.UnitCount, []string{"result"}),
+			"Deep scans finished, by result: complete covered its whole window, incomplete stopped early.", measure.UnitCount, []string{"result"},
+			measure.WithValues("result", "complete", "incomplete")),
 		resolutionStalled: measure.NewLabeledGauge("user_resolution_stalled",
-			"1 while no play event can be attributed to a user, by cause, else 0.", measure.UnitNone, []string{"cause"}),
+			"1 while no play event can be attributed to a user, by cause, else 0.", measure.UnitNone, []string{"cause"},
+			measure.WithValues("cause", stallCauses...)),
 		playEvents: measure.NewLabeledCounter("play_events_total",
-			"Play events handled, by outcome: attributed to a user, or skipped as unattributable.", measure.UnitCount, []string{"outcome"}),
+			"Play events handled, by outcome: attributed to a user, or skipped as unattributable.", measure.UnitCount, []string{"outcome"},
+			measure.WithValues("outcome", "attributed", "skipped")),
 		trackUpdates: measure.NewLabeledCounter("track_updates_total",
-			"Stream selection writes to Plex, by kind (audio, subtitle) and result (set, failed).", measure.UnitCount, []string{"kind", "result"}),
+			"Stream selection writes to Plex, by kind (audio, subtitle) and result (set, failed).", measure.UnitCount, []string{"kind", "result"},
+			measure.WithValues("kind", string(TrackAudio), string(TrackSubtitle)), measure.WithValues("result", "set", "failed")),
 		cacheSaveFailures: measure.NewCounter("cache_save_failures_total", "Failed saves of the cache to /config by the deep scan or at shutdown.", measure.UnitCount),
 		sharedUsers:       measure.NewGauge("shared_users", "Shared Plex users the app currently follows, besides the admin.", measure.UnitNone),
 		refreshLast: measure.NewGauge("token_refresh_last_success_timestamp_seconds",
@@ -90,20 +90,7 @@ func New(version string) *Metrics {
 	}
 	m.reg.MustRegister(buildInfo, m.wsConnected, m.wsReconnects, m.scanLastSuccess, m.scanInterval, m.scanDeadline, m.scanRuns,
 		m.resolutionStalled, m.playEvents, m.trackUpdates, m.cacheSaveFailures, m.sharedUsers, m.refreshLast, m.refreshDeadline)
-	buildInfo.Set(1, version)
-	for _, r := range []string{"complete", "incomplete"} {
-		m.scanRuns.Add(0, r)
-	}
-	for _, c := range stallCauses {
-		m.resolutionStalled.Set(0, c)
-	}
-	for _, o := range []string{"attributed", "skipped"} {
-		m.playEvents.Add(0, o)
-	}
-	for _, k := range trackKinds {
-		m.trackUpdates.Add(0, string(k), "set")
-		m.trackUpdates.Add(0, string(k), "failed")
-	}
+	buildInfo.Set(version)
 	return m
 }
 
