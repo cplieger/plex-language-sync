@@ -119,6 +119,8 @@ func (l *Listener) Listen(ctx context.Context, h Handler) {
 		stableThreshold = time.Minute
 	}
 	backoff := minBackoff
+	// wait is the jittered backoff the last disconnect slept.
+	var wait time.Duration
 	reconnecting := false
 	reconnects := 0
 	// downSince is when the connection last dropped; zero before the first.
@@ -132,7 +134,7 @@ func (l *Listener) Listen(ctx context.Context, h Handler) {
 			reconnects++
 			slog.Info("attempting websocket reconnect",
 				"attempt", reconnects,
-				"backoff", backoff.String())
+				"backoff", wait.String())
 		}
 		connected, handshakeAt, err := l.connectAndListen(ctx, h, downSince)
 		l.cfg.Loop.Beat()
@@ -156,9 +158,10 @@ func (l *Listener) Listen(ctx context.Context, h Handler) {
 		}
 		h.OnConnection(ctx, false)
 		downSince = outageStart(downSince, connected)
-		logDisconnect(ctx, err, backoff, stable, reconnects)
+		wait = httpclient.JitteredBackoff(backoff)
+		logDisconnect(ctx, err, wait, stable, reconnects)
 
-		if !Wait(ctx, l.cfg.Loop, backoff) {
+		if !Wait(ctx, l.cfg.Loop, wait) {
 			return
 		}
 		reconnecting = true

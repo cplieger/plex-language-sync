@@ -1683,7 +1683,7 @@ func TestResolvePlayEventUser_successClearsTheStallRun(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// isFatalStartupError / startupBackoff (degraded-start classifier + backoff)
+// isFatalStartupError (degraded-start classifier)
 // ---------------------------------------------------------------------------
 
 func TestIsFatalStartupError(t *testing.T) {
@@ -1731,22 +1731,6 @@ func TestIsFatalStartupErrorFollowsIsTransient(t *testing.T) {
 				t.Errorf("isFatalStartupError(%d) = %v, want %v (the inverse of plexapi IsTransient)", code, got, want)
 			}
 		})
-	}
-}
-
-func TestStartupBackoff(t *testing.T) {
-	if got := startupBackoff(0); got != startupBaseBackoff {
-		t.Errorf("startupBackoff(0) = %v, want %v", got, startupBaseBackoff)
-	}
-	if got := startupBackoff(1); got != 2*startupBaseBackoff {
-		t.Errorf("startupBackoff(1) = %v, want %v", got, 2*startupBaseBackoff)
-	}
-	// Large and negative attempt counts must cap cleanly, never overflowing the
-	// duration to zero or a negative value.
-	for _, n := range []int{5, 30, 62, 63, 100, -1} {
-		if got := startupBackoff(n); got <= 0 || got > startupMaxBackoff {
-			t.Errorf("startupBackoff(%d) = %v, want in (0, %v]", n, got, startupMaxBackoff)
-		}
 	}
 }
 

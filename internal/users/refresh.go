@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 )
@@ -182,19 +183,14 @@ func (m *Manager) InitialRefreshWithRetry(ctx context.Context, adminClient *plex
 
 		// Sleep until the next attempt; cancellable by context for
 		// fast shutdown.
+		wait := httpclient.JitteredBackoff(delay)
 		slog.Info("initial user token refresh yielded no users, retrying",
 			"attempt", attempt,
-			"next_wait", delay.Round(time.Millisecond))
-		select {
-		case <-time.After(delay):
-		case <-ctx.Done():
+			"next_wait", wait.Round(time.Millisecond))
+		if httpclient.SleepCtx(ctx, wait) != nil {
 			return
 		}
-
-		delay *= 2
-		if delay > cfg.MaxDelay {
-			delay = cfg.MaxDelay
-		}
+		delay = min(httpclient.SafeDouble(delay), cfg.MaxDelay)
 	}
 }
 

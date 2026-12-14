@@ -1,6 +1,10 @@
 package notify
 
-import "time"
+import (
+	"time"
+
+	"github.com/cplieger/go/httpclient/v2"
+)
 
 // Config holds the reconnect loop's tunables and its health loop.
 // Production uses DefaultConfig() with Loop set; tests shrink durations so
@@ -44,5 +48,5 @@ func nextBackoff(current, minB, maxB time.Duration, stable bool) time.Duration {
 	if stable {
 		return minB
 	}
-	return max(min(current*2, maxB), minB)
+	return max(min(httpclient.SafeDouble(current), maxB), minB)
 }
