@@ -105,6 +105,7 @@ func TestLoadSchedulerInterval(t *testing.T) {
 		{"off disables", "off", 0, false},
 		{"disabled disables", "disabled", 0, false},
 		{"OFF case-insensitive", "OFF", 0, false},
+		{"a non-ASCII fold is not a sentinel", "d\u0130sabled", 24 * time.Hour, true},
 		{"zero disables", "0", 0, false},
 		{"zero seconds disables", "0s", 0, false},
 		{"bogus falls back to default", "notaduration", 24 * time.Hour, true},
@@ -1955,11 +1956,11 @@ func TestLoadConfigWarningsOmitTheValue(t *testing.T) {
 	}
 	const boolWant = `error="environment variable %s: malformed value: want true/1/yes/on or false/0/no/off" default=true`
 	records := map[string]string{
-		`msg="invalid LOG_LEVEL, using default"`:                `want="debug, info, warn or error, optionally with an offset such as warn+1" default=info`,
-		`msg="invalid UPDATE_LEVEL, defaulting to show"`:        `want="show or season"`,
-		`msg="invalid UPDATE_STRATEGY, defaulting to all"`:      `want="all or next"`,
-		`msg="cannot parse SUBTITLE_MATCH_TIER, using default"`: `want="identical, same-language, other-region, other-script, intelligible or shared-literacy" default=other-region`,
-		`msg="cannot parse DEEP_SCAN_INTERVAL, using default"`:  `want="a Go duration such as 24h, or off" default=24h0m0s`,
+		`msg="invalid LOG_LEVEL, using default"`:                             `want="debug, info, warn or error, optionally with an offset such as warn+1" default=info`,
+		`msg="invalid UPDATE_LEVEL, defaulting to show"`:                     `want="show or season"`,
+		`msg="invalid UPDATE_STRATEGY, defaulting to all"`:                   `want="all or next"`,
+		`msg="cannot parse SUBTITLE_MATCH_TIER, using default"`:              `want="identical, same-language, other-region, other-script, intelligible or shared-literacy" default=other-region`,
+		`msg="cannot parse interval, using default" name=DEEP_SCAN_INTERVAL`: `default=24h0m0s`,
 	}
 	for _, k := range []string{"TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES"} {
 		records[`msg="invalid boolean setting, using default" key=`+k] = fmt.Sprintf(boolWant, k)
@@ -1985,7 +1986,7 @@ func TestLoadSchedulerIntervalNegativeOmitsTheValue(t *testing.T) {
 		t.Errorf("loadSchedulerInterval() = %v, %t, want the default, enabled", got, on)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "DEEP_SCAN_INTERVAL is negative") || strings.Contains(out, "1234567") {
+	if !strings.Contains(out, `msg="interval is negative, using default" name=DEEP_SCAN_INTERVAL`) || strings.Contains(out, "1234567") {
 		t.Errorf("negative interval warning %q, want the message without the value", out)
 	}
 }
