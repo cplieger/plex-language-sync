@@ -19,7 +19,7 @@ require (
 	github.com/cplieger/go/slogx v1.2.0-dev.4
 	github.com/cplieger/go/textsafe v1.2.0-dev.2
 	github.com/cplieger/langtag/v3 v3.3.0-dev.10
-	github.com/cplieger/plexapi/v4 v4.0.0-dev.18
+	github.com/cplieger/plexapi/v4 v4.0.0-dev.21
 	golang.org/x/sync v0.25.0
 	pgregory.net/rapid v1.3.0
 )
