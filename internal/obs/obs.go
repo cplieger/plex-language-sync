@@ -1,7 +1,8 @@
 // Package obs defines plex-language-sync's Prometheus metrics, served on the
 // opt-in METRICS_LISTEN_ADDR listener under the prefix plex_language_sync_.
-// Every label declares its closed set of values, so measure seeds each
-// labelled series at 0 and its first event shows in increase().
+// Each labelled counter and gauge declares its values with measure.WithValues,
+// so measure seeds every combination at 0 and its first event shows in
+// increase().
 //
 // A nil *Metrics records nothing, so a collaborator built without one works.
 package obs
