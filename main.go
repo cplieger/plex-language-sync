@@ -502,7 +502,7 @@ const (
 )
 
 // connectAndResolveAdmin verifies the Plex connection and resolves the admin
-// user, retrying transient failures with capped exponential backoff. On the
+// user, retrying transient failures with capped, jittered exponential backoff. On the
 // first transient failure it starts live (a degraded start), then keeps
 // retrying until Plex answers. It is the websocket loop's first phase: it
 // beats live's websocket loop after each attempt and through each backoff
@@ -511,7 +511,7 @@ const (
 // mid-retry.
 func connectAndResolveAdmin(ctx context.Context, client *plex.Client, live *liveness) (*plex.ServerIdentity, *plex.User, error) {
 	var degradedSince time.Time
-	for attempt := 0; ; attempt++ {
+	for delay := startupBaseBackoff; ; delay = min(httpclient.SafeDouble(delay), startupMaxBackoff) {
 		identity, admin, err := connectOnce(ctx, client)
 		live.websocket.Beat()
 		if err == nil {
@@ -537,7 +537,7 @@ func connectAndResolveAdmin(ctx context.Context, client *plex.Client, live *live
 			degradedSince = time.Now()
 			slog.Warn("initial plex connection failed; starting in degraded state and retrying", "error", err)
 		}
-		if !notify.Wait(ctx, live.websocket, startupBackoff(attempt)) {
+		if !notify.Wait(ctx, live.websocket, httpclient.JitteredBackoff(delay)) {
 			return nil, nil, ctx.Err()
 		}
 	}
@@ -566,20 +566,6 @@ func logConnected(identity *plex.ServerIdentity, admin *plex.User) {
 	slog.Info("authenticated as admin user",
 		"name", textsafe.SanitizeSingleLine(admin.Name),
 		"id", textsafe.SanitizeSingleLine(admin.ID))
-}
-
-// startupBackoff returns the delay before retry attempt n (0-indexed):
-// startupBaseBackoff * 2^n, capped at startupMaxBackoff. The shift is guarded
-// so a large attempt count cannot overflow the duration to a negative value.
-func startupBackoff(attempt int) time.Duration {
-	if attempt < 0 || attempt >= 30 {
-		return startupMaxBackoff
-	}
-	d := startupBaseBackoff << attempt
-	if d <= 0 || d > startupMaxBackoff {
-		return startupMaxBackoff
-	}
-	return d
 }
 
 // isFatalStartupError reports whether an initial Plex connect/admin-resolve
