@@ -3,6 +3,7 @@ package plex
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -149,6 +150,9 @@ func TestNewClient_CAWithoutCertsKeepsItsError(t *testing.T) {
 	if !errors.Is(err, httpclient.ErrNoCertsInPEM) || errors.Is(err, errInvalidServerURL) {
 		t.Fatalf("NewClient error = %v, want httpclient.ErrNoCertsInPEM", err)
 	}
+	if want := "PLEX_CA_CERT_PATH: the CA file holds no PEM certificate"; err.Error() != want {
+		t.Errorf("NewClient error = %q, want %q", err, want)
+	}
 }
 
 // TestNewClient_CAReadErrorOmitsThePath pins that a PLEX_CA_CERT_PATH the app
@@ -161,25 +165,25 @@ func TestNewClient_CAReadErrorOmitsThePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	big := filepath.Join(dir, "big.pem")
-	if err := os.WriteFile(big, make([]byte, maxCACertSize+1), 0o600); err != nil {
+	if err := os.WriteFile(big, make([]byte, 1<<20+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for path, reason := range map[string]string{
-		token:                         "the path must be an absolute path inside the container",
-		filepath.Join(dir, "missing"): syscall.ENOENT.Error(),
-		dir:                           "not a regular file",
-		big:                           "the file is larger than 1 MB",
+		token:                         "the CA file path is not a valid absolute path",
+		filepath.Join(dir, "missing"): "cannot read the CA file: " + syscall.ENOENT.Error(),
+		dir:                           "the CA file is not a regular file",
+		big:                           "the CA file is larger than 1 MiB",
 	} {
 		t.Run(reason, func(t *testing.T) {
 			var err error
 			logged := captureSlog(t, func() {
 				_, err = NewClient(Options{ServerURL: "https://plex:32400", Token: masked.NewSecret("tok"), CACertPath: path})
 			})
-			if want := "cannot read PLEX_CA_CERT_PATH: " + reason; err == nil || err.Error() != want {
+			if want := "PLEX_CA_CERT_PATH: " + reason; err == nil || err.Error() != want {
 				t.Fatalf("NewClient(CACertPath %q) error = %v, want %q", path, err, want)
 			}
-			if errors.Unwrap(err) != nil {
-				t.Errorf("error %q keeps a cause, want none", err)
+			if _, ok := errors.AsType[*fs.PathError](err); ok {
+				t.Errorf("error %q reaches a *fs.PathError, which names the path", err)
 			}
 			if strings.Contains(logged, token) {
 				t.Errorf("log %q carries the path", logged)

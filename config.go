@@ -314,10 +314,10 @@ func loadMetricsListenAddr() string {
 // position, never its text, which can hold a credential; the other entries
 // still apply, so a broken entry never stops the start.
 func loadHostPolicy() *httpserver.HostPolicy {
-	policy, invalid := httpserver.ParseHostList(strings.Split(os.Getenv("ALLOWED_HOSTS"), ","), httpserver.WithLoopbackExempt(true))
-	if len(invalid) > 0 {
-		positions := make([]int, len(invalid))
-		for i, index := range invalid {
+	policy, refused := httpserver.ParseHostSetting("ALLOWED_HOSTS", httpserver.SplitHostSetting(os.Getenv("ALLOWED_HOSTS")), httpserver.WithLoopbackExempt(true))
+	if len(refused.Setting) > 0 {
+		positions := make([]int, len(refused.Setting))
+		for i, index := range refused.Setting {
 			positions[i] = index + 1
 		}
 		slog.Warn("ALLOWED_HOSTS entries dropped: give a bare host name or IP address, with no scheme, path or CIDR prefix",
