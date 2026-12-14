@@ -69,11 +69,11 @@ func TestListenOps(t *testing.T) {
 	t.Cleanup(func() { taken.Close() })
 	// Each refusal names the setting and its reason, never the address, which
 	// a miswired Compose entry can fill with the token.
-	for addr, reason := range map[string]string{
-		"sentinel-bind-token":       "missing port in address",
-		"tok:sentinel-bind-token:1": "too many colons in address",
-		":sentinel-bind-token":      "the host or port does not resolve",
-		taken.Addr().String():       "port already in use",
+	for addr, tc := range map[string]struct{ secret, reason string }{
+		"sentinel-bind-token":       {"sentinel-bind-token", "missing port in address"},
+		"tok:sentinel-bind-token:1": {"sentinel-bind-token", "too many colons in address"},
+		":sentinel-bind-token":      {"sentinel-bind-token", "the host or port does not resolve"},
+		taken.Addr().String():       {taken.Addr().String(), "port already in use"},
 	} {
 		t.Run(addr, func(t *testing.T) {
 			t.Parallel()
@@ -81,7 +81,7 @@ func TestListenOps(t *testing.T) {
 			if err == nil {
 				t.Fatalf("listenOps(%q) bound %s, want an error", addr, ms.Addr())
 			}
-			assertBindError(t, err, addr, reason)
+			assertBindError(t, err, tc.secret, tc.reason)
 		})
 	}
 	t.Run("a stop during the in-use retry", func(t *testing.T) {
@@ -97,14 +97,14 @@ func TestListenOps(t *testing.T) {
 }
 
 // assertBindError checks err is the bind refusal for reason, and that no
-// rendering of it carries addr.
-func assertBindError(t *testing.T, err error, addr, reason string) {
+// rendering of it carries secret.
+func assertBindError(t *testing.T, err error, secret, reason string) {
 	t.Helper()
 	if want := "httpserver: cannot listen on METRICS_LISTEN_ADDR: " + reason; err.Error() != want {
 		t.Errorf("error %q, want %q", err, want)
 	}
-	if shown := fmt.Sprintf("%v %+v %#v", err, err, err); strings.Contains(shown, addr) {
-		t.Errorf("error renders %q, which carries the address %q", shown, addr)
+	if shown := fmt.Sprintf("%v %+v %#v", err, err, err); strings.Contains(shown, secret) {
+		t.Errorf("error renders %q, which carries %q from the address", shown, secret)
 	}
 }
 
