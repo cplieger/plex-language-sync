@@ -460,9 +460,7 @@ func TestRequireEnvFromFile(t *testing.T) {
 // line ending from a KEY_FILE value and returns every other byte as
 // written (a secret may legitimately contain whitespace), so requireEnv
 // itself must trim for the two values it reads — a Plex URL and a Plex
-// token, where padding means a malformed URL or a 401. Every shape below
-// reaches envx with whitespace still attached; the app must see none of
-// it. Interior whitespace is left alone: TrimSpace trims edges, and a
+// token, where padding means a malformed URL or a 401. Interior whitespace is left alone: TrimSpace trims edges, and a
 // value with a space in the middle is a broken secret the operator should
 // see verbatim rather than have silently rewritten.
 func TestRequireEnvTrimsFileWhitespace(t *testing.T) {
@@ -513,53 +511,49 @@ func TestRequireEnvTrimsEnvWhitespace(t *testing.T) {
 	}
 }
 
-// TestRequireEnvWarnsWhenItTrims pins the warning the trim logs: exactly one
-// WARN naming the key when the trim changed the value, on either channel, and
-// none when it did not. A file's single line ending is envx's to remove, so it
-// warns nothing. The value is a canary that must not reach the log in part.
-func TestRequireEnvWarnsWhenItTrims(t *testing.T) {
-	const head, tail = "canary7f3a", "9c41d2e8"
-	const canary = head + tail
-	tests := []struct {
-		name, env, file string
-		warn            bool
-	}{
-		{"padded variable", " " + canary + "\t", "", true},
-		{"padded file", "", "  " + canary + "\n\n", true},
-		{"bare variable", canary, "", false},
-		{"file with one line ending", "", canary + "\n", false},
+// TestLoadConfigWarnsWhenItTrims pins the warning the trim logs, through a
+// start: exactly one WARN naming PLEX_TOKEN when the trim changed the value,
+// on either channel, logged before LOG_LEVEL applies so a level above error
+// keeps it, and no record at all when the value needed no trim. A file's one
+// trailing line ending is envx's to remove, so it warns nothing. No four
+// bytes of the planted token reach the output.
+func TestLoadConfigWarnsWhenItTrims(t *testing.T) {
+	const token = "Qz7xKp9wVb3mTr5c"
+	file := func(t *testing.T, content string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "plex_token.txt")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return "PLEX_TOKEN_FILE=" + path
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.file == "" {
-				unsetEnv(t, "TEST_SECRET_FILE")
-				t.Setenv("TEST_SECRET", tt.env)
-			} else {
-				secretFile := filepath.Join(t.TempDir(), "secret.txt")
-				if err := os.WriteFile(secretFile, []byte(tt.file), 0o600); err != nil {
-					t.Fatal(err)
+	cases := []struct {
+		name string
+		env  func(t *testing.T) string
+		warn bool
+	}{
+		{"padded variable", func(*testing.T) string { return "PLEX_TOKEN= " + token + "\t" }, true},
+		{"padded file", func(t *testing.T) string { return file(t, "  "+token+"\n\n") }, true},
+		{"bare variable", func(*testing.T) string { return "PLEX_TOKEN=" + token }, false},
+		{"file with one line ending", func(t *testing.T) string { return file(t, token+"\r\n") }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, stdout, err := runConfigChild(t, []string{"PLEX_URL=http://plex:32400", "LOG_LEVEL=error+1", tc.env(t)})
+			if err != nil {
+				t.Fatalf("loadConfig child = %v, want success; stderr %q, stdout %q", err, out, stdout)
+			}
+			want := regexp.MustCompile(`\A\z`)
+			if tc.warn {
+				want = regexp.MustCompile(`\Atime=\S+ level=WARN msg="surrounding whitespace removed from a setting" key=PLEX_TOKEN\n\z`)
+			}
+			if !want.MatchString(out) {
+				t.Errorf("stderr %q, want it to match %q", out, want)
+			}
+			for i := 0; i+4 <= len(token); i++ {
+				if strings.Contains(out+stdout, token[i:i+4]) {
+					t.Errorf("the output carries %q, part of the token: stderr %q", token[i:i+4], out)
 				}
-				unsetEnv(t, "TEST_SECRET")
-				t.Setenv("TEST_SECRET_FILE", secretFile)
-			}
-			buf := captureLogs(t, slog.LevelDebug)
-
-			if got := requireEnv("TEST_SECRET").Reveal(); got != canary {
-				t.Fatalf("requireEnv = %q, want the bare canary", got)
-			}
-			out := buf.String()
-			if strings.Contains(out, head) || strings.Contains(out, tail) {
-				t.Fatalf("the log carries part of the value: %s", out)
-			}
-			want := 0
-			if tt.warn {
-				want = 1
-			}
-			if n := strings.Count(out, "level=WARN"); n != want {
-				t.Fatalf("logged %d warnings, want %d: %s", n, want, out)
-			}
-			if tt.warn && !strings.Contains(out, `msg="surrounding whitespace removed from a setting" key=TEST_SECRET`) {
-				t.Fatalf("the warning does not name the key: %s", out)
 			}
 		})
 	}
