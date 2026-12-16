@@ -513,6 +513,58 @@ func TestRequireEnvTrimsEnvWhitespace(t *testing.T) {
 	}
 }
 
+// TestRequireEnvWarnsWhenItTrims pins the warning the trim logs: exactly one
+// WARN naming the key when the trim changed the value, on either channel, and
+// none when it did not. A file's single line ending is envx's to remove, so it
+// warns nothing. The value is a canary that must not reach the log in part.
+func TestRequireEnvWarnsWhenItTrims(t *testing.T) {
+	const head, tail = "canary7f3a", "9c41d2e8"
+	const canary = head + tail
+	tests := []struct {
+		name, env, file string
+		warn            bool
+	}{
+		{"padded variable", " " + canary + "\t", "", true},
+		{"padded file", "", "  " + canary + "\n\n", true},
+		{"bare variable", canary, "", false},
+		{"file with one line ending", "", canary + "\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.file == "" {
+				unsetEnv(t, "TEST_SECRET_FILE")
+				t.Setenv("TEST_SECRET", tt.env)
+			} else {
+				secretFile := filepath.Join(t.TempDir(), "secret.txt")
+				if err := os.WriteFile(secretFile, []byte(tt.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				unsetEnv(t, "TEST_SECRET")
+				t.Setenv("TEST_SECRET_FILE", secretFile)
+			}
+			buf := captureLogs(t, slog.LevelDebug)
+
+			if got := requireEnv("TEST_SECRET").Reveal(); got != canary {
+				t.Fatalf("requireEnv = %q, want the bare canary", got)
+			}
+			out := buf.String()
+			if strings.Contains(out, head) || strings.Contains(out, tail) {
+				t.Fatalf("the log carries part of the value: %s", out)
+			}
+			want := 0
+			if tt.warn {
+				want = 1
+			}
+			if n := strings.Count(out, "level=WARN"); n != want {
+				t.Fatalf("logged %d warnings, want %d: %s", n, want, out)
+			}
+			if tt.warn && !strings.Contains(out, `msg="surrounding whitespace removed from a setting" key=TEST_SECRET`) {
+				t.Fatalf("the warning does not name the key: %s", out)
+			}
+		})
+	}
+}
+
 // TestLoadConfigTrimsFileSecrets pins the trim end-to-end through
 // loadConfig: a PLEX_URL_FILE / PLEX_TOKEN_FILE mount whose content
 // carries surrounding whitespace must reach the config as the bare URL and
