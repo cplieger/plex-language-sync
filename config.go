@@ -77,9 +77,9 @@ type config struct {
 }
 
 // loadConfig reads environment variables into a config value, applying
-// the defaults and validation rules. On missing required vars or a
-// malformed proxy setting it emits slog.Error and terminates the process
-// via os.Exit(1).
+// the defaults and validation rules. On a required variable that is
+// missing, blank or unreadable, or a malformed proxy setting, it emits
+// slog.Error and terminates the process via os.Exit(1).
 func loadConfig() config {
 	// Install the configured handler BEFORE the first envx read so a
 	// malformed value warns through it rather than Go's pre-setup default
@@ -197,20 +197,21 @@ func configuredOrUnset(v string) string {
 // Environment helpers
 // ---------------------------------------------------------------------------
 
-// requireEnv returns KEY through envx.Secret (envx owns the KEY_FILE rules),
-// trimmed, and exits on any error or a value blank after the trim. PLEX_URL
-// and PLEX_TOKEN carry no meaningful edge whitespace, so the trim lives here
-// rather than in envx. The normalized value is returned as a masked.Secret.
+// requireEnv returns KEY through envx.Secret (envx owns the KEY_FILE rules,
+// and refuses a value with no visible character) and exits on any error.
+// PLEX_URL and PLEX_TOKEN carry no meaningful edge whitespace, so the value is
+// trimmed here, once, and nothing downstream trims it again. A trim that
+// changed the value logs one warning naming the key and none of the value.
 func requireEnv(key envx.Key) masked.Secret {
 	s, err := envx.Secret(key)
 	if err != nil {
 		slog.Error("required environment variable is missing or unreadable", "key", string(key), "error", err)
 		os.Exit(1)
 	}
-	v := strings.TrimSpace(s.Reveal())
-	if v == "" {
-		slog.Error("required environment variable is blank", "key", string(key))
-		os.Exit(1)
+	raw := s.Reveal()
+	v := strings.TrimSpace(raw)
+	if v != raw {
+		slog.Warn("surrounding whitespace removed from a setting", "key", string(key))
 	}
 	return masked.NewSecret(v)
 }

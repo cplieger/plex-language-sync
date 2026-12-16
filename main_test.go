@@ -460,9 +460,7 @@ func TestRequireEnvFromFile(t *testing.T) {
 // line ending from a KEY_FILE value and returns every other byte as
 // written (a secret may legitimately contain whitespace), so requireEnv
 // itself must trim for the two values it reads — a Plex URL and a Plex
-// token, where padding means a malformed URL or a 401. Every shape below
-// reaches envx with whitespace still attached; the app must see none of
-// it. Interior whitespace is left alone: TrimSpace trims edges, and a
+// token, where padding means a malformed URL or a 401. Interior whitespace is left alone: TrimSpace trims edges, and a
 // value with a space in the middle is a broken secret the operator should
 // see verbatim rather than have silently rewritten.
 func TestRequireEnvTrimsFileWhitespace(t *testing.T) {
@@ -513,6 +511,54 @@ func TestRequireEnvTrimsEnvWhitespace(t *testing.T) {
 	}
 }
 
+// TestLoadConfigWarnsWhenItTrims pins the warning the trim logs, through a
+// start: exactly one WARN naming PLEX_TOKEN when the trim changed the value,
+// on either channel, logged before LOG_LEVEL applies so a level above error
+// keeps it, and no record at all when the value needed no trim. A file's one
+// trailing line ending is envx's to remove, so it warns nothing. No four
+// bytes of the planted token reach the output.
+func TestLoadConfigWarnsWhenItTrims(t *testing.T) {
+	const planted = "Qz7xKp9wVb3mTr5c"
+	file := func(t *testing.T, content string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "plex_token.txt")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return "PLEX_TOKEN_FILE=" + path
+	}
+	cases := []struct {
+		name string
+		env  func(t *testing.T) string
+		warn bool
+	}{
+		{"padded variable", func(*testing.T) string { return "PLEX_TOKEN= " + planted + "\t" }, true},
+		{"padded file", func(t *testing.T) string { return file(t, "  "+planted+"\n\n") }, true},
+		{"bare variable", func(*testing.T) string { return "PLEX_TOKEN=" + planted }, false},
+		{"file with one line ending", func(t *testing.T) string { return file(t, planted+"\r\n") }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, stdout, err := runConfigChild(t, []string{"PLEX_URL=http://plex:32400", "LOG_LEVEL=error+1", tc.env(t)})
+			if err != nil {
+				t.Fatalf("loadConfig child = %v, want success; stderr %q, stdout %q", err, out, stdout)
+			}
+			want := regexp.MustCompile(`\A\z`)
+			if tc.warn {
+				want = regexp.MustCompile(`\Atime=\S+ level=WARN msg="surrounding whitespace removed from a setting" key=PLEX_TOKEN\n\z`)
+			}
+			if !want.MatchString(out) {
+				t.Errorf("stderr %q, want it to match %q", out, want)
+			}
+			for i := 0; i+4 <= len(planted); i++ {
+				if strings.Contains(out+stdout, planted[i:i+4]) {
+					t.Errorf("the output carries %q, part of the token: stderr %q", planted[i:i+4], out)
+				}
+			}
+		})
+	}
+}
+
 // TestLoadConfigTrimsFileSecrets pins the trim end-to-end through
 // loadConfig: a PLEX_URL_FILE / PLEX_TOKEN_FILE mount whose content
 // carries surrounding whitespace must reach the config as the bare URL and
@@ -554,10 +600,6 @@ func TestLoadConfigTrimsFileSecrets(t *testing.T) {
 		t.Errorf("plexToken = %q, want secret-token", cfg.plexToken.Reveal())
 	}
 }
-
-// ---------------------------------------------------------------------------
-// readSecretFile bounds
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // notifyAdapter trigger gates
@@ -1781,12 +1823,15 @@ func inheritedEnv(prefixes []string) []string {
 	return env
 }
 
-// TestLoadConfigRefusalIsOneRecord runs loadConfig in a child under
+// TestLoadConfigRefusalIsOneErrorRecord runs loadConfig in a child under
 // LOG_LEVEL=error+1 and requires each refusal to exit 1 with empty stdout and
 // a stderr of exactly one ERROR record whose only attributes are the ones
-// listed, so a refusal that adds the value, or prints it anywhere, fails. The
-// blank PLEX_URL_FILE and proxy rows keep those reads ahead of LOG_LEVEL too.
-func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
+// listed, so a refusal that adds the value, or prints it anywhere, fails.
+// The only other record allowed is the one a row names in before: envx's
+// WARN that a set PLEX_TOKEN was ignored for PLEX_TOKEN_FILE, which names
+// both variables and no value. The blank PLEX_URL_FILE and proxy rows keep
+// those reads ahead of LOG_LEVEL too.
+func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 	const (
 		token     = "sentinel-record-token"
 		proxyPass = "sentinel-proxy-pass"
@@ -1797,28 +1842,35 @@ func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
 	cases := []struct {
 		name   string
 		env    []string
+		before string
 		record string
 	}{
 		{
 			name:   "blank PLEX_URL_FILE beside a working token",
 			env:    []string{"PLEX_URL_FILE=", "PLEX_TOKEN=" + token},
-			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL from PLEX_URL_FILE: secret file path is blank"`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL from PLEX_URL_FILE: secret file path is blank; set PLEX_URL_FILE to the secret file's path, or unset it to use PLEX_URL"`,
 		},
 		{
 			name:   "blank PLEX_TOKEN_FILE beside PLEX_TOKEN",
 			env:    []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE="},
-			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file path is blank"`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file path is blank; set PLEX_TOKEN_FILE to the secret file's path, or unset it to use PLEX_TOKEN"`,
 		},
 		{
-			name: "missing PLEX_TOKEN_FILE beside PLEX_TOKEN",
-			env:  []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE=" + missing},
+			name:   "missing PLEX_TOKEN_FILE beside PLEX_TOKEN",
+			env:    []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE=" + missing},
+			before: `msg=envx.secret.key_ignored key=PLEX_TOKEN file_key=PLEX_TOKEN_FILE`,
 			// The reason after "open: " is the platform's own wording.
-			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file could not be read: open: [^"]+"`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file could not be read: open: [^"\r\n]+; point PLEX_TOKEN_FILE at a readable regular file"`,
 		},
 		{
 			name:   "whitespace-only PLEX_TOKEN",
 			env:    []string{"PLEX_TOKEN=   "},
-			record: `msg="required environment variable is blank" key=PLEX_TOKEN`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN: secret is blank \(no visible character\); set PLEX_TOKEN to the secret, or PLEX_TOKEN_FILE to its file's path"`,
+		},
+		{
+			name:   "a byte-order mark alone in PLEX_URL",
+			env:    []string{"PLEX_URL=\ufeff", "PLEX_TOKEN=" + token},
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL: secret is blank \(no visible character\); set PLEX_URL to the secret, or PLEX_URL_FILE to its file's path"`,
 		},
 		{
 			name:   "HTTPS_PROXY without a scheme",
@@ -1836,9 +1888,13 @@ func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
 			if stdout != "" {
 				t.Errorf("stdout %q, want it empty", stdout)
 			}
-			want := regexp.MustCompile(`\Atime=\S+ level=ERROR ` + tc.record + `\n\z`)
+			before := ""
+			if tc.before != "" {
+				before = `time=\S+ level=WARN ` + tc.before + `\n`
+			}
+			want := regexp.MustCompile(`\A` + before + `time=\S+ level=ERROR ` + tc.record + `\n\z`)
 			if !want.MatchString(out) {
-				t.Errorf("stderr %q, want exactly one record matching %q", out, want)
+				t.Errorf("stderr %q, want exactly one ERROR record, after the WARN a row names, matching %q", out, want)
 			}
 			if strings.Contains(out, "unrecognized reason") {
 				t.Errorf("stderr %q, want a recognized open failure reason", out)
