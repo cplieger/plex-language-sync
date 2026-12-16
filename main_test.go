@@ -518,7 +518,7 @@ func TestRequireEnvTrimsEnvWhitespace(t *testing.T) {
 // trailing line ending is envx's to remove, so it warns nothing. No four
 // bytes of the planted token reach the output.
 func TestLoadConfigWarnsWhenItTrims(t *testing.T) {
-	const token = "Qz7xKp9wVb3mTr5c"
+	const planted = "Qz7xKp9wVb3mTr5c"
 	file := func(t *testing.T, content string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "plex_token.txt")
@@ -532,10 +532,10 @@ func TestLoadConfigWarnsWhenItTrims(t *testing.T) {
 		env  func(t *testing.T) string
 		warn bool
 	}{
-		{"padded variable", func(*testing.T) string { return "PLEX_TOKEN= " + token + "\t" }, true},
-		{"padded file", func(t *testing.T) string { return file(t, "  "+token+"\n\n") }, true},
-		{"bare variable", func(*testing.T) string { return "PLEX_TOKEN=" + token }, false},
-		{"file with one line ending", func(t *testing.T) string { return file(t, token+"\r\n") }, false},
+		{"padded variable", func(*testing.T) string { return "PLEX_TOKEN= " + planted + "\t" }, true},
+		{"padded file", func(t *testing.T) string { return file(t, "  "+planted+"\n\n") }, true},
+		{"bare variable", func(*testing.T) string { return "PLEX_TOKEN=" + planted }, false},
+		{"file with one line ending", func(t *testing.T) string { return file(t, planted+"\r\n") }, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -550,9 +550,9 @@ func TestLoadConfigWarnsWhenItTrims(t *testing.T) {
 			if !want.MatchString(out) {
 				t.Errorf("stderr %q, want it to match %q", out, want)
 			}
-			for i := 0; i+4 <= len(token); i++ {
-				if strings.Contains(out+stdout, token[i:i+4]) {
-					t.Errorf("the output carries %q, part of the token: stderr %q", token[i:i+4], out)
+			for i := 0; i+4 <= len(planted); i++ {
+				if strings.Contains(out+stdout, planted[i:i+4]) {
+					t.Errorf("the output carries %q, part of the token: stderr %q", planted[i:i+4], out)
 				}
 			}
 		})
