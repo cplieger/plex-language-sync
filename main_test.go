@@ -556,10 +556,6 @@ func TestLoadConfigTrimsFileSecrets(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// readSecretFile bounds
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // notifyAdapter trigger gates
 //
 // OnPlay short-circuits when TRIGGER_ON_PLAY is off, and OnTimeline when
@@ -1781,7 +1777,7 @@ func inheritedEnv(prefixes []string) []string {
 	return env
 }
 
-// TestLoadConfigRefusalIsOneRecord runs loadConfig in a child under
+// TestLoadConfigRefusalIsOneErrorRecord runs loadConfig in a child under
 // LOG_LEVEL=error+1 and requires each refusal to exit 1 with empty stdout and
 // a stderr of exactly one ERROR record whose only attributes are the ones
 // listed, so a refusal that adds the value, or prints it anywhere, fails.
@@ -1789,7 +1785,7 @@ func inheritedEnv(prefixes []string) []string {
 // WARN that a set PLEX_TOKEN was ignored for PLEX_TOKEN_FILE, which names
 // both variables and no value. The blank PLEX_URL_FILE and proxy rows keep
 // those reads ahead of LOG_LEVEL too.
-func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
+func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 	const (
 		token     = "sentinel-record-token"
 		proxyPass = "sentinel-proxy-pass"
@@ -1818,12 +1814,17 @@ func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
 			env:    []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE=" + missing},
 			before: `msg=envx.secret.key_ignored key=PLEX_TOKEN file_key=PLEX_TOKEN_FILE`,
 			// The reason after "open: " is the platform's own wording.
-			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file could not be read: open: [^"]+; point PLEX_TOKEN_FILE at a readable regular file"`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file could not be read: open: [^"\r\n]+; point PLEX_TOKEN_FILE at a readable regular file"`,
 		},
 		{
 			name:   "whitespace-only PLEX_TOKEN",
 			env:    []string{"PLEX_TOKEN=   "},
 			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN: secret is blank \(no visible character\); set PLEX_TOKEN to the secret, or PLEX_TOKEN_FILE to its file's path"`,
+		},
+		{
+			name:   "a byte-order mark alone in PLEX_URL",
+			env:    []string{"PLEX_URL=\ufeff", "PLEX_TOKEN=" + token},
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL: secret is blank \(no visible character\); set PLEX_URL to the secret, or PLEX_URL_FILE to its file's path"`,
 		},
 		{
 			name:   "HTTPS_PROXY without a scheme",
@@ -1847,7 +1848,7 @@ func TestLoadConfigRefusalIsOneRecord(t *testing.T) {
 			}
 			want := regexp.MustCompile(`\A` + before + `time=\S+ level=ERROR ` + tc.record + `\n\z`)
 			if !want.MatchString(out) {
-				t.Errorf("stderr %q, want exactly one record matching %q", out, want)
+				t.Errorf("stderr %q, want exactly one ERROR record, after the WARN a row names, matching %q", out, want)
 			}
 			if strings.Contains(out, "unrecognized reason") {
 				t.Errorf("stderr %q, want a recognized open failure reason", out)

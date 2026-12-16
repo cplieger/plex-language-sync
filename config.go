@@ -77,9 +77,9 @@ type config struct {
 }
 
 // loadConfig reads environment variables into a config value, applying
-// the defaults and validation rules. On missing required vars or a
-// malformed proxy setting it emits slog.Error and terminates the process
-// via os.Exit(1).
+// the defaults and validation rules. On a required variable that is
+// missing, blank or unreadable, or a malformed proxy setting, it emits
+// slog.Error and terminates the process via os.Exit(1).
 func loadConfig() config {
 	// Install the configured handler BEFORE the first envx read so a
 	// malformed value warns through it rather than Go's pre-setup default
