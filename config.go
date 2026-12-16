@@ -197,22 +197,18 @@ func configuredOrUnset(v string) string {
 // Environment helpers
 // ---------------------------------------------------------------------------
 
-// requireEnv returns KEY through envx.Secret (envx owns the KEY_FILE rules),
-// trimmed, and exits on any error or a value blank after the trim. PLEX_URL
-// and PLEX_TOKEN carry no meaningful edge whitespace, so the trim lives here
-// rather than in envx. The normalized value is returned as a masked.Secret.
+// requireEnv returns KEY through envx.Secret (envx owns the KEY_FILE rules,
+// and refuses a value with no visible character), trimmed, and exits on any
+// error. PLEX_URL and PLEX_TOKEN carry no meaningful edge whitespace, so the
+// trim lives here rather than in envx. The normalized value is returned as a
+// masked.Secret.
 func requireEnv(key envx.Key) masked.Secret {
 	s, err := envx.Secret(key)
 	if err != nil {
 		slog.Error("required environment variable is missing or unreadable", "key", string(key), "error", err)
 		os.Exit(1)
 	}
-	v := strings.TrimSpace(s.Reveal())
-	if v == "" {
-		slog.Error("required environment variable is blank", "key", string(key))
-		os.Exit(1)
-	}
-	return masked.NewSecret(v)
+	return masked.NewSecret(strings.TrimSpace(s.Reveal()))
 }
 
 // loadKeyPath reads KEY_PATH, defaulting to a folder of its own inside
