@@ -171,14 +171,10 @@ func (l *liveness) ready() {
 	l.opened.Store(true)
 }
 
-// readyz is the listener's GET /readyz: 200 while ready, 503 otherwise, with
-// no body.
 func (l *liveness) readyz() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		if !l.opened.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}
+	return health.CheckHandler(health.Check{
+		Signal: health.SignalFunc(l.opened.Load),
+		Reason: "the app has not opened /config or is shutting down",
 	})
 }
 

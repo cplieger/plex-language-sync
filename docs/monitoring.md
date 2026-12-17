@@ -112,7 +112,7 @@ The dashboard is versioned with the image, and the `grafana-dashboard.json` of r
 | Route | Method | Port | Login | Answers |
 | --- | --- | --- | --- | --- |
 | `/healthz` | `GET`, `HEAD` | `METRICS_LISTEN_ADDR`, unset by default | none | `200 {"status":"ok"}`, or `503 {"status":"unhealthy","reasons":[...]}` |
-| `/readyz` | `GET`, `HEAD` | the same port | none | `200` once the app has opened `/config`, whether or not Plex answers, or `503` before that and from the start of a shutdown, with no body |
+| `/readyz` | `GET`, `HEAD` | the same port | none | `200 {"status":"ok"}` once the app has opened `/config`, whether or not Plex answers, or `503 {"status":"unhealthy","reasons":[...]}` before that and from the start of a shutdown. `HEAD` answers the same status with no body |
 | `/metrics` | `GET` | the same port | none. Keep the port on your network | Prometheus text format |
 
 **What healthy means.** The app is healthy once it has reached Plex, or has started retrying a Plex that was unreachable at start, and until it begins to shut down. Each of its two loops must also show it is still turning within its own limit:

@@ -17,12 +17,13 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/obs"
 )
 
-// The reasons /healthz lists, one fixed sentence per check.
+// The reasons /healthz and /readyz list, one fixed sentence per check.
 const (
 	reasonServing   = "the app is starting or shutting down"
 	reasonWebSocket = "the Plex listener has stopped"
 	reasonDeepScan  = "the deep scan stopped making progress"
 	reasonTicker    = "the app stopped updating its health state"
+	reasonNotReady  = "the app has not opened /config or is shutting down"
 )
 
 // markerTime is the marker's modification time, the time of its last write.
@@ -44,7 +45,7 @@ func backdate(t *testing.T, path string, written time.Time, age time.Duration) {
 	}
 }
 
-// healthz is one answer of the listener's GET /healthz.
+// healthz is one answer of the listener's GET /healthz or GET /readyz.
 type healthz struct {
 	Status  string   `json:"status"`
 	Reasons []string `json:"reasons"`
@@ -111,24 +112,41 @@ func TestReadyzRoute(t *testing.T) {
 	base, _ := serveTestMetrics(t, obs.New("test"), live)
 	url := base + "/readyz"
 
-	if code, _, _ := get(t, http.MethodGet, url); code != http.StatusServiceUnavailable {
-		t.Errorf("GET /readyz before the cache opens = %d, want 503", code)
+	read := func(when string) healthz {
+		code, body, _ := get(t, http.MethodGet, url)
+		got := healthz{code: code}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("GET /readyz %s, body %q: %v", when, body, err)
+		}
+		return got
 	}
+	notReady := func(when string) {
+		t.Helper()
+		if got := read(when); got.code != http.StatusServiceUnavailable || got.Status != "unhealthy" || !slices.Equal(got.Reasons, []string{reasonNotReady}) {
+			t.Errorf("GET /readyz %s = %d %+v, want 503 unhealthy [%q]", when, got.code, got, reasonNotReady)
+		}
+		if code, _, _ := get(t, http.MethodHead, url); code != http.StatusServiceUnavailable {
+			t.Errorf("HEAD /readyz %s = %d, want 503", when, code)
+		}
+	}
+	notReady("before the cache opens")
 	live.ready()
-	code, body, header := get(t, http.MethodGet, url)
-	if code != http.StatusOK || len(body) != 0 {
-		t.Errorf("GET /readyz once ready = %d %q, want 200 with no body", code, body)
+	if got := read("once ready"); got.code != http.StatusOK || got.Status != "ok" || got.Reasons != nil {
+		t.Errorf("GET /readyz once ready = %d %+v, want 200 ok with no reasons", got.code, got)
 	}
-	if v := header.Get("Cache-Control"); v != "no-store" {
-		t.Errorf("GET /readyz Cache-Control = %q, want no-store", v)
+	_, _, header := get(t, http.MethodGet, url)
+	for name, want := range map[string]string{
+		"Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+	} {
+		if v := header.Get(name); v != want {
+			t.Errorf("GET /readyz %s = %q, want %q", name, v, want)
+		}
 	}
 	if code, _, _ := get(t, http.MethodHead, url); code != http.StatusOK {
 		t.Errorf("HEAD /readyz = %d, want 200", code)
 	}
 	live.drain()
-	if code, _, _ := get(t, http.MethodGet, url); code != http.StatusServiceUnavailable {
-		t.Errorf("GET /readyz after the drain = %d, want 503", code)
-	}
+	notReady("after the drain")
 }
 
 // verdicts reads /healthz and the health subcommand at one instant.
