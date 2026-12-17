@@ -1831,8 +1831,8 @@ func inheritedEnv(prefixes []string) []string {
 // a stderr of exactly one ERROR record whose only attributes are the ones
 // listed, so a refusal that adds the value, or prints it anywhere, fails.
 // The only other record allowed is the one a row names in before: envx's
-// WARN that a set PLEX_TOKEN was ignored for PLEX_TOKEN_FILE, which names
-// both variables and no value. The blank PLEX_URL_FILE and proxy rows keep
+// WARN that a set PLEX_URL or PLEX_TOKEN was ignored for its _FILE variable,
+// set even when empty, which names both variables and no value. The blank PLEX_URL_FILE and proxy rows keep
 // those reads ahead of LOG_LEVEL too.
 func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 	const (
@@ -1851,11 +1851,13 @@ func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 		{
 			name:   "blank PLEX_URL_FILE beside a working token",
 			env:    []string{"PLEX_URL_FILE=", "PLEX_TOKEN=" + token},
+			before: `msg=envx.secret.key_ignored key=PLEX_URL file_key=PLEX_URL_FILE`,
 			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL from PLEX_URL_FILE: secret file path is blank; set PLEX_URL_FILE to the secret file's path, or unset it to use PLEX_URL"`,
 		},
 		{
 			name:   "blank PLEX_TOKEN_FILE beside PLEX_TOKEN",
 			env:    []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE="},
+			before: `msg=envx.secret.key_ignored key=PLEX_TOKEN file_key=PLEX_TOKEN_FILE`,
 			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file path is blank; set PLEX_TOKEN_FILE to the secret file's path, or unset it to use PLEX_TOKEN"`,
 		},
 		{
@@ -1864,6 +1866,11 @@ func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 			before: `msg=envx.secret.key_ignored key=PLEX_TOKEN file_key=PLEX_TOKEN_FILE`,
 			// The reason after "open: " is the platform's own wording.
 			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file could not be read: open: [^"\r\n]+; point PLEX_TOKEN_FILE at a readable regular file"`,
+		},
+		{
+			name:   "empty PLEX_TOKEN",
+			env:    []string{"PLEX_TOKEN="},
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN: secret is blank \(no visible character\); set PLEX_TOKEN to the secret, or PLEX_TOKEN_FILE to its file's path"`,
 		},
 		{
 			name:   "whitespace-only PLEX_TOKEN",
