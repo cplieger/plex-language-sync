@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/plex"
@@ -610,6 +612,42 @@ func TestDialClient_FallbackIgnoresProxyEnvironment(t *testing.T) {
 	}
 	if tr.Proxy != nil {
 		t.Error("fallback dial transport has a proxy, want direct")
+	}
+}
+
+// The dial transport keeps httpclient's own DialContext, from the Plex
+// client's base transport or from the fallback: under a proxy it reports a
+// stalled CONNECT as a proxyconnect error, which a replaced DialContext
+// loses. Every httpclient transport dials through that one function, so its
+// code pointer names it.
+func TestDialClient_KeepsHTTPClientsDialer(t *testing.T) {
+	t.Parallel()
+	want := reflect.ValueOf(httpclient.Transport().DialContext).Pointer()
+	proxyURL, err := url.Parse("http://proxy.example:3128")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := plex.NewClient(plex.Options{
+		ServerURL: "http://plex.example:32400",
+		Token:     masked.NewSecret("test-token"),
+		Proxy:     http.ProxyURL(proxyURL),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	base, _ := url.Parse("http://plex.example:32400")
+	for name, pc := range map[string]PlexClient{
+		"the Plex client's base transport": client,
+		"the fallback transport":           &fakePlexClient{base: base, token: masked.NewSecret("t")},
+	} {
+		l := NewListener(pc, DefaultConfig())
+		tr, ok := l.dialClient().Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("%s: dial transport is %T, want *http.Transport", name, l.dialClient().Transport)
+		}
+		if tr.DialContext == nil || reflect.ValueOf(tr.DialContext).Pointer() != want {
+			t.Errorf("%s: the dial transport replaced httpclient's DialContext", name)
+		}
 	}
 }
 
