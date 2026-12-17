@@ -3,15 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/go/slogx/capture"
 )
@@ -122,36 +119,110 @@ func TestOpenStartupKeysShutdownLogsNoError(t *testing.T) {
 	}
 }
 
-func TestKeyFileCause(t *testing.T) {
-	t.Parallel()
-	const path = "/sentinel/key-folder/key"
-	notWritable := "the key file's folder is not writable by this user"
+// A key file failure logs sealed's error, its class and reason, beside the
+// setting the operator fixes, and no attribute of the records holds a part of
+// the path or the text of a refused line.
+// Not parallel: openKeys logs through the process-global default logger.
+func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
+	privateDir := func(t *testing.T, keys string) {
+		t.Helper()
+		if err := os.Mkdir(keys, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keyFile := func(text string) func(t *testing.T, keys string) {
+		return func(t *testing.T, keys string) {
+			t.Helper()
+			privateDir(t, keys)
+			if err := os.WriteFile(filepath.Join(keys, "filemarker"), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	cases := []struct {
-		err  error
-		want string
+		prepare func(t *testing.T, keys string)
+		name    string
+		msg     capture.Message
+		want    string
+		absent  string
 	}{
-		{sealed.ErrUnsafeKeyFile, "the key file or its folder is not private to this user"},
-		{fmt.Errorf("%w: %w", sealed.ErrUnsafeKeyFile, os.ErrPermission), "the key file or its folder is not private to this user"},
-		{fmt.Errorf("%w: %w", sealed.ErrNotDurable, syscall.EACCES), notWritable},
-		{syscall.EACCES, notWritable},
-		{syscall.EROFS, notWritable},
-		{filesafe.ErrModeNotStored, "the key file's folder does not keep owner-only modes"},
-		{sealed.ErrKeyFileFormat, "the file is not a key file this release reads"},
-		{sealed.ErrKeyFileInUse, "another process holds the key file"},
-		{sealed.ErrKeyFileChanged, "the key file changed while it was read"},
-		{sealed.ErrNotDurable, "the key file write was not made durable"},
-		{fmt.Errorf("%w: %w", sealed.ErrNotDurable, syscall.ENOSPC), "the key file write was not made durable"},
-		{context.DeadlineExceeded, "the key file's lease was not free in time"},
-		{context.Canceled, "the key file could not be read or written"},
+		{
+			name: "a folder open to group and others",
+			prepare: func(t *testing.T, keys string) {
+				t.Helper()
+				privateDir(t, keys)
+				// Mkdir applies the umask, so widen the mode after it.
+				if err := os.Chmod(keys, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			msg:  "keys.create.failed",
+			want: "sealed: key file not private: key directory: mode grants group or other access",
+		},
+		{
+			name: "a file where the folder belongs",
+			prepare: func(t *testing.T, keys string) {
+				t.Helper()
+				if err := os.WriteFile(keys, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			msg:  "keys.open.failed",
+			want: "sealed: key file: not a directory",
+		},
+		{
+			name:    "a version of nine digits",
+			prepare: keyFile("sealed-key/v123456789\n"),
+			msg:     "keys.open.failed",
+			want:    "sealed: not a key file this release reads: line 1: sealed-key/v123456789, this release reads sealed-key/v1",
+		},
+		{
+			name:    "a version of ten digits",
+			prepare: keyFile("sealed-key/v1234567890\n"),
+			msg:     "keys.open.failed",
+			want:    "sealed: not a key file this release reads: line 1: not a key file version line",
+			absent:  "1234567890",
+		},
+		{
+			name:    "a key line in another format",
+			prepare: keyFile("sealed-key/v1\ncurrent linemarker\n"),
+			msg:     "keys.open.failed",
+			want:    "sealed: not a key file this release reads: line 2: id not 32 hex digits",
+			absent:  "linemarker",
+		},
 	}
 	for _, tc := range cases {
-		err := fmt.Errorf("sealed: open %s: %w", path, tc.err)
-		got := keyFileCause(err)
-		if got != tc.want {
-			t.Errorf("keyFileCause(%v) = %q, want %q", err, got, tc.want)
-		}
-		if strings.Contains(got, path) || strings.Contains(got, "sentinel") {
-			t.Errorf("keyFileCause(%v) = %q, carries the path", err, got)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			rec := capture.Default(t)
+			dir := t.TempDir()
+			keys := filepath.Join(dir, "dirmarker")
+			tc.prepare(t, keys)
+
+			kf, ok := openKeys(t.Context(), filepath.Join(keys, "filemarker"), dir)
+			if ok {
+				closeKeys(kf)
+				t.Fatal("openKeys() succeeded, want a failure")
+			}
+			text, found := rec.AttrValueExact(tc.msg, "error")
+			if !found {
+				t.Fatalf("logged %v, want %s with an error", rec.Messages(), tc.msg)
+			}
+			if text != tc.want {
+				t.Errorf("%s error = %q, want %q", tc.msg, text, tc.want)
+			}
+			if setting, _ := rec.AttrValueExact(tc.msg, "setting"); setting != "KEY_PATH" {
+				t.Errorf("%s setting = %q, want KEY_PATH", tc.msg, setting)
+			}
+			for _, r := range rec.Records() {
+				r.Attrs(func(a slog.Attr) bool {
+					for _, part := range []string{dir, "dirmarker", "filemarker", tc.absent} {
+						if part != "" && strings.Contains(a.Value.String(), part) {
+							t.Errorf("%s %s = %q carries %q", r.Message, a.Key, a.Value, part)
+						}
+					}
+					return true
+				})
+			}
+		})
 	}
 }

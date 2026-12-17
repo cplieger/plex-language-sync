@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"sync/atomic"
@@ -398,18 +397,13 @@ func dialError(err error) error {
 // round-tripper, so the upgrade goes through the same proxy and pinned CA as
 // every other Plex request and the shared client is never mutated. A nil
 // BaseTransport (a test fixture owning its http.Client) falls back to
-// httpclient.Transport, which dials direct. The dialer adds
-// 30s TCP keepalive either way.
+// httpclient.Transport, which dials direct. Keep the transport's DialContext:
+// httpclient's CONNECT hooks share its state.
 func (l *Listener) dialClient() *http.Client {
-	dialer := &net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
 	t := l.client.BaseTransport()
 	if t == nil {
 		t = httpclient.Transport()
 	}
-	t.DialContext = dialer.DialContext
 	// Bound the upgrade's response header: websocket.Dial gets the parent
 	// ctx, so a peer that stalls the 101 would hang it, and the fallback
 	// transport sets no ResponseHeaderTimeout.
@@ -419,8 +413,7 @@ func (l *Listener) dialClient() *http.Client {
 	return &http.Client{
 		Transport: t,
 		// No overall Timeout: it would apply to the upgrade response
-		// body which the websocket library hijacks. The dialer's own
-		// Timeout above bounds the connect phase.
+		// body, which the websocket library hijacks.
 		CheckRedirect: l.client.RedirectPolicy(),
 	}
 }
