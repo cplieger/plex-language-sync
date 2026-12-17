@@ -17,8 +17,7 @@ const keyFileWait = 10 * time.Second
 // cacheDir holds no token sealed under a key file. A missing key file beside
 // sealed tokens is an outage, not a first start, so it makes no new key. ok is
 // false on every failure, which is logged unless parent is done (a shutdown,
-// which the caller logs); startup then stops. sealed's errors carry no path,
-// so a failure logs the error beside the setting.
+// which the caller logs); startup then stops.
 func openKeys(parent context.Context, path, cacheDir string) (kf *sealed.KeyFile, ok bool) {
 	ctx, cancel := context.WithTimeout(parent, keyFileWait)
 	defer cancel()

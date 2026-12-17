@@ -413,8 +413,7 @@ func (l *Listener) dialClient() *http.Client {
 	return &http.Client{
 		Transport: t,
 		// No overall Timeout: it would apply to the upgrade response
-		// body which the websocket library hijacks. The transport's
-		// dialer bounds the connect phase.
+		// body, which the websocket library hijacks.
 		CheckRedirect: l.client.RedirectPolicy(),
 	}
 }

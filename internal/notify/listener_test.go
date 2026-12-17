@@ -504,21 +504,8 @@ func TestConnectAndListen_DispatchesReceivedMessage(t *testing.T) {
 	}
 }
 
-// TestConnectAndListen_PinnedCAHandshake is the regression guard for the
-// CA-pin loss on the WebSocket dial: a production *plex.Client wraps its
-// base transport in a retry round-tripper, so the old dialClient (which
-// type-asserted HTTPClient().Transport to *http.Transport) silently fell
-// back to a DefaultTransport clone and DISCARDED a PLEX_CA_CERT_PATH pin —
-// TLS-pinned deployments could make synchronous API calls but never
-// connect the listener. dialClient now derives the dial transport from
-// PlexClient.BaseTransport (the hardened base under the retry wrapper),
-// so the pinned trust carries into the wss handshake.
-//
-// The server is a TLS httptest server whose self-signed certificate is
-// pinned as the client's sole trust anchor via plex.NewClient's caCertPath
-// — the exact production construction shape. With the fix the handshake
-// succeeds; with the old fallback it fails TLS verification and
-// connected=false.
+// The WebSocket handshake keeps the CA pin plex.NewClient was given: the
+// server's self-signed certificate is the client's only trust anchor.
 func TestConnectAndListen_PinnedCAHandshake(t *testing.T) {
 	t.Parallel()
 
@@ -615,27 +602,32 @@ func TestDialClient_FallbackIgnoresProxyEnvironment(t *testing.T) {
 	}
 }
 
-// A proxy that closes a CONNECT before it answers fails the upgrade as a
-// proxyconnect error: the dial transport keeps httpclient's DialContext, which
-// its CONNECT hooks need. A replaced DialContext returns net/http's bare
-// read error instead.
+// A proxy that closes a CONNECT before it answers fails the request as a
+// proxyconnect error.
 func TestDialClient_TypesAProxyThatClosesTheConnect(t *testing.T) {
 	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	connect := make(chan string, 1)
+	done := make(chan struct{})
 	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			_, _ = http.ReadRequest(bufio.NewReader(c))
-			c.Close()
+		defer close(done)
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if r, err := http.ReadRequest(bufio.NewReader(c)); err == nil && r.Method == http.MethodConnect {
+			connect <- r.Host
 		}
 	}()
+	t.Cleanup(func() {
+		ln.Close()
+		<-done
+	})
 	client, err := plex.NewClient(plex.Options{
 		ServerURL: "https://plex.example:32400",
 		Token:     masked.NewSecret("test-token"),
@@ -655,6 +647,14 @@ func TestDialClient_TypesAProxyThatClosesTheConnect(t *testing.T) {
 	if err == nil {
 		resp.Body.Close()
 		t.Fatal("a request through a proxy that closes the CONNECT succeeded")
+	}
+	select {
+	case host := <-connect:
+		if host != "plex.example:32400" {
+			t.Errorf("CONNECT for %q, want plex.example:32400", host)
+		}
+	default:
+		t.Fatalf("no CONNECT reached the proxy; the request failed with %v", err)
 	}
 	op, ok := errors.AsType[*net.OpError](err)
 	if !ok || op.Op != "proxyconnect" {

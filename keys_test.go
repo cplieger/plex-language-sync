@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -120,45 +119,76 @@ func TestOpenStartupKeysShutdownLogsNoError(t *testing.T) {
 	}
 }
 
-// A key file failure logs sealed's own error, which names the file it
-// concerns and the reason, beside the setting the operator fixes, and no
-// rendering of the record carries the path.
+// A key file failure logs sealed's error, its class and reason, beside the
+// setting the operator fixes, and no attribute of the records holds a part of
+// the path or the text of a refused line.
 // Not parallel: openKeys logs through the process-global default logger.
 func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
+	privateDir := func(t *testing.T, keys string) {
+		t.Helper()
+		if err := os.Mkdir(keys, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keyFile := func(text string) func(t *testing.T, keys string) {
+		return func(t *testing.T, keys string) {
+			t.Helper()
+			privateDir(t, keys)
+			if err := os.WriteFile(filepath.Join(keys, "filemarker"), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	cases := []struct {
 		prepare func(t *testing.T, keys string)
 		name    string
 		msg     capture.Message
 		want    string
+		absent  string
 	}{
 		{
 			name: "a folder open to group and others",
 			prepare: func(t *testing.T, keys string) {
 				t.Helper()
-				if err := os.Mkdir(keys, 0o700); err != nil {
-					t.Fatal(err)
-				}
+				privateDir(t, keys)
 				// Mkdir applies the umask, so widen the mode after it.
 				if err := os.Chmod(keys, 0o755); err != nil {
 					t.Fatal(err)
 				}
 			},
 			msg:  "keys.create.failed",
-			want: "sealed: key file not private",
+			want: "sealed: key file not private: key directory: mode grants group or other access",
 		},
 		{
-			name: "a file in another format",
+			name: "a file where the folder belongs",
 			prepare: func(t *testing.T, keys string) {
 				t.Helper()
-				if err := os.Mkdir(keys, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(keys, "filemarker"), []byte("not a key file\n"), 0o600); err != nil {
+				if err := os.WriteFile(keys, nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			},
 			msg:  "keys.open.failed",
-			want: "sealed: not a key file this release reads",
+			want: "sealed: key file: not a directory",
+		},
+		{
+			name:    "a version of nine digits",
+			prepare: keyFile("sealed-key/v123456789\n"),
+			msg:     "keys.open.failed",
+			want:    "sealed: not a key file this release reads: line 1: sealed-key/v123456789, this release reads sealed-key/v1",
+		},
+		{
+			name:    "a version of ten digits",
+			prepare: keyFile("sealed-key/v1234567890\n"),
+			msg:     "keys.open.failed",
+			want:    "sealed: not a key file this release reads: line 1: not a key file version line",
+			absent:  "1234567890",
+		},
+		{
+			name:    "a key line in another format",
+			prepare: keyFile("sealed-key/v1\ncurrent linemarker\n"),
+			msg:     "keys.open.failed",
+			want:    "sealed: not a key file this release reads: line 2: id not 32 hex digits",
+			absent:  "linemarker",
 		},
 	}
 	for _, tc := range cases {
@@ -177,23 +207,21 @@ func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
 			if !found {
 				t.Fatalf("logged %v, want %s with an error", rec.Messages(), tc.msg)
 			}
-			if !strings.Contains(text, tc.want) {
-				t.Errorf("%s error = %q, want it to contain %q", tc.msg, text, tc.want)
+			if text != tc.want {
+				t.Errorf("%s error = %q, want %q", tc.msg, text, tc.want)
 			}
 			if setting, _ := rec.AttrValueExact(tc.msg, "setting"); setting != "KEY_PATH" {
 				t.Errorf("%s setting = %q, want KEY_PATH", tc.msg, setting)
 			}
-			var page bytes.Buffer
-			h := slog.NewJSONHandler(&page, nil)
 			for _, r := range rec.Records() {
-				if err := h.Handle(t.Context(), r); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, part := range []string{dir, "dirmarker", "filemarker"} {
-				if strings.Contains(page.String(), part) {
-					t.Errorf("a logged record carries %q of the key file's path: %s", part, page.String())
-				}
+				r.Attrs(func(a slog.Attr) bool {
+					for _, part := range []string{dir, "dirmarker", "filemarker", tc.absent} {
+						if part != "" && strings.Contains(a.Value.String(), part) {
+							t.Errorf("%s %s = %q carries %q", r.Message, a.Key, a.Value, part)
+						}
+					}
+					return true
+				})
 			}
 		})
 	}
