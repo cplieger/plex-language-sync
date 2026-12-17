@@ -153,7 +153,7 @@ func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
 				if err := os.Mkdir(keys, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(keys, "key"), []byte("not a key file\n"), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(keys, "filemarker"), []byte("not a key file\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -165,10 +165,10 @@ func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := capture.Default(t)
 			dir := t.TempDir()
-			keys := filepath.Join(dir, "keys")
+			keys := filepath.Join(dir, "dirmarker")
 			tc.prepare(t, keys)
 
-			kf, ok := openKeys(t.Context(), filepath.Join(keys, "key"), dir)
+			kf, ok := openKeys(t.Context(), filepath.Join(keys, "filemarker"), dir)
 			if ok {
 				closeKeys(kf)
 				t.Fatal("openKeys() succeeded, want a failure")
@@ -190,8 +190,10 @@ func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if strings.Contains(page.String(), dir) {
-				t.Errorf("a logged record carries the key file's path: %s", page.String())
+			for _, part := range []string{dir, "dirmarker", "filemarker"} {
+				if strings.Contains(page.String(), part) {
+					t.Errorf("a logged record carries %q of the key file's path: %s", part, page.String())
+				}
 			}
 		})
 	}
