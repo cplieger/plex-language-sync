@@ -247,6 +247,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if !cfg.triggerOnScan {
 		t.Error("triggerOnScan should default to true")
 	}
+	if !cfg.languageProfiles {
+		t.Error("languageProfiles should default to true")
+	}
 	if cfg.schedulerInterval != 24*time.Hour {
 		t.Errorf("schedulerInterval should default to 24h, got %v", cfg.schedulerInterval)
 	}
@@ -1994,7 +1997,7 @@ func TestLoadConfigWarningsOmitTheValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig child = %v, want success; stderr %q, stdout %q", err, out, stdout)
 	}
-	const boolWant = `error="environment variable %s: malformed value: want true/1/yes/on or false/0/no/off" default=true`
+	const boolWant = `reason="want true/1/yes/on or false/0/no/off" fallback=true`
 	records := map[string]string{
 		`msg="invalid LOG_LEVEL, using default"`:                             `want="debug, info, warn or error, optionally with an offset such as warn+1" default=info`,
 		`msg="invalid UPDATE_LEVEL, defaulting to show"`:                     `want="show or season"`,
@@ -2003,7 +2006,7 @@ func TestLoadConfigWarningsOmitTheValue(t *testing.T) {
 		`msg="cannot parse interval, using default" name=DEEP_SCAN_INTERVAL`: `default=24h0m0s`,
 	}
 	for _, k := range []string{"TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES"} {
-		records[`msg="invalid boolean setting, using default" key=`+k] = fmt.Sprintf(boolWant, k)
+		records[`msg=envx.value.malformed key=`+k] = boolWant
 	}
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 	for head, attrs := range records {
@@ -2031,25 +2034,46 @@ func TestLoadSchedulerIntervalNegativeOmitsTheValue(t *testing.T) {
 	}
 }
 
-// TestLoadBoolMalformedKeepsTheDefault pins that loadBool keeps each boolean
-// setting's default on a malformed value and accepts envx's spellings.
-func TestLoadBoolMalformedKeepsTheDefault(t *testing.T) {
-	captureLogs(t, slog.LevelInfo)
+func TestLoadConfigBoolSettings(t *testing.T) {
+	keys := []string{"TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES"}
+	read := func() []bool {
+		cfg := loadConfig()
+		return []bool{cfg.triggerOnPlay, cfg.triggerOnScan, cfg.languageProfiles}
+	}
 	for _, tc := range []struct {
-		val      string
-		fallback bool
-		want     bool
+		val  string
+		want bool
 	}{
-		{"maybe", true, true},
-		{"maybe", false, false},
-		{"", true, true},
-		{"off", true, false},
-		{"YES", false, true},
+		{"maybe", true},
+		{" off ", false},
+		{"NO", false},
+		{"Yes", true},
 	} {
-		t.Setenv("TRIGGER_ON_PLAY", tc.val)
-		if got := loadBool("TRIGGER_ON_PLAY", tc.fallback); got != tc.want {
-			t.Errorf("loadBool(TRIGGER_ON_PLAY=%q, %t) = %t, want %t", tc.val, tc.fallback, got, tc.want)
-		}
+		t.Run(tc.val, func(t *testing.T) {
+			setPlexEnv(t, "http://plex:32400")
+			for _, key := range keys {
+				t.Setenv(key, tc.val)
+			}
+			for i, got := range read() {
+				if got != tc.want {
+					t.Errorf("%s=%q read as %t, want %t", keys[i], tc.val, got, tc.want)
+				}
+			}
+		})
+	}
+	for i, key := range keys {
+		t.Run(key+" off alone", func(t *testing.T) {
+			setPlexEnv(t, "http://plex:32400")
+			for _, k := range keys {
+				t.Setenv(k, "")
+			}
+			t.Setenv(key, "false")
+			for j, got := range read() {
+				if want := j != i; got != want {
+					t.Errorf("%s=false: %s read as %t, want %t", key, keys[j], got, want)
+				}
+			}
+		})
 	}
 }
 
