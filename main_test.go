@@ -377,39 +377,71 @@ func TestLoadConfigLogLevelUnrecognized(t *testing.T) {
 	}
 }
 
-func TestLoadConfigWithFileSecrets(t *testing.T) {
+// writeSecretFiles writes a Plex address file and a token file, each ending
+// in one line ending, and returns their paths.
+func writeSecretFiles(t *testing.T) (urlFile, tokenFile string) {
+	t.Helper()
 	dir := t.TempDir()
-	urlFile := filepath.Join(dir, "plex_url.txt")
-	tokenFile := filepath.Join(dir, "plex_token.txt")
+	urlFile = filepath.Join(dir, "plex_url.txt")
+	tokenFile = filepath.Join(dir, "plex_token.txt")
 	if err := os.WriteFile(urlFile, []byte("http://plex:32400\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(tokenFile, []byte("secret-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return urlFile, tokenFile
+}
 
-	t.Setenv("PLEX_URL", "http://direct:32400")
-	t.Setenv("PLEX_TOKEN", "direct-token")
-	t.Setenv("PLEX_URL_FILE", urlFile)
-	t.Setenv("PLEX_TOKEN_FILE", tokenFile)
-	unsetProxyEnv(t)
-	t.Setenv("UPDATE_LEVEL", "")
-	t.Setenv("UPDATE_STRATEGY", "")
-	t.Setenv("TRIGGER_ON_PLAY", "")
-	t.Setenv("TRIGGER_ON_SCAN", "")
-	t.Setenv("LEARN_LANGUAGE_PROFILES", "")
-	t.Setenv("DEEP_SCAN_INTERVAL", "")
-	t.Setenv("IGNORE_LABELS", "")
-	t.Setenv("IGNORE_LIBRARIES", "")
-	t.Setenv("LOG_LEVEL", "")
+func TestLoadConfigWithFileSecrets(t *testing.T) {
+	for _, inline := range []struct{ name, url, token string }{
+		{"variables set", "http://direct:32400", "direct-token"},
+		{"variables empty", "", ""},
+	} {
+		t.Run(inline.name, func(t *testing.T) {
+			urlFile, tokenFile := writeSecretFiles(t)
+			t.Setenv("PLEX_URL", inline.url)
+			t.Setenv("PLEX_TOKEN", inline.token)
+			t.Setenv("PLEX_URL_FILE", urlFile)
+			t.Setenv("PLEX_TOKEN_FILE", tokenFile)
+			unsetProxyEnv(t)
+			t.Setenv("UPDATE_LEVEL", "")
+			t.Setenv("UPDATE_STRATEGY", "")
+			t.Setenv("TRIGGER_ON_PLAY", "")
+			t.Setenv("TRIGGER_ON_SCAN", "")
+			t.Setenv("LEARN_LANGUAGE_PROFILES", "")
+			t.Setenv("DEEP_SCAN_INTERVAL", "")
+			t.Setenv("IGNORE_LABELS", "")
+			t.Setenv("IGNORE_LIBRARIES", "")
+			t.Setenv("LOG_LEVEL", "")
 
-	cfg := loadConfig()
+			cfg := loadConfig()
 
-	if cfg.plexURL != "http://plex:32400" {
-		t.Errorf("plexURL = %q, want http://plex:32400", cfg.plexURL)
+			if cfg.plexURL != "http://plex:32400" {
+				t.Errorf("plexURL = %q, want http://plex:32400", cfg.plexURL)
+			}
+			if cfg.plexToken.Reveal() != "secret-token" {
+				t.Errorf("plexToken = %q, want secret-token", cfg.plexToken.Reveal())
+			}
+		})
 	}
-	if cfg.plexToken.Reveal() != "secret-token" {
-		t.Errorf("plexToken = %q, want secret-token", cfg.plexToken.Reveal())
+}
+
+// TestLoadConfigFileBesideAnEmptyVariableWarns starts a child with both
+// settings in files and both variables set but empty, and requires a clean
+// start whose stderr is exactly one key_ignored WARN per setting.
+func TestLoadConfigFileBesideAnEmptyVariableWarns(t *testing.T) {
+	urlFile, tokenFile := writeSecretFiles(t)
+	out, stdout, err := runConfigChild(t, []string{
+		"PLEX_URL=", "PLEX_URL_FILE=" + urlFile, "PLEX_TOKEN=", "PLEX_TOKEN_FILE=" + tokenFile, "LOG_LEVEL=error+1",
+	})
+	if err != nil {
+		t.Fatalf("loadConfig child = %v, want success; stderr %q, stdout %q", err, out, stdout)
+	}
+	want := regexp.MustCompile(`\Atime=\S+ level=WARN msg=envx\.secret\.key_ignored key=PLEX_URL file_key=PLEX_URL_FILE\n` +
+		`time=\S+ level=WARN msg=envx\.secret\.key_ignored key=PLEX_TOKEN file_key=PLEX_TOKEN_FILE\n\z`)
+	if !want.MatchString(out) {
+		t.Errorf("stderr %q, want exactly the two key_ignored WARN records, matching %q", out, want)
 	}
 }
 
@@ -1826,14 +1858,11 @@ func inheritedEnv(prefixes []string) []string {
 	return env
 }
 
-// TestLoadConfigRefusalIsOneErrorRecord runs loadConfig in a child under
-// LOG_LEVEL=error+1 and requires each refusal to exit 1 with empty stdout and
-// a stderr of exactly one ERROR record whose only attributes are the ones
-// listed, so a refusal that adds the value, or prints it anywhere, fails.
-// The only other record allowed is the one a row names in before: envx's
-// WARN that PLEX_URL or PLEX_TOKEN is ignored because its _FILE variable is
-// set, which names both variables and no value. The blank PLEX_URL_FILE and proxy rows keep
-// those reads ahead of LOG_LEVEL too.
+// TestLoadConfigRefusalIsOneErrorRecord runs loadConfig in a child and
+// requires each refusal to exit 1 with empty stdout and a stderr of exactly
+// one ERROR record with only the listed attributes, after the WARN a row names
+// in before. Under LOG_LEVEL=error+1 a record shows only if it is logged
+// before LOG_LEVEL applies.
 func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 	const (
 		token     = "sentinel-record-token"
@@ -1873,6 +1902,11 @@ func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN: secret is blank \(no visible character\); set PLEX_TOKEN to the secret, or PLEX_TOKEN_FILE to its file's path"`,
 		},
 		{
+			name:   "empty PLEX_URL",
+			env:    []string{"PLEX_URL=", "PLEX_TOKEN=" + token},
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL: secret is blank \(no visible character\); set PLEX_URL to the secret, or PLEX_URL_FILE to its file's path"`,
+		},
+		{
 			name:   "whitespace-only PLEX_TOKEN",
 			env:    []string{"PLEX_TOKEN=   "},
 			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN: secret is blank \(no visible character\); set PLEX_TOKEN to the secret, or PLEX_TOKEN_FILE to its file's path"`,
@@ -1909,7 +1943,7 @@ func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 			if strings.Contains(out, "unrecognized reason") {
 				t.Errorf("stderr %q, want a recognized open failure reason", out)
 			}
-			for _, secret := range []string{token, missingBase, proxyPass, proxyHost} {
+			for _, secret := range []string{token, missingBase, filepath.Dir(missing), proxyPass, proxyHost} {
 				if strings.Contains(out, secret) {
 					t.Errorf("stderr %q carries %q", out, secret)
 				}

@@ -26,7 +26,7 @@ secrets:
     file: /opt/appdata/secrets/plex_token.txt
 ```
 
-A set `PLEX_TOKEN_FILE` wins over `PLEX_TOKEN`, and a set `PLEX_URL_FILE` over `PLEX_URL`. When the service passes both, even with the variable empty, the start logs the warning `envx.secret.key_ignored`, which names both and no value: remove the variable, such as `- PLEX_TOKEN`, from the service's `environment:` and from `.env`. A `PLEX_URL_FILE` or `PLEX_TOKEN_FILE` that is set but empty, names a file the container cannot read, or names a blank file stops the start, rather than falling back to `PLEX_URL` or `PLEX_TOKEN`. Fix the secret mount or its file, then run `docker compose up -d`.
+A set `PLEX_TOKEN_FILE` wins over `PLEX_TOKEN`, and a set `PLEX_URL_FILE` over `PLEX_URL`. When the service passes both, even with the variable empty, the start logs the warning `envx.secret.key_ignored`, which names both and no value: remove the variable, such as `- PLEX_TOKEN`, from the service's `environment:` and from `.env`. A `PLEX_URL_FILE` or `PLEX_TOKEN_FILE` that is set but empty, names a file the container cannot read, or names a blank file stops the start, rather than falling back to `PLEX_URL` or `PLEX_TOKEN`. Fix the secret mount or its file, then run `docker compose up -d --force-recreate plex-language-sync`.
 
 The app reads the file once at start, and Compose does not notice when only the file's contents change. After you change the token in the file, run `docker compose up -d --force-recreate plex-language-sync`.
 
