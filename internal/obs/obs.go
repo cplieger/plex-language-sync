@@ -8,6 +8,7 @@
 package obs
 
 import (
+	"context"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -97,6 +98,12 @@ func New(version string) *Metrics {
 
 // Handler serves the metrics page, Go runtime and process families included.
 func (m *Metrics) Handler() http.Handler { return m.reg.Handler() }
+
+// Gather reads the registry as structured families, and every sample a
+// collector dropped as its error, as [measure.Registry.Gather] does.
+//
+//deadset:ignore DS1102 -- metrictest.Value reads series through it for the tests of every package that records a metric; production reads the page through Handler.
+func (m *Metrics) Gather(ctx context.Context) ([]measure.Family, error) { return m.reg.Gather(ctx) }
 
 // WebSocketConnected records whether the notification stream is connected.
 func (m *Metrics) WebSocketConnected(connected bool) {

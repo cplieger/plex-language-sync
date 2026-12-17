@@ -271,6 +271,9 @@ func TestServeMetrics(t *testing.T) {
 			t.Errorf("/metrics carries no %s family", family)
 		}
 	}
+	if sample := "\nplex_language_sync_build_info{version=\"test\"} 1\n"; !strings.Contains(string(body), sample) {
+		t.Errorf("/metrics carries no sample %q", strings.TrimSpace(sample))
+	}
 	if code, _, _ := get(t, http.MethodPost, base+"/metrics"); code != http.StatusMethodNotAllowed {
 		t.Errorf("POST /metrics = %d, want 405", code)
 	}
