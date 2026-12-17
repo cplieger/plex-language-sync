@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 )
@@ -37,8 +38,9 @@ func DefaultRefreshConfig() RefreshConfig {
 const periodicRefreshInterval = 12 * time.Hour
 
 // refreshDeadlineGap is how long a successful refresh may follow the last one
-// before the token refresh deadline passes: two intervals, so one failed
-// refresh, a plex.tv blip, never crosses it and two in a row do.
+// before the token refresh deadline passes: two intervals. After one failed
+// refresh the next success lands just past it, by the time both attempts took,
+// which the alerts' grace absorbs; two failures in a row cross it by hours.
 const refreshDeadlineGap = 2 * periodicRefreshInterval
 
 // refreshTokens fetches shared user tokens from plex.tv and updates the
@@ -194,24 +196,18 @@ func (m *Manager) InitialRefreshWithRetry(ctx context.Context, adminClient *plex
 	}
 }
 
-// RefreshLoop periodically refreshes shared user tokens from plex.tv on
-// the periodicRefreshInterval cadence. Exits on context cancellation.
-// The initial synchronous refresh is not the responsibility of this
-// loop — run InitialRefreshWithRetry before starting the loop.
+// RefreshLoop refreshes shared user tokens from plex.tv
+// periodicRefreshInterval after the previous refresh ended, until ctx is
+// cancelled. Its first refresh comes a whole interval after it starts, so run
+// InitialRefreshWithRetry first.
 func (m *Manager) RefreshLoop(ctx context.Context, adminClient *plex.Client, machineID string) {
 	defer slog.Info("user token refresh loop stopped")
 	slog.Info("user token refresh loop started",
 		"interval", periodicRefreshInterval)
-
-	ticker := time.NewTicker(periodicRefreshInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			_ = m.refreshTokens(ctx, adminClient, machineID)
-		case <-ctx.Done():
-			return
-		}
-	}
+	scheduler.RunLoop(ctx, func(ctx context.Context) {
+		_ = m.refreshTokens(ctx, adminClient, machineID)
+	}, scheduler.LoopOptions{
+		Cadence: scheduler.Scheduled(periodicRefreshInterval),
+		Last:    time.Now(),
+	})
 }

@@ -3,6 +3,7 @@ package users
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/masked"
@@ -739,13 +741,8 @@ func TestRefreshTokens_SkipsAdminIDInSharedList(t *testing.T) {
 	}
 }
 
-// TestRefreshLoop_ExitsOnContextCancel pins the shutdown-exit path of
-// RefreshLoop (refresh.go), which has no other coverage: the loop must return
-// when its context is cancelled (the <-ctx.Done() select case) so container
-// shutdown is not blocked by the 12h refresh ticker. A regression that dropped
-// the ctx.Done() case (or replaced it with a default) would spin or block
-// forever and trip the timeout below. The tick branch is intentionally not
-// exercised here: the interval is a 12h package const with no injection seam.
+// RefreshLoop must return on cancellation, so a shutdown never waits out the
+// 12h interval.
 func TestRefreshLoop_ExitsOnContextCancel(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}})
@@ -766,6 +763,48 @@ func TestRefreshLoop_ExitsOnContextCancel(t *testing.T) {
 		t.Fatal("RefreshLoop did not return within 2s of context cancellation")
 	}
 }
+
+// A slow plex.tv answer delays the next refresh by its own length, so refreshes
+// never run closer than the interval.
+func TestRefreshLoop_WaitsAnIntervalAfterEachRefreshEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const work = time.Second
+		start := time.Now()
+		var calls []time.Duration
+		tv := &http.Client{Transport: tvRoundTrip(func(req *http.Request) (*http.Response, error) {
+			calls = append(calls, time.Since(start))
+			time.Sleep(work)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/xml"}},
+				Body:       io.NopCloser(strings.NewReader("<MediaContainer></MediaContainer>")),
+				Request:    req,
+			}, nil
+		})}
+		parsed, _ := url.Parse("http://plex:32400")
+		adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: tv})
+		m := NewManager(fakeapi.NewCache(), nil)
+		m.Init(&plex.User{ID: "1", Name: "admin"})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			m.RefreshLoop(ctx, adminClient, "mid")
+			close(done)
+		}()
+		time.Sleep(2*periodicRefreshInterval + 2*work + time.Minute)
+		cancel()
+		<-done
+		want := []time.Duration{periodicRefreshInterval, 2*periodicRefreshInterval + work}
+		if !slices.Equal(calls, want) {
+			t.Errorf("refreshes started at %v after the loop, want %v", calls, want)
+		}
+	})
+}
+
+type tvRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f tvRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 // TestRefreshTokens_LogsPrunedUsersAudit pins the shared-users-pruned audit
 // log that refreshTokens emits when plex.tv drops a previously-shared user:
