@@ -1831,8 +1831,8 @@ func inheritedEnv(prefixes []string) []string {
 // a stderr of exactly one ERROR record whose only attributes are the ones
 // listed, so a refusal that adds the value, or prints it anywhere, fails.
 // The only other record allowed is the one a row names in before: envx's
-// WARN that a set PLEX_URL or PLEX_TOKEN was ignored for its _FILE variable,
-// set even when empty, which names both variables and no value. The blank PLEX_URL_FILE and proxy rows keep
+// WARN that PLEX_URL or PLEX_TOKEN is ignored because its _FILE variable is
+// set, which names both variables and no value. The blank PLEX_URL_FILE and proxy rows keep
 // those reads ahead of LOG_LEVEL too.
 func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 	const (
@@ -1900,7 +1900,7 @@ func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 			}
 			before := ""
 			if tc.before != "" {
-				before = `time=\S+ level=WARN ` + tc.before + `\n`
+				before = `time=\S+ level=WARN ` + regexp.QuoteMeta(tc.before) + `\n`
 			}
 			want := regexp.MustCompile(`\A` + before + `time=\S+ level=ERROR ` + tc.record + `\n\z`)
 			if !want.MatchString(out) {
