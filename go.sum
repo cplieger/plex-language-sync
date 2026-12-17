@@ -28,8 +28,8 @@ github.com/cplieger/go/measure/v3 v3.0.0-dev.5 h1:prlAr69pR34fRAbHKcAGIki1Cf2Bot
 github.com/cplieger/go/measure/v3 v3.0.0-dev.5/go.mod h1:eaRTrJbcxUd/CtwKxNTVoJ4c3O30mNc/wJmQsSNGUmA=
 github.com/cplieger/go/pathinside v1.2.0-dev.4 h1:2PNIZMkGcaJ7hr/98SaxsNTb5ZoRU6CBNvjzj0onuzE=
 github.com/cplieger/go/pathinside v1.2.0-dev.4/go.mod h1:0AeBErC3Me8BEO7YqL+B1pwMUnhcmB2/PM1fWRz/6w0=
-github.com/cplieger/go/scheduler/v3 v3.0.0-dev.19 h1:juoRZQarOSTtEE+EyVY+NwXzoXjmUg3u5FKyXs4e3qI=
-github.com/cplieger/go/scheduler/v3 v3.0.0-dev.19/go.mod h1:9ZPY5c02aFWOqiEKJPT0A5aELOP988kmmJdFfwXFZvI=
+github.com/cplieger/go/scheduler/v3 v3.0.0-dev.20 h1:E+FogrRLppiq+8ZLNeL34DNyp2Xo2eCE3iMsvdS4SaA=
+github.com/cplieger/go/scheduler/v3 v3.0.0-dev.20/go.mod h1:9ZPY5c02aFWOqiEKJPT0A5aELOP988kmmJdFfwXFZvI=
 github.com/cplieger/go/sealed/v2 v2.0.0-dev.9 h1:fMT3Xy4W/7cwHEDG2sSUuedLJB/1oBh7rNRPHgnD8Zk=
 github.com/cplieger/go/sealed/v2 v2.0.0-dev.9/go.mod h1:X6BCu90ZVGuT+hcnDiBRRora3+wdvZ3Bg+p36GJ4O7c=
 github.com/cplieger/go/slogx v1.2.0-dev.6 h1:jFf+qUR2DMFA66+a6NdW0Rk8CHffNWJOAHZeeC7K25M=
