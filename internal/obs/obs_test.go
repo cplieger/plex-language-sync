@@ -77,9 +77,10 @@ func TestDeepScanIntervalInSeconds(t *testing.T) {
 
 func TestBuildInfoCarriesTheVersion(t *testing.T) {
 	t.Parallel()
-	m := obs.New("v1.2.3")
-	if got := metrictest.Value(t, m, "plex_language_sync_build_info", "v1.2.3"); got != 1 {
-		t.Errorf("build_info{version=v1.2.3} = %v, want 1", got)
+	const version = "v1.2.3,rc=1"
+	m := obs.New(version)
+	if got := metrictest.Value(t, m, "plex_language_sync_build_info", version); got != 1 {
+		t.Errorf("build_info{version=%q} = %v, want 1", version, got)
 	}
 }
 
