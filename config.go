@@ -106,9 +106,9 @@ func loadConfig() config {
 		plexToken:        plexToken,
 		updateLevel:      cmp.Or(envx.String("UPDATE_LEVEL"), defaultUpdateLevel),
 		updateStrategy:   cmp.Or(envx.String("UPDATE_STRATEGY"), defaultUpdateStrategy),
-		triggerOnPlay:    loadBool("TRIGGER_ON_PLAY", true),
-		triggerOnScan:    loadBool("TRIGGER_ON_SCAN", true),
-		languageProfiles: loadBool("LEARN_LANGUAGE_PROFILES", true),
+		triggerOnPlay:    envx.Bool("TRIGGER_ON_PLAY", true),
+		triggerOnScan:    envx.Bool("TRIGGER_ON_SCAN", true),
+		languageProfiles: envx.Bool("LEARN_LANGUAGE_PROFILES", true),
 		logLevel:         logLevel,
 		caCertPath:       envx.String("PLEX_CA_CERT_PATH"),
 		subtitleTier:     loadSubtitleTier(),
@@ -238,21 +238,6 @@ func loadProxy() func(*http.Request) (*url.URL, error) {
 		os.Exit(1)
 	}
 	return proxy
-}
-
-// loadBool reads a boolean setting through envx.BoolStrict, whose error names
-// the key and the accepted spellings but not the value, and falls back with a
-// warning on a malformed one.
-func loadBool(key envx.Key, fallback bool) bool {
-	v, ok, err := envx.BoolStrict(key)
-	if err != nil {
-		slog.Warn("invalid boolean setting, using default", "key", string(key), "error", err, "default", fallback)
-		return fallback
-	}
-	if !ok {
-		return fallback
-	}
-	return v
 }
 
 func splitTrim(s string) []string {
