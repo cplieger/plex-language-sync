@@ -3,7 +3,7 @@ module github.com/cplieger/plex-language-sync
 go 1.27.5
 
 require (
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/cplieger/go/apptest v1.0.0-dev.18
 	github.com/cplieger/go/envx/v3 v3.0.0-dev.16
 	github.com/cplieger/go/filesafe v1.3.0-dev.8
