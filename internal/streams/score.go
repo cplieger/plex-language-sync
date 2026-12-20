@@ -167,11 +167,9 @@ func bestByScore(streams []*Stream, scoreFn func(*Stream) int) *Stream {
 // acceptable stand-in for langCode within floor, preferring higher-quality
 // codecs (see subtitleScore). Returns nil if none match.
 //
-// This is the learned-profile path: langCode comes from the profile map rather
-// than from a track on the reference episode, so it is graded on the same scale
-// as a propagated selection. Without that, a user whose profile learned "nob
-// audio means nob subtitles" would get no subtitle on a new show carrying only
-// nor, which is the reported bug in a second guise.
+// langCode comes from the profile map rather than from a track on the
+// reference episode, and is graded on the same scale as a propagated
+// selection, so a profile that learned nob subtitles still finds nor ones.
 func FindSubtitleByLanguage(streams []*Stream, langCode string, floor langtag.Tier) *Stream {
 	return bestByScore(selectByLanguage(streams, langCode, floor), subtitleScore)
 }
