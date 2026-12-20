@@ -399,7 +399,8 @@ func loadJSONFile(dir, name string, into any) (found bool, err error) {
 		return !errors.Is(err, fs.ErrNotExist), notFoundOr(name, err)
 	}
 	defer f.Close()
-	if _, err := checkDataFile(f); err != nil {
+	_, err = checkDataFile(f)
+	if err != nil {
 		return true, fmt.Errorf("%s: %w", name, err)
 	}
 	raw, err := filesafe.ReadBoundedFile(context.Background(), f, maxCacheSize)
@@ -504,7 +505,8 @@ func CheckDir(ctx context.Context, dir string) error {
 		return err
 	}
 	warnReach("folder", "", reach)
-	if err = checkCacheFiles(dir); err != nil {
+	err = checkCacheFiles(dir)
+	if err != nil {
 		return err
 	}
 	res, err := probeWritable(ctx, dir, cacheFileMode)
