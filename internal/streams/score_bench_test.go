@@ -197,7 +197,7 @@ func TestBestByScoreAllocatesNothingAtEverySize(t *testing.T) {
 			// exists to handle.
 			"all negative": func(s *Stream) int { return -int(s.ID) },
 			// The real scorer FindSubtitleByLanguage passes.
-			"subtitle codec score": func(s *Stream) int { return subtitleCodecScore(s.Codec) },
+			"subtitle score": subtitleScore,
 		}
 		for name, scoreFn := range shapes {
 			t.Run(name, func(t *testing.T) {

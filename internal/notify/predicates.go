@@ -3,6 +3,7 @@ package notify
 import (
 	"github.com/cplieger/plex-language-sync/internal/cache"
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // Plex wire-format constants for the event predicates. Unexported:
@@ -11,8 +12,6 @@ import (
 const (
 	stateCreated = "created"
 	stateUpdated = "updated"
-	statePlaying = "playing"
-	statePaused  = "paused"
 
 	scanActionNew     = "scan_new"
 	scanActionUpdated = "scan_updated"
@@ -21,7 +20,7 @@ const (
 // IsRelevantPlayEvent reports whether a play event should be processed
 // (state playing/paused, non-empty rating key).
 func IsRelevantPlayEvent(ev PlayEvent) bool {
-	if ev.State != statePlaying && ev.State != statePaused {
+	if ev.State != plexapi.PlayerPlaying && ev.State != plexapi.PlayerPaused {
 		return false
 	}
 	return ev.RatingKey != ""
@@ -34,7 +33,7 @@ func IsRelevantPlayEvent(ev PlayEvent) bool {
 // session, and a terminated-then-still-announcing client is the shape
 // that made resolution look broken when nothing was.
 func IsPausedPlayEvent(ev PlayEvent) bool {
-	return ev.State == statePaused
+	return ev.State == plexapi.PlayerPaused
 }
 
 // IsRelevantTimelineEntry reports whether a timeline entry should be

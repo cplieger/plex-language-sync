@@ -5,6 +5,8 @@
 // read limit, and the X-Plex-Token header.
 package notify
 
+import "github.com/cplieger/plexapi/v4"
+
 // notification is the top-level envelope Plex sends over the WebSocket.
 // Field names and tags mirror the wire format byte-for-byte.
 type notification struct {
@@ -19,9 +21,9 @@ type notification struct {
 // Plex. Only the fields the event plane consumes are declared; the
 // decoder is non-strict.
 type PlayEvent struct {
-	ClientIdentifier string `json:"clientIdentifier"`
-	RatingKey        string `json:"ratingKey"`
-	State            string `json:"state"`
+	ClientIdentifier string              `json:"clientIdentifier"`
+	RatingKey        string              `json:"ratingKey"`
+	State            plexapi.PlayerState `json:"state"`
 }
 
 // TimelineEntry represents a library scan timeline event from Plex.

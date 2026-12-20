@@ -488,7 +488,10 @@ func TestFindSubtitleByLanguage(t *testing.T) {
 // Property-based tests for extracted functions
 // ---------------------------------------------------------------------------
 
-func TestSubtitleCodecScore(t *testing.T) {
+// Each word Plex sends for a subtitle stream ranks by its kind, in any
+// letter case; a word plexapi does not know, ffmpeg's own names among them,
+// and a stream that is not a subtitle score 0.
+func TestSubtitleScore(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		codec string
@@ -499,24 +502,29 @@ func TestSubtitleCodecScore(t *testing.T) {
 		{"ASS", 3},
 		{"pgs", 2},
 		{"vobsub", 2},
-		{"dvdsub", 2},
+		{"idx", 2},
 		{"dvb_subtitle", 2},
-		{"hdmv_pgs_subtitle", 2},
 		{"srt", 1},
-		{"subrip", 1},
-		{"mov_text", 1},
+		{"smi", 1},
+		{"vtt", 1},
 		{"webvtt", 1},
+		{"mov_text", 1},
 		{"", 0},
 		{"unknown", 0},
+		{"dvdsub", 0},
+		{"subrip", 0},
+		{"hdmv_pgs_subtitle", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.codec, func(t *testing.T) {
 			t.Parallel()
-			got := subtitleCodecScore(tt.codec)
-			if got != tt.want {
-				t.Errorf("subtitleCodecScore(%q) = %d, want %d", tt.codec, got, tt.want)
+			if got := subtitleScore(&Stream{StreamType: plexapi.StreamTypeSubtitle, Codec: tt.codec}); got != tt.want {
+				t.Errorf("subtitleScore(subtitle %q) = %d, want %d", tt.codec, got, tt.want)
 			}
 		})
+	}
+	if got := subtitleScore(&Stream{StreamType: plexapi.StreamTypeAudio, Codec: "srt"}); got != 0 {
+		t.Errorf("subtitleScore(audio %q) = %d, want 0", "srt", got)
 	}
 }
 
@@ -584,14 +592,14 @@ func TestFindSubtitleByLanguage_ReturnsHighestCodecScorePBT(t *testing.T) {
 		if got.LanguageCode != targetLang {
 			t.Errorf("returned stream lang=%q, want %q", got.LanguageCode, targetLang)
 		}
-		gotScore := subtitleCodecScore(got.Codec)
+		gotScore := subtitleScore(got)
 		for _, s := range candidates {
 			if s.LanguageCode != targetLang {
 				continue
 			}
-			if subtitleCodecScore(s.Codec) > gotScore {
+			if subtitleScore(s) > gotScore {
 				t.Errorf("FindSubtitleByLanguage picked codec=%q (score=%d) but candidate ID=%d codec=%q has score=%d",
-					got.Codec, gotScore, s.ID, s.Codec, subtitleCodecScore(s.Codec))
+					got.Codec, gotScore, s.ID, s.Codec, subtitleScore(s))
 			}
 		}
 	})
@@ -625,39 +633,6 @@ func TestSelectByLanguage_InvariantPBT(t *testing.T) {
 			t.Errorf("selectByLanguage(%q): got %d streams, want %d", target, len(got), expected)
 		}
 	})
-}
-
-func TestSubtitleCodecScore_OrderInvariant(t *testing.T) {
-	t.Parallel()
-	styled := []string{"ass", "ssa"}
-	image := []string{"pgs", "vobsub", "dvdsub", "dvb_subtitle", "hdmv_pgs_subtitle"}
-	plain := []string{"srt", "subrip", "mov_text", "webvtt"}
-	unknown := []string{"", "wtf", "???"}
-
-	for _, s := range styled {
-		for _, i := range image {
-			if subtitleCodecScore(s) <= subtitleCodecScore(i) {
-				t.Errorf("styled %q score <= image %q score: %d vs %d",
-					s, i, subtitleCodecScore(s), subtitleCodecScore(i))
-			}
-		}
-	}
-	for _, i := range image {
-		for _, p := range plain {
-			if subtitleCodecScore(i) <= subtitleCodecScore(p) {
-				t.Errorf("image %q score <= plain %q score: %d vs %d",
-					i, p, subtitleCodecScore(i), subtitleCodecScore(p))
-			}
-		}
-	}
-	for _, p := range plain {
-		for _, u := range unknown {
-			if subtitleCodecScore(p) <= subtitleCodecScore(u) {
-				t.Errorf("plain %q score <= unknown %q score: %d vs %d",
-					p, u, subtitleCodecScore(p), subtitleCodecScore(u))
-			}
-		}
-	}
 }
 
 // ---------------------------------------------------------------------------

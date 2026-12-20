@@ -24,9 +24,9 @@ import (
 const wsTypeTimeline = "timeline"
 
 // wsTypePlaying is the NotificationContainer.Type value Plex uses for
-// play-session notifications. Distinct from the statePlaying PlayEvent.State
-// value (predicates.go) despite sharing the "playing" wire literal; both are
-// frozen by the Plex JSON wire format.
+// play-session notifications. Distinct from plexapi.PlayerPlaying, the
+// PlayEvent.State value, despite sharing the "playing" wire literal; both
+// are frozen by the Plex JSON wire format.
 const wsTypePlaying = "playing"
 
 // wsReadLimitBytes is the per-message size cap enforced by the
