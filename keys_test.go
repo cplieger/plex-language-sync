@@ -142,9 +142,17 @@ func TestOpenKeysReportsAFolderOthersCanReach(t *testing.T) {
 		t.Fatalf("openKeys() failed, want the key file created: %v", rec.Records())
 	}
 	t.Cleanup(func() { closeKeys(kf) })
+	if _, err := os.Stat(filepath.Join(keys, "filemarker")); err != nil {
+		t.Errorf("the key file is not on disk: %v", err)
+	}
 	const reachable = "filesafe: private directory is not shown owner-only"
 	if reach, found := rec.AttrValueExact(reachable, "reach"); !found || reach == "" {
 		t.Errorf("%s reach = %q (found %v), want the folder's reach: %v", reachable, reach, found, rec.Messages())
+	}
+	for _, r := range rec.Records() {
+		if r.Message == reachable && r.Level != slog.LevelWarn {
+			t.Errorf("%s logged at %v, want WARN", reachable, r.Level)
+		}
 	}
 	for _, r := range rec.Records() {
 		r.Attrs(func(a slog.Attr) bool {

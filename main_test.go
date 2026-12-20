@@ -35,6 +35,7 @@ import (
 
 	"github.com/cplieger/go/envx/v3"
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/langtag/v3"
@@ -1796,6 +1797,12 @@ func TestIsFatalStartupError(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := isFatalStartupError(tt.err); got != tt.want {
 				t.Errorf("isFatalStartupError(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+			// plexapi hands a transport error on reduced by httpclient.LogSafeError.
+			if _, ok := errors.AsType[*url.Error](tt.err); ok {
+				if got := isFatalStartupError(httpclient.LogSafeError(tt.err)); got != tt.want {
+					t.Errorf("isFatalStartupError(LogSafeError(%v)) = %v, want %v", tt.err, got, tt.want)
+				}
 			}
 		})
 	}
