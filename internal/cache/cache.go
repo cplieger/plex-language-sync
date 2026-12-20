@@ -380,16 +380,16 @@ func HoldsSealedTokens(dir string) bool {
 	return false
 }
 
-// loadJSONFile reads and unmarshals the cache file name in dir. found=false
-// means it does not exist, a fresh start for its section. A link, a file that
-// is not regular or one another user owns is an error, so its section starts
-// fresh and the next Save replaces it; who else can reach the file only warns.
-// An oversize file is an error too, never cut short. Unmarshal fills fields up
-// to its error, so the caller commits the zero-value target only on success.
+// loadJSONFile reads and unmarshals the cache file name in dir: (false, nil)
+// when it does not exist, (false, err) when dir cannot be opened, (true, err)
+// when the file cannot be read or decoded, and (true, nil) on success. It
+// never follows a link at name; CheckDir judged each file's owner at start.
+// An oversize file is an error, never cut short. Unmarshal fills fields up to
+// its error, so the caller commits the zero-value target only on success.
 func loadJSONFile(dir, name string, into any) (found bool, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return false, notFoundOr(name, err)
+		return false, notFoundOr(name, filesafe.ReduceOSError(err))
 	}
 	defer root.Close()
 	f, _, err := filesafe.OpenRegularInRootNoFollow(root, name)
@@ -397,11 +397,6 @@ func loadJSONFile(dir, name string, into any) (found bool, err error) {
 		return !errors.Is(err, fs.ErrNotExist), notFoundOr(name, err)
 	}
 	defer f.Close()
-	reach, err := checkDataFile(f)
-	if err != nil {
-		return true, fmt.Errorf("%s: %w", name, err)
-	}
-	warnReach("data", name, reach)
 	raw, err := filesafe.ReadBoundedFile(context.Background(), f, maxCacheSize)
 	if err != nil {
 		return true, fmt.Errorf("%s: %w", name, err)
@@ -420,10 +415,10 @@ func notFoundOr(name string, err error) error {
 	return fmt.Errorf("%s: %w", name, err)
 }
 
-// fileExists reports whether path exists (any stat success counts).
+// fileExists reports whether path is a regular file, not following a link.
 func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // Save replaces each of the three split-layout files in dir, an existing
@@ -491,17 +486,22 @@ var (
 // the folder passes on, since who may read the folder is the operator's call.
 var cacheFileMode = filesafe.WithDataMode(0o600)
 
-// CheckDir refuses dir unless it is a folder of the app's own user in which a
-// file made as Save makes one can be created, written and synced, so a
-// missing, foreign or read-only volume fails at startup, not at the first
-// save. A failed close or unlink of that file only warns, and so does who
-// else can reach the folder or the file.
+// CheckDir refuses dir unless it is a folder of the app's own user, each cache
+// file in it is a regular file of that user and not a link, and a file made
+// as Save makes one can be created, written and synced there. A wrong file
+// stops the start rather than its section starting fresh, because the next
+// save would replace data the operator may only have restored under another
+// owner. A failed close or unlink of the probe file only warns, and so does
+// who else can reach the folder or a file.
 func CheckDir(ctx context.Context, dir string) error {
 	reach, err := checkDataDir(dir)
 	if err != nil {
 		return err
 	}
 	warnReach("folder", "", reach)
+	if err := checkCacheFiles(dir); err != nil {
+		return err
+	}
 	res, err := probeWritable(ctx, dir, cacheFileMode)
 	if err != nil {
 		return err
@@ -517,6 +517,32 @@ func CheckDir(ctx context.Context, dir string) error {
 	return nil
 }
 
+// checkCacheFiles refuses a cache file in dir that is a link, not a regular
+// file or another user's, naming it, and warns of each one others can reach.
+func checkCacheFiles(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return filesafe.ReduceOSError(err)
+	}
+	defer root.Close()
+	for _, name := range []string{legacyCacheFile, profilesFile, tokensFile, stateFile} {
+		f, _, err := filesafe.OpenRegularInRootNoFollow(root, name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		reach, err := checkDataFile(f)
+		_ = f.Close()
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		warnReach("data", name, reach)
+	}
+	return nil
+}
+
 // warnReach logs reach, filesafe's answer for the cache folder or a file in
 // it (pathKind), with the facts of health's data_reach_wide condition, since
 // the app has no condition surface; nil means only the owner can reach it.
@@ -526,8 +552,10 @@ func warnReach(pathKind, file string, reach *filesafe.Reach) {
 	if reach == nil {
 		return
 	}
-	attrs := []any{"code", "data_reach_wide", "id", "data_dir:" + pathKind,
-		"path_kind", pathKind, "grant", grantOf(*reach), "reach", reach.String()}
+	attrs := []any{
+		"code", "data_reach_wide", "id", "data_dir:" + pathKind,
+		"path_kind", pathKind, "grant", grantOf(*reach), "reach", reach.String(),
+	}
 	if file != "" {
 		attrs = append(attrs, "file", file)
 	}

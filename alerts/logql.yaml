@@ -51,7 +51,8 @@ groups:
           description: >
             plex-language-sync logged 3 or more ERROR lines in 15m. A bad
             setting, a /config that is not a real folder the container user
-            owns and can write, or a key file at KEY_PATH the app cannot open
+            owns and can write, a cache file in it that is a link or another
+            user's, or a key file at KEY_PATH the app cannot open
             or create ends in a restart loop. A WebSocket that will not
             reconnect also logs ERROR. Read the lines.
       - alert: PlexLanguageSyncResolutionStalled

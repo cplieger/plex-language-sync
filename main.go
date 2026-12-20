@@ -388,10 +388,10 @@ func syncerConfig(cfg *config, policy *ignore.Policy) tracksync.Config {
 	}
 }
 
-// checkCacheDir runs check, cache.CheckDir in the app, on the cache folder
-// dir before the deep-scan stamp and the cache are read, and reports whether
-// startup may continue; when it may not, it calls drain and code is the exit
-// code. A shutdown during a passing check still stops the start.
+// checkCacheDir runs check, cache.CheckDir in the app, on dir before the
+// deep-scan stamp and the cache are read; when startup may not continue it
+// calls drain and code is the exit code. A shutdown during a check that
+// passed still stops the start, since the start would otherwise go on.
 func checkCacheDir(ctx context.Context, dir string, check func(context.Context, string) error, drain func()) (code int, ok bool) {
 	err := check(ctx, dir)
 	if err == nil && ctx.Err() == nil {
@@ -402,8 +402,7 @@ func checkCacheDir(ctx context.Context, dir string, check func(context.Context, 
 		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
 		return 0, false
 	}
-	slog.Error("cache directory cannot be used",
-		"path", dir, "error", err)
+	slog.Error("cache directory cannot be used", "error", err)
 	return 1, false
 }
 

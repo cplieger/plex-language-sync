@@ -289,8 +289,6 @@ func TestCheckDir_refusesAnotherUsersFolderBeforeTheProbe(t *testing.T) {
 	}
 }
 
-// savedWithAProfile is a cache folder holding one learned profile and one
-// processed episode.
 func savedWithAProfile(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -303,8 +301,6 @@ func savedWithAProfile(t *testing.T) string {
 	return dir
 }
 
-// checkProfilesFile is checkDataFile with answer in place of the real check's
-// for profiles.json, and no reach for the other files.
 func checkProfilesFile(answer func() (*filesafe.Reach, error)) func(*os.File) (*filesafe.Reach, error) {
 	return func(f *os.File) (*filesafe.Reach, error) {
 		if _, err := filesafe.CheckDataFile(f); err != nil {
@@ -338,34 +334,56 @@ func TestCacheLoadRefusesALinkedFile(t *testing.T) {
 	}
 }
 
-func TestCacheLoadRefusesAFileAnotherUserOwns(t *testing.T) {
+// A wrong cache file stops the start and is left as it is, so the next save
+// cannot replace data an operator restored under another owner.
+func TestCheckDir_refusesACacheFileAnotherUserOwnsAndKeepsIt(t *testing.T) {
 	dir := savedWithAProfile(t)
+	before, err := os.ReadFile(filepath.Join(dir, profilesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
 	stubSeam(t, &checkDataFile, checkProfilesFile(func() (*filesafe.Reach, error) {
 		return nil, filesafe.ErrNotOwned
 	}))
-	c := newSealed()
-	if err := c.Load(dir); !errors.Is(err, filesafe.ErrNotOwned) || !strings.Contains(err.Error(), profilesFile) {
-		t.Errorf("Load() with another user's %s = %v, want its name and filesafe.ErrNotOwned", profilesFile, err)
+	probed := false
+	stubSeam(t, &probeWritable, func(context.Context, string, ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
+		probed = true
+		return filesafe.ProbeResult{}, nil
+	})
+	if err := CheckDir(t.Context(), dir); !errors.Is(err, filesafe.ErrNotOwned) || !strings.Contains(err.Error(), profilesFile) {
+		t.Errorf("CheckDir with another user's %s = %v, want its name and filesafe.ErrNotOwned", profilesFile, err)
 	}
-	if len(c.data.LanguageProfiles) != 0 {
-		t.Errorf("Load() read another user's profiles: %v", c.data.LanguageProfiles)
+	if probed {
+		t.Error("CheckDir went on to the probe past a refused cache file")
 	}
-	if _, ok := c.data.ProcessedEpisodes["ep"]; !ok {
-		t.Errorf("Load() lost state.json beside the refused file: %v", c.data.ProcessedEpisodes)
+	if after, err := os.ReadFile(filepath.Join(dir, profilesFile)); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("the refused %s changed: %v", profilesFile, err)
 	}
 }
 
-func TestCacheLoadWarnsOfAReachableFileAndReadsIt(t *testing.T) {
+func TestCheckDir_refusesALinkedCacheFile(t *testing.T) {
+	t.Parallel()
+	dir := savedWithAProfile(t)
+	if err := os.Rename(filepath.Join(dir, stateFile), filepath.Join(dir, "elsewhere.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("elsewhere.json", filepath.Join(dir, stateFile)); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	if err := CheckDir(t.Context(), dir); !errors.Is(err, filesafe.ErrSymlinkTarget) || !strings.Contains(err.Error(), stateFile) {
+		t.Errorf("CheckDir with a linked %s = %v, want its name and filesafe.ErrSymlinkTarget", stateFile, err)
+	}
+}
+
+func TestCheckDir_warnsOfAReachableCacheFile(t *testing.T) {
 	dir := savedWithAProfile(t)
 	wide := filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOtherBits}
 	stubSeam(t, &checkDataFile, checkProfilesFile(func() (*filesafe.Reach, error) { return &wide, nil }))
+	stubProbe(t, filesafe.ProbeResult{Dir: dir})
+	stubSeam(t, &checkDataDir, func(string) (*filesafe.Reach, error) { return nil, nil })
 	rec := capture.Default(t)
-	c := newSealed()
-	if err := c.Load(dir); err != nil {
-		t.Fatalf("Load() with a reachable %s = %v, want nil", profilesFile, err)
-	}
-	if c.data.LanguageProfiles["1"]["jpn"] != "eng" {
-		t.Errorf("Load() did not read the reachable profiles: %v", c.data.LanguageProfiles)
+	if err := CheckDir(t.Context(), dir); err != nil {
+		t.Fatalf("CheckDir with a reachable %s = %v, want nil", profilesFile, err)
 	}
 	var lines []map[string]string
 	for _, r := range rec.Records() {
