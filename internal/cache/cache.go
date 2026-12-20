@@ -263,13 +263,11 @@ func confirmSplit(snap *Snapshot, durable map[string]bool) string {
 	return ""
 }
 
-// confirmAccepted returns why name, a file the start did not write, is not
-// known to be the accepted file on disk, or "": it reopens it, checks it is
-// the file the inspection read and syncs it, with no re-encode.
+// confirmAccepted returns why name, a file the start accepted and did not
+// write (beside a legacy file every absent split file is owed), is not known
+// to be on disk, or "": it reopens it, checks it is the file the inspection
+// read and syncs it, with no re-encode.
 func confirmAccepted(snap *Snapshot, name string) string {
-	if !snap.present(name) {
-		return name + " is not on disk"
-	}
 	f, info, err := openRegular(snap.root, name)
 	if err != nil {
 		return "cannot reopen " + name
