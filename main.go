@@ -145,7 +145,7 @@ func run() int {
 	// connect loop and /readyz never waits on Plex.
 	c := cache.New()
 	persist := &persister{cache: c, dir: cacheDir, metrics: metrics}
-	keys, snap, code, ok := openStartupState(ctx, cfg.keyPath, live.drain)
+	keys, snap, code, ok := openStartupState(ctx, cfg.keyPath, cacheDir, live.drain)
 	if !ok {
 		return code
 	}
@@ -156,8 +156,8 @@ func run() int {
 	// Reap any temp orphaned by an interrupted Save so they don't accumulate
 	// on the persistent /config volume. Best-effort: a cleanup failure is
 	// non-fatal at startup, so log at Warn and continue.
-	if _, err = filesafe.CleanupStaleTemps(ctx, cacheDir, time.Hour); err != nil {
-		slog.Warn("stale temp cleanup failed", "error", filesafe.ReduceOSError(err))
+	if swept, sweepErr := filesafe.CleanupStaleTemps(ctx, cacheDir, time.Hour); sweepErr != nil || swept.Failed > 0 {
+		slog.Warn("stale temp cleanup failed", "failed", swept.Failed, "error", filesafe.ReduceOSError(sweepErr))
 	}
 
 	live.ready()
@@ -366,7 +366,6 @@ func (p *persister) save() error {
 	return p.saveLocked()
 }
 
-// final is the shutdown save.
 func (p *persister) final() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -423,11 +422,11 @@ func checkCacheDir(ctx context.Context, dir string, check func(context.Context, 
 	return 1, false
 }
 
-// openStartupState opens the key file at path and reads the cache in cacheDir,
-// and reports whether startup may continue; when it may not, it calls drain
-// and code is the exit code.
-func openStartupState(ctx context.Context, path string, drain func()) (kf *sealed.KeyFile, snap *cache.Snapshot, code int, ok bool) {
-	if kf, snap, ok = openKeysAndCache(ctx, path, cacheDir); ok {
+// openStartupState opens the key file at path and reads the cache in dir, and
+// reports whether startup may continue; when it may not, it calls drain and
+// code is the exit code.
+func openStartupState(ctx context.Context, path, dir string, drain func()) (kf *sealed.KeyFile, snap *cache.Snapshot, code int, ok bool) {
+	if kf, snap, ok = openKeysAndCache(ctx, path, dir); ok {
 		return kf, snap, 0, true
 	}
 	drain()

@@ -1,8 +1,6 @@
 // Package cache persists dedup keys, per-user language profiles and intents,
-// the record of what the app applied, and shared-user tokens.
-//
-// State is split across three files by retention class, so an operator can
-// restore or delete one file without touching another class's state:
+// the record of what the app applied, and shared-user tokens, split by
+// retention class so an operator restores or deletes one file alone:
 //
 //	profiles.json  language_profiles, intents  irreplaceable learned state
 //	tokens.json    user_tokens                 re-fetchable sealed secrets
@@ -10,11 +8,9 @@
 //
 // Field names, types and JSON tags are a contract across deploys: fields are
 // additive, and renaming or retyping one is a migration. A legacy cache.json
-// (the union schema, see cacheData) is migrated at the start with per-section
-// precedence split-file > legacy > fresh, so a partly failed migration never
-// loses a section either source still holds. Every cache file present at the
-// start must load (Inspect), or the start stops: no save replaces bytes the
-// app did not read.
+// (the union schema, cacheData) is migrated at the start, split file before
+// legacy before empty. Every cache file present at the start must load
+// (Inspect), or the start stops: no save replaces bytes the app did not read.
 package cache
 
 import (
@@ -165,8 +161,6 @@ func (c *Cache) Load(snap *Snapshot) {
 	}
 }
 
-// apply sets the sections from snap under the lock and opens the tokens. It
-// returns the split files the start owes and whether a migration owes them.
 func (c *Cache) apply(snap *Snapshot) (owed []string, migrate bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -240,18 +234,23 @@ func retireLegacy(snap *Snapshot, durable map[string]bool, migrated bool) {
 		return
 	}
 	// A removal a crash undoes is retired again at the next start.
-	_, _ = filesafe.SyncDirInRoot(snap.root, ".")
+	synced := syncFolder(snap.root)
 	if migrated {
-		slog.Info("cache migrated to split layout", "files", splitNames)
+		slog.Info("cache migrated to split layout", "files", splitNames, "removal_synced", synced)
 	} else {
-		slog.Info("cache: removed stale legacy cache.json (split layout is authoritative)")
+		slog.Info("cache: removed stale legacy cache.json (split layout is authoritative)", "removal_synced", synced)
 	}
 }
 
 // confirmSplit returns why the split set is not yet known durable, or "".
+// durable holds every file the start owed: a write that failed or whose
+// folder sync is unconfirmed is never confirmed by reading the old file.
 func confirmSplit(snap *Snapshot, durable map[string]bool) string {
 	for _, name := range splitNames {
-		if durable[name] {
+		if ok, owed := durable[name]; owed {
+			if !ok {
+				return name + " is not known to be on disk"
+			}
 			continue
 		}
 		if !snap.present(name) {
@@ -271,10 +270,16 @@ func confirmSplit(snap *Snapshot, durable map[string]bool) string {
 			return "cannot sync " + name
 		}
 	}
-	if res, err := filesafe.SyncDirInRoot(snap.root, "."); err != nil || !res.Durable {
+	if !syncFolder(snap.root) {
 		return "cannot sync the cache folder"
 	}
 	return ""
+}
+
+// syncFolder reports whether the root folder's entries are on disk.
+func syncFolder(root *os.Root) bool {
+	res, err := syncDirInRoot(root, ".")
+	return err == nil && res.Durable
 }
 
 // openTokensLocked replaces each stored token with the token it seals. It
@@ -326,12 +331,13 @@ func (c *Cache) Save(dir string) error {
 // snapshot and an encode failure (such as sealing a token with no key) writes
 // nothing, then writes names in root lock-free, so MarkProcessed never waits
 // on an fsync. A write failure is per file and the errors are joined. Each
-// write is capped at maxCacheSize (filesafe.ErrFileTooLarge). It reports, per
-// file written, whether filesafe confirmed the folder's sync.
+// write is capped at maxCacheSize (filesafe.ErrFileTooLarge). It reports, for
+// each of names, whether the file was written and filesafe confirmed the
+// folder's sync.
 func (c *Cache) saveFiles(root *os.Root, names []string) (durable map[string]bool, err error) {
 	profiles, tokens, state, err := c.encodeAllForSave()
 	if err != nil {
-		return nil, err
+		return map[string]bool{}, err
 	}
 	payload := map[string][]byte{profilesFile: profiles, tokensFile: tokens, stateFile: state}
 	durable = make(map[string]bool, len(names))
@@ -339,11 +345,11 @@ func (c *Cache) saveFiles(root *os.Root, names []string) (durable map[string]boo
 	for _, name := range names {
 		res, werr := writeInRoot(context.Background(), root, name, payload[name],
 			cacheFileMode, filesafe.WithMaxBytes(maxCacheSize))
+		durable[name] = werr == nil && res.Durable
 		if werr != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, werr))
 			continue
 		}
-		durable[name] = res.Durable
 		if !res.Durable {
 			slog.Warn("cache file written but parent-dir fsync unconfirmed; not guaranteed durable across an immediate crash",
 				"file", name)
@@ -367,6 +373,7 @@ var (
 	openRegular   = filesafe.OpenRegularInRootNoFollow
 	readBounded   = filesafe.ReadBoundedFile
 	writeInRoot   = filesafe.WriteFileInRoot
+	syncDirInRoot = filesafe.SyncDirInRoot
 )
 
 // cacheFileMode asks 0600 for each cache file and keeps the access entries

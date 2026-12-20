@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -39,8 +40,12 @@ func TestLogQLRules(t *testing.T) {
 		mgr.InitialRefreshWithRetry(t.Context(), sharedUsersTV(t, false), "machine-id", users.DefaultRefreshConfig())
 		stallResolution()
 		saveOnShutdown(func() {}, failingSave(t))
+		logCacheRefusal(&cache.FileError{Name: "state.json", Err: errors.New("not a JSON object")})
 	})
 	for _, line := range lines {
+		if strings.Contains(line, "cache.file.refused") && !alertrules.Matches(t, "alerts/logql.yaml", "PlexLanguageSyncErrorLog", line) {
+			t.Errorf("PlexLanguageSyncErrorLog does not select the cache refusal: %s", line)
+		}
 		if alertrules.Matches(t, "alerts/logql.yaml", "PlexLanguageSyncErrorLog", line) && !strings.Contains(line, "level=ERROR") {
 			t.Errorf("PlexLanguageSyncErrorLog selects a line that is not an ERROR: %s", line)
 		}

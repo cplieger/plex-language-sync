@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -64,11 +67,6 @@ func TestOpenKeysAndCacheWithNoKey(t *testing.T) {
 		{
 			name:    "a damaged tokens.json stops the start",
 			files:   map[string]string{"tokens.json": "{not json"},
-			wantLog: "cache.file.refused",
-		},
-		{
-			name:    "a damaged profiles.json beside a migration it would owe stops the start",
-			files:   map[string]string{"cache.json": `{"processed_episodes":{},"language_profiles":{"1":{"jpn":"eng"}},"user_tokens":null}`, "profiles.json": "{not json"},
 			wantLog: "cache.file.refused",
 		},
 	}
@@ -247,6 +245,9 @@ func TestOpenKeysAndCacheStopsWhenTheLeaseNeverFrees(t *testing.T) {
 	if n := rec.CountExact("keys.open.failed"); n != 1 {
 		t.Errorf("logged %v, want keys.open.failed once", rec.Messages())
 	}
+	if got, _ := rec.AttrValueExact("keys.open.failed", "error"); !strings.Contains(got, sealed.ErrKeyFileInUse.Error()) {
+		t.Errorf("keys.open.failed error = %q, want the key file in use", got)
+	}
 	if n := rec.CountExact("cache.file.refused"); n != 0 {
 		t.Errorf("the start read the cache without the lease: %v", rec.Messages())
 	}
@@ -290,7 +291,7 @@ func TestOpenStartupStateShutdownLogsNoError(t *testing.T) {
 	cancel()
 	drained := false
 
-	_, _, code, ok := openStartupState(ctx, filepath.Join(t.TempDir(), "keys", "key"), func() { drained = true })
+	_, _, code, ok := openStartupState(ctx, filepath.Join(t.TempDir(), "keys", "key"), t.TempDir(), func() { drained = true })
 	if ok || code != 0 || !drained {
 		t.Fatalf("openStartupState(cancelled) = code %d, ok %v, drained %v; want 0, false, true", code, ok, drained)
 	}
@@ -431,6 +432,95 @@ func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
 					}
 					return true
 				})
+			}
+		})
+	}
+}
+
+// rotatedKey creates the key file at path, seals "t2" under it, rotates it and
+// releases it, returning the token as stored: a start that opens it owes a
+// reseal.
+func rotatedKey(t *testing.T, path string) (stored string) {
+	t.Helper()
+	ctx := t.Context()
+	kf, err := sealed.OpenKeyFile(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeKeys(kf)
+	if err := kf.Create(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err = kf.Sealer().SealAtRest("plex-language-sync.user-token", []byte("t2")); err != nil {
+		t.Fatal(err)
+	}
+	none := func(context.Context, sealed.ResealInput) (sealed.ResealPending, error) {
+		return sealed.ResealPending{}, nil
+	}
+	hook := sealed.ResealHook{
+		Pending: none,
+		Reseal:  func(context.Context, sealed.ResealInput) (int, error) { return 0, nil },
+	}
+	var stdout, stderr bytes.Buffer
+	in := sealed.RotateInput{KeyFile: kf, Hooks: map[string]sealed.ResealHook{"plex-language-sync.tokens": hook}}
+	if code := sealed.RunRotateKey(ctx, in, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("RunRotateKey() = %d, stderr %s", code, stderr.String())
+	}
+	return stored
+}
+
+// A refused cache file beside a migration or a reseal the start would owe
+// stops the start with exit 1 and one refusal, writes no cache file and, with
+// no key, creates none. Not parallel: it swaps the default logger.
+func TestOpenStartupStateStopsOnARefusedFileBeforeAnyWrite(t *testing.T) {
+	for _, tc := range []struct {
+		files  func(t *testing.T, keyPath string) map[string]string
+		name   string
+		hasKey bool
+	}{
+		{
+			name: "a migration owed beside a damaged profiles.json",
+			files: func(*testing.T, string) map[string]string {
+				return map[string]string{
+					"cache.json":    `{"processed_episodes":{},"language_profiles":{"1":{"jpn":"eng"}},"user_tokens":null}`,
+					"profiles.json": "{not json",
+				}
+			},
+		},
+		{
+			name: "a reseal owed beside a damaged state.json", hasKey: true,
+			files: func(t *testing.T, keyPath string) map[string]string {
+				t.Helper()
+				return map[string]string{
+					"tokens.json": `{"user_tokens":{"2":"` + rotatedKey(t, keyPath) + `"}}`,
+					"state.json":  "null",
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			keyPath := filepath.Join(t.TempDir(), "keys", "key")
+			for name, content := range tc.files(t, keyPath) {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := cacheFiles(t, dir)
+			rec := capture.Default(t)
+			drained := false
+			_, _, code, ok := openStartupState(t.Context(), keyPath, dir, func() { drained = true })
+			if ok || code != 1 || !drained {
+				t.Fatalf("openStartupState() = code %d, ok %v, drained %v; want 1, false, true", code, ok, drained)
+			}
+			if n := rec.CountLevel(slog.LevelError, ""); n != 1 || rec.CountExact("cache.file.refused") != 1 {
+				t.Errorf("logged %v, want one ERROR, cache.file.refused", rec.Messages())
+			}
+			if after := cacheFiles(t, dir); !maps.Equal(after, before) {
+				t.Errorf("the stopped start changed the cache files: %v, want %v", after, before)
+			}
+			if _, err := os.Lstat(keyPath); tc.hasKey == errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("key file lstat = %v, want it present %v", err, tc.hasKey)
 			}
 		})
 	}

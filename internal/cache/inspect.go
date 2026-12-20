@@ -59,7 +59,7 @@ var errNotObject = errors.New("not a JSON object")
 // empty section. Every file that exists must be a regular file of the app's
 // user, reached without following a link, within maxCacheSize, and a JSON
 // object holding the key its name always carries; any other file is a
-// *FileError and the start stops, with nothing in dir changed. A file others
+// *FileError and the start stops with no cache file changed. A file others
 // can reach warns once and loads.
 func Inspect(ctx context.Context, dir string) (*Snapshot, error) {
 	root, err := os.OpenRoot(dir)
@@ -131,7 +131,7 @@ func (s *Snapshot) read(ctx context.Context, name string, keys []string, into an
 func decodeSection(raw []byte, keys []string, into any) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return fmt.Errorf("%w: %w", errNotObject, err)
+		return jsonFault(errNotObject, err)
 	}
 	if fields == nil {
 		return errNotObject
@@ -141,7 +141,34 @@ func decodeSection(raw []byte, keys []string, into any) error {
 			return fmt.Errorf("holds no %q", k)
 		}
 	}
-	return json.Unmarshal(raw, into)
+	if err := json.Unmarshal(raw, into); err != nil {
+		return jsonFault(errWrongType, err)
+	}
+	return nil
+}
+
+var errWrongType = errors.New("a value of the wrong type")
+
+// decodeFault is a JSON failure told by reason and byte offset alone, since
+// json's own text can quote a number from the file. errors.Is and errors.As
+// reach both the reason and json's error.
+type decodeFault struct {
+	reason, cause error
+	offset        int64
+}
+
+func (e *decodeFault) Error() string { return fmt.Sprintf("%v at byte %d", e.reason, e.offset) }
+
+func (e *decodeFault) Unwrap() []error { return []error{e.reason, e.cause} }
+
+func jsonFault(reason, err error) error {
+	f := &decodeFault{reason: reason, cause: err}
+	if se, ok := errors.AsType[*json.SyntaxError](err); ok {
+		f.offset = se.Offset
+	} else if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+		f.offset = te.Offset
+	}
+	return f
 }
 
 // HoldsSealedTokens reports whether the accepted tokens.json holds a token
@@ -168,7 +195,6 @@ func (s *Snapshot) Close() {
 	}
 }
 
-// present reports whether name was accepted, as opposed to absent.
 func (s *Snapshot) present(name string) bool {
 	_, ok := s.ids[name]
 	return ok

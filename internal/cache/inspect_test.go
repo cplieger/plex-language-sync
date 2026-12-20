@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -136,8 +137,8 @@ func TestInspect_eachOutcome(t *testing.T) {
 					}
 					return
 				}
-				var fe *FileError
-				if !errors.As(err, &fe) || fe.Name != file {
+				fe, ok := errors.AsType[*FileError](err)
+				if !ok || fe.Name != file {
 					t.Fatalf("Inspect() = %v, want a refusal of %s", err, file)
 				}
 				if tc.want != nil && !errors.Is(err, tc.want) {
@@ -179,8 +180,8 @@ func TestInspect_refusesAReplacementMidOpen(t *testing.T) {
 		return filesafe.OpenRegularInRootNoFollow(root, name)
 	})
 	_, err := Inspect(t.Context(), dir)
-	var fe *FileError
-	if !errors.As(err, &fe) || fe.Name != stateFile || !errors.Is(err, filesafe.ErrRaced) {
+	fe, ok := errors.AsType[*FileError](err)
+	if !ok || fe.Name != stateFile || !errors.Is(err, filesafe.ErrRaced) {
 		t.Errorf("Inspect() with %s replaced mid-open = %v, want its refusal matching filesafe.ErrRaced", stateFile, err)
 	}
 }
@@ -197,8 +198,8 @@ func TestInspect_refusesAReadFailureAfterAGoodOpen(t *testing.T) {
 		return filesafe.ReadBoundedFile(ctx, f, n)
 	})
 	_, err := Inspect(t.Context(), dir)
-	var fe *FileError
-	if !errors.As(err, &fe) || fe.Name != profilesFile || !errors.Is(err, syscall.EIO) {
+	fe, ok := errors.AsType[*FileError](err)
+	if !ok || fe.Name != profilesFile || !errors.Is(err, syscall.EIO) {
 		t.Fatalf("Inspect() with a failing read of %s = %v, want its refusal matching EIO", profilesFile, err)
 	}
 	if strings.Contains(err.Error(), dir) {
@@ -218,8 +219,8 @@ func TestInspect_refusesACacheFileAnotherUserOwnsAndKeepsIt(t *testing.T) {
 		return nil, filesafe.ErrNotOwned
 	}))
 	_, err := Inspect(t.Context(), dir)
-	var fe *FileError
-	if !errors.As(err, &fe) || fe.Name != profilesFile || !errors.Is(err, filesafe.ErrNotOwned) {
+	fe, ok := errors.AsType[*FileError](err)
+	if !ok || fe.Name != profilesFile || !errors.Is(err, filesafe.ErrNotOwned) {
 		t.Errorf("Inspect() with another user's %s = %v, want its refusal matching filesafe.ErrNotOwned", profilesFile, err)
 	}
 	if after := entryOf(t, filepath.Join(dir, profilesFile)); after != before {
@@ -451,4 +452,101 @@ func TestLoad_keepsALegacyFileReplacedSinceTheStartReadIt(t *testing.T) {
 	if n := rec.CountExact("cache.legacy.kept"); n != 1 {
 		t.Errorf("logged %d cache.legacy.kept lines, want 1: %v", n, rec.Messages())
 	}
+}
+
+// A value of the wrong type stops the start without quoting it: json's own
+// text names a number from the file, which the refusal's log line must not.
+func TestInspect_refusesAWrongTypeWithoutQuotingIt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, stateFile), []byte(`{"processed_episodes":{"k":1e999}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Inspect(t.Context(), dir)
+	fe, ok := errors.AsType[*FileError](err)
+	if !ok || fe.Name != stateFile || !errors.Is(err, errWrongType) {
+		t.Fatalf("Inspect() = %v, want a refusal of %s matching errWrongType", err, stateFile)
+	}
+	if _, ok := errors.AsType[*json.UnmarshalTypeError](err); !ok {
+		t.Errorf("Inspect() = %v, want json's error behind the refusal", err)
+	}
+	if strings.Contains(err.Error(), "1e999") {
+		t.Errorf("the refusal %q quotes the file's value", err)
+	}
+}
+
+// legacyBesideSplit saves a complete split set beside a stale cache.json and
+// returns the folder.
+func legacyBesideSplit(t *testing.T) string {
+	t.Helper()
+	dir := savedWithAProfile(t)
+	legacyWrite(t, dir, cacheData{LanguageProfiles: map[string]map[string]string{"1": {"jpn": "STALE"}}})
+	return dir
+}
+
+// keptLegacy loads snap and reports whether cache.json is still there and the
+// start said why. Callers must not be parallel: it swaps the default logger.
+func keptLegacy(t *testing.T, c *Cache, snap *Snapshot, dir string) {
+	t.Helper()
+	rec := capture.Default(t)
+	c.Load(snap)
+	if _, err := os.Lstat(filepath.Join(dir, legacyCacheFile)); err != nil {
+		t.Errorf("cache.json went: %v", err)
+	}
+	if n := rec.CountExact("cache.legacy.kept"); n != 1 {
+		t.Errorf("logged %d cache.legacy.kept lines, want 1: %v", n, rec.Messages())
+	}
+}
+
+// A reseal the start owed and could not write leaves the old tokens.json, which
+// no reopen may vouch for: cache.json stays. Not parallel: it stubs a seam.
+func TestLoad_keepsTheLegacyFileWhenAnOwedWriteFails(t *testing.T) {
+	s, stored := previousKeyToken(t)
+	dir := legacyBesideSplit(t)
+	writeTokens(t, dir, map[string]string{"2": stored})
+	stubSeam(t, &writeInRoot, func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
+		if name == tokensFile {
+			return filesafe.Result{}, syscall.ENOSPC
+		}
+		return filesafe.WriteFileInRoot(ctx, root, name, data, opts...)
+	})
+	snap, err := Inspect(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("Inspect() = %v", err)
+	}
+	c := New()
+	c.SetSealer(s)
+	keptLegacy(t, c, snap, dir)
+}
+
+// A split file replaced after the start read it is not the file the start
+// accepted: cache.json stays. Not parallel: it swaps the default logger.
+func TestLoad_keepsTheLegacyFileBesideAReplacedSplitFile(t *testing.T) {
+	dir := legacyBesideSplit(t)
+	snap, err := Inspect(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("Inspect() = %v", err)
+	}
+	restored := filepath.Join(dir, "restored.json")
+	if err := os.WriteFile(restored, []byte(accepted[stateFile]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(restored, filepath.Join(dir, stateFile)); err != nil {
+		t.Fatal(err)
+	}
+	keptLegacy(t, newSealed(), snap, dir)
+}
+
+// With the folder's sync unconfirmed, cache.json stays. Not parallel: it stubs
+// a seam.
+func TestLoad_keepsTheLegacyFileWhileTheFolderSyncIsUnconfirmed(t *testing.T) {
+	dir := legacyBesideSplit(t)
+	stubSeam(t, &syncDirInRoot, func(*os.Root, string, ...filesafe.SyncDirOption) (filesafe.SyncDirResult, error) {
+		return filesafe.SyncDirResult{}, nil
+	})
+	snap, err := Inspect(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("Inspect() = %v", err)
+	}
+	keptLegacy(t, newSealed(), snap, dir)
 }

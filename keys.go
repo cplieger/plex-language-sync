@@ -80,8 +80,7 @@ func createKey(parent context.Context, kf *sealed.KeyFile) error {
 // logCacheRefusal logs why the start refuses the cache: a cache file, named
 // with its remedy, or the folder itself.
 func logCacheRefusal(err error) {
-	var fe *cache.FileError
-	if errors.As(err, &fe) {
+	if fe, ok := errors.AsType[*cache.FileError](err); ok {
 		slog.Error("cache.file.refused", "file", fe.Name, "error", fe.Err, "fix", fe.Fix())
 		return
 	}

@@ -1088,8 +1088,7 @@ func TestInspect_refusesAFolderItCannotOpen(t *testing.T) {
 	if !errors.Is(err, syscall.ENOTDIR) {
 		t.Fatalf("Inspect(a folder under a file) = %v, want ENOTDIR", err)
 	}
-	var fe *FileError
-	if errors.As(err, &fe) {
+	if fe, ok := errors.AsType[*FileError](err); ok {
 		t.Errorf("Inspect(a folder under a file) = a refusal of %s, want the folder's own error", fe.Name)
 	}
 }
