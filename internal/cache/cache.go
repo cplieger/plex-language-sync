@@ -381,9 +381,11 @@ func HoldsSealedTokens(dir string) bool {
 }
 
 // loadJSONFile reads and unmarshals the cache file name in dir: (false, nil)
-// when it does not exist, (false, err) when dir cannot be opened, (true, err)
-// when the file cannot be read or decoded, and (true, nil) on success. It
-// never follows a link at name; CheckDir judged each file's owner at start.
+// when it or dir does not exist, (false, err) when dir cannot be opened,
+// (true, err) when the file is a link, not a regular file, another user's, or
+// cannot be read or decoded, and (true, nil) on success. CheckDir already
+// stopped the start for a wrong file and warned of its reach; this check holds
+// for a file replaced since.
 // An oversize file is an error, never cut short. Unmarshal fills fields up to
 // its error, so the caller commits the zero-value target only on success.
 func loadJSONFile(dir, name string, into any) (found bool, err error) {
@@ -397,6 +399,9 @@ func loadJSONFile(dir, name string, into any) (found bool, err error) {
 		return !errors.Is(err, fs.ErrNotExist), notFoundOr(name, err)
 	}
 	defer f.Close()
+	if _, err := checkDataFile(f); err != nil {
+		return true, fmt.Errorf("%s: %w", name, err)
+	}
 	raw, err := filesafe.ReadBoundedFile(context.Background(), f, maxCacheSize)
 	if err != nil {
 		return true, fmt.Errorf("%s: %w", name, err)
@@ -499,7 +504,7 @@ func CheckDir(ctx context.Context, dir string) error {
 		return err
 	}
 	warnReach("folder", "", reach)
-	if err := checkCacheFiles(dir); err != nil {
+	if err = checkCacheFiles(dir); err != nil {
 		return err
 	}
 	res, err := probeWritable(ctx, dir, cacheFileMode)

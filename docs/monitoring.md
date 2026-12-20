@@ -55,7 +55,7 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 - Once at start, and then 12 hours after each attempt ends, the app asks plex.tv for the shared users' tokens. A success logs `shared user tokens refreshed`, and a failure logs `failed to refresh shared user tokens` at WARN. The first success after failures logs `shared user token refresh recovered`, with how long refreshes failed as `duration`.
 - `LOG_LEVEL=debug` adds the reason each event was skipped and the detail of each track match.
 
-ERROR lines are kept for five failures that need you. A bad setting, a `/config` that is missing, a link, not a folder, not the container user's or not writable, a cache file in it that is a link, not a regular file or another user's, and a key file the app cannot open or create stop the start. The other two are a WebSocket connection that keeps failing to reconnect and a cache save that failed on shutdown.
+ERROR lines are kept for five failures that need you. Three of them stop the start. One is a bad setting. Another is a `/config` that is missing, a link, not a folder, not the container user's or not writable, or that holds a cache file that is a link, not a regular file or another user's. The third is a key file the app cannot open or create. The other two are a WebSocket connection that keeps failing to reconnect and a cache save that failed on shutdown.
 
 The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `cache save on shutdown failed` and the `level=ERROR` lines. The deep scan and token refresh lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
 

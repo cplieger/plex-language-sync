@@ -313,6 +313,24 @@ func checkProfilesFile(answer func() (*filesafe.Reach, error)) func(*os.File) (*
 	}
 }
 
+func TestFileExistsCountsOnlyARegularFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	regular := filepath.Join(dir, "regular.json")
+	if err := os.WriteFile(regular, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink("regular.json", link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	for path, want := range map[string]bool{regular: true, link: false, dir: false, filepath.Join(dir, "missing.json"): false} {
+		if got := fileExists(path); got != want {
+			t.Errorf("fileExists(%s) = %v, want %v", filepath.Base(path), got, want)
+		}
+	}
+}
+
 func TestCacheLoadRefusesALinkedFile(t *testing.T) {
 	t.Parallel()
 	dir := savedWithAProfile(t)
@@ -358,6 +376,73 @@ func TestCheckDir_refusesACacheFileAnotherUserOwnsAndKeepsIt(t *testing.T) {
 	}
 	if after, err := os.ReadFile(filepath.Join(dir, profilesFile)); err != nil || !bytes.Equal(after, before) {
 		t.Errorf("the refused %s changed: %v", profilesFile, err)
+	}
+}
+
+func TestCheckDir_refusesEachWrongCacheFile(t *testing.T) {
+	for _, name := range []string{legacyCacheFile, profilesFile, tokensFile, stateFile} {
+		t.Run(name+" another user's", func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stubSeam(t, &checkDataFile, func(f *os.File) (*filesafe.Reach, error) {
+				if filepath.Base(f.Name()) == name {
+					return nil, filesafe.ErrNotOwned
+				}
+				return nil, nil
+			})
+			if err := CheckDir(t.Context(), dir); !errors.Is(err, filesafe.ErrNotOwned) || !strings.Contains(err.Error(), name) {
+				t.Errorf("CheckDir with another user's %s = %v, want its name and filesafe.ErrNotOwned", name, err)
+			}
+		})
+		t.Run(name+" a directory", func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := CheckDir(t.Context(), dir); !errors.Is(err, filesafe.ErrNotRegular) || !strings.Contains(err.Error(), name) {
+				t.Errorf("CheckDir with a directory at %s = %v, want its name and filesafe.ErrNotRegular", name, err)
+			}
+		})
+	}
+}
+
+func TestReachableTokensWarnOnceAcrossTheStart(t *testing.T) {
+	dir := savedWithAProfile(t)
+	wide := filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOtherBits}
+	stubSeam(t, &checkDataFile, func(f *os.File) (*filesafe.Reach, error) {
+		if filepath.Base(f.Name()) == tokensFile {
+			return &wide, nil
+		}
+		return nil, nil
+	})
+	stubSeam(t, &checkDataDir, func(string) (*filesafe.Reach, error) { return nil, nil })
+	stubProbe(t, filesafe.ProbeResult{Dir: dir})
+	rec := capture.Default(t)
+	if err := CheckDir(t.Context(), dir); err != nil {
+		t.Fatalf("CheckDir = %v", err)
+	}
+	_ = HoldsSealedTokens(dir)
+	if err := newSealed().Load(dir); err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if n := rec.CountExact(reachWide); n != 1 {
+		t.Errorf("the start logged %d %s lines for a reachable %s, want 1: %v", n, reachWide, tokensFile, rec.Messages())
+	}
+}
+
+func TestCacheLoadRefusesAFileAnotherUserOwns(t *testing.T) {
+	dir := savedWithAProfile(t)
+	stubSeam(t, &checkDataFile, checkProfilesFile(func() (*filesafe.Reach, error) {
+		return nil, filesafe.ErrNotOwned
+	}))
+	c := newSealed()
+	if err := c.Load(dir); !errors.Is(err, filesafe.ErrNotOwned) || !strings.Contains(err.Error(), profilesFile) {
+		t.Errorf("Load() with another user's %s = %v, want its name and filesafe.ErrNotOwned", profilesFile, err)
+	}
+	if len(c.data.LanguageProfiles) != 0 {
+		t.Errorf("Load() read another user's profiles: %v", c.data.LanguageProfiles)
 	}
 }
 

@@ -388,10 +388,10 @@ func syncerConfig(cfg *config, policy *ignore.Policy) tracksync.Config {
 	}
 }
 
-// checkCacheDir runs check, cache.CheckDir in the app, on dir before the
-// deep-scan stamp and the cache are read; when startup may not continue it
-// calls drain and code is the exit code. A shutdown during a check that
-// passed still stops the start, since the start would otherwise go on.
+// checkCacheDir runs check, cache.CheckDir in the app, on dir; when startup
+// may not continue it calls drain and code is the exit code. A check that
+// passed during a shutdown still stops the start, so the app never starts
+// its loops after a stop signal.
 func checkCacheDir(ctx context.Context, dir string, check func(context.Context, string) error, drain func()) (code int, ok bool) {
 	err := check(ctx, dir)
 	if err == nil && ctx.Err() == nil {
