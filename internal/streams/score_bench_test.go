@@ -196,8 +196,6 @@ func TestBestByScoreAllocatesNothingAtEverySize(t *testing.T) {
 			// Nothing above zero: the case a seed-from-first-element design
 			// exists to handle.
 			"all negative": func(s *Stream) int { return -int(s.ID) },
-			// The real scorer FindSubtitleByLanguage passes.
-			"subtitle codec score": func(s *Stream) int { return subtitleCodecScore(s.Codec) },
 		}
 		for name, scoreFn := range shapes {
 			t.Run(name, func(t *testing.T) {
@@ -209,6 +207,16 @@ func TestBestByScoreAllocatesNothingAtEverySize(t *testing.T) {
 				}
 			})
 		}
+		// The real scorer FindSubtitleByLanguage passes, over the subtitle
+		// candidates it scores.
+		subs := costSubtitles(100, nil)
+		t.Run("subtitle score", func(t *testing.T) {
+			if got := testing.AllocsPerRun(costRuns, func() {
+				_ = bestByScore(subs, subtitleScore)
+			}); got != 0 {
+				t.Errorf("bestByScore(%d subtitle candidates, subtitleScore) allocated %v times per run, want 0", len(subs), got)
+			}
+		})
 	})
 }
 

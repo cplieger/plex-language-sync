@@ -1,9 +1,8 @@
 package streams
 
 import (
-	"strings"
-
 	"github.com/cplieger/langtag/v3"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // scoreRule defines a single scoring criterion: a predicate that contributes
@@ -119,44 +118,14 @@ func titleMatchScore(ref, s *Stream) int {
 	return sumRules(titleScoreRules, ref, s)
 }
 
-// Subtitle codec identifiers (ffmpeg names) used as keys into
-// subtitleCodecScores below.
-const (
-	codecASS             = "ass"
-	codecSSA             = "ssa"
-	codecPGS             = "pgs"
-	codecVobsub          = "vobsub"
-	codecDvdsub          = "dvdsub"
-	codecDvbSubtitle     = "dvb_subtitle"
-	codecHdmvPgsSubtitle = "hdmv_pgs_subtitle"
-	codecSRT             = "srt"
-	codecSubrip          = "subrip"
-	codecMovText         = "mov_text"
-	codecWebVTT          = "webvtt"
-)
-
-// subtitleCodecScores maps ffmpeg codec identifiers to quality tiers.
-// Higher is better: styled text (3) > image-based (2) > plain text (1).
-// Zero-value (not present) means unknown codec.
-var subtitleCodecScores = map[string]int{
-	codecASS:             3,
-	codecSSA:             3,
-	codecPGS:             2,
-	codecVobsub:          2,
-	codecDvdsub:          2,
-	codecDvbSubtitle:     2,
-	codecHdmvPgsSubtitle: 2,
-	codecSRT:             1,
-	codecSubrip:          1,
-	codecMovText:         1,
-	codecWebVTT:          1,
+var subtitleKindScores = map[plexapi.SubtitleKind]int{
+	plexapi.SubtitleStyled: 3,
+	plexapi.SubtitleImage:  2,
+	plexapi.SubtitleText:   1,
 }
 
-// subtitleCodecScore ranks subtitle codecs by quality/reliability.
-// Higher is better: styled text > image-based (source) > plain text
-// (Bazarr). Scores are defined in the subtitleCodecScores table above.
-func subtitleCodecScore(codec string) int {
-	return subtitleCodecScores[strings.ToLower(codec)]
+func subtitleScore(s *Stream) int {
+	return subtitleKindScores[s.SubtitleCodec().Kind()]
 }
 
 // filterByBoolPref returns streams whose fn value matches desired. If
@@ -196,15 +165,11 @@ func bestByScore(streams []*Stream, scoreFn func(*Stream) int) *Stream {
 
 // FindSubtitleByLanguage returns the best subtitle stream whose language is an
 // acceptable stand-in for langCode within floor, preferring higher-quality
-// codecs (see subtitleCodecScore). Returns nil if none match.
+// codecs (see subtitleScore). Returns nil if none match.
 //
-// This is the learned-profile path: langCode comes from the profile map rather
-// than from a track on the reference episode, so it is graded on the same scale
-// as a propagated selection. Without that, a user whose profile learned "nob
-// audio means nob subtitles" would get no subtitle on a new show carrying only
-// nor, which is the reported bug in a second guise.
+// langCode comes from the profile map rather than from a track on the
+// reference episode, and is graded on the same scale as a propagated
+// selection, so a profile that learned nob subtitles still finds nor ones.
 func FindSubtitleByLanguage(streams []*Stream, langCode string, floor langtag.Tier) *Stream {
-	return bestByScore(selectByLanguage(streams, langCode, floor), func(s *Stream) int {
-		return subtitleCodecScore(s.Codec)
-	})
+	return bestByScore(selectByLanguage(streams, langCode, floor), subtitleScore)
 }

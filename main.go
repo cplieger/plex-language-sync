@@ -681,7 +681,7 @@ func (n *notifyAdapter) skipUnattributedPlayEvent(ev notify.PlayEvent, cause err
 	slog.Debug("play event: skipping, user not attributed",
 		"client", textsafe.SanitizeSingleLine(ev.ClientIdentifier),
 		"key", textsafe.SanitizeSingleLine(ev.RatingKey),
-		"state", textsafe.SanitizeSingleLine(ev.State),
+		"state", textsafe.SanitizeSingleLine(string(ev.State)),
 		"error", textsafe.SanitizeSingleLine(cause.Error()))
 
 	// A skip is either an ABSENCE (the session list was read and did not
