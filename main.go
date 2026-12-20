@@ -143,7 +143,7 @@ func run() int {
 	// both open before the connect loop and /readyz never waits on Plex.
 	c := cache.New()
 	persist := &persister{cache: c, dir: cacheDir, metrics: metrics}
-	if code, ok := checkCacheDir(ctx, live.drain); !ok {
+	if code, ok := checkCacheDir(ctx, cacheDir, live.drain); !ok {
 		return code
 	}
 	keys, code, ok := openStartupKeys(ctx, cfg.keyPath, live.drain)
@@ -389,11 +389,11 @@ func syncerConfig(cfg *config, policy *ignore.Policy) tracksync.Config {
 	}
 }
 
-// checkCacheDir runs the startup writability check on the cache directory and
-// reports whether startup may continue; when it may not, it calls drain and
-// code is the exit code.
-func checkCacheDir(ctx context.Context, drain func()) (code int, ok bool) {
-	err := cache.CheckWritable(ctx, cacheDir)
+// checkCacheDir runs the startup check on the cache folder dir and reports
+// whether startup may continue; when it may not, it calls drain and code is
+// the exit code.
+func checkCacheDir(ctx context.Context, dir string, drain func()) (code int, ok bool) {
+	err := cache.CheckDir(ctx, dir)
 	if err == nil {
 		return 0, true
 	}
@@ -402,7 +402,8 @@ func checkCacheDir(ctx context.Context, drain func()) (code int, ok bool) {
 		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
 		return 0, false
 	}
-	logCacheUnwritable(cacheDir, err)
+	slog.Error("cache directory is not writable; give the container user write access to it",
+		"path", dir, "error", err)
 	return 1, false
 }
 
@@ -419,19 +420,6 @@ func openStartupKeys(ctx context.Context, path string, drain func()) (kf *sealed
 		return nil, 0, false
 	}
 	return nil, 1, false
-}
-
-// logCacheUnwritable names the remedy for a failed startup writability check.
-// A mode the filesystem would not store is an ACL or mount-option problem,
-// which ownership changes cannot fix.
-func logCacheUnwritable(dir string, err error) {
-	if errors.Is(err, filesafe.ErrModeNotStored) {
-		slog.Error("cache directory cannot hold owner-only files; remove the inherited ACL or mount option that widens new files, since the cache keeps user tokens",
-			"path", dir, "error", err)
-		return
-	}
-	slog.Error("cache directory is not writable; give the container user write access to it",
-		"path", dir, "error", err)
 }
 
 // waitForBackgroundLoops blocks until the user-token-refresh and scheduler

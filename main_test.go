@@ -34,7 +34,6 @@ import (
 	"time"
 
 	"github.com/cplieger/go/envx/v3"
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
@@ -1328,12 +1327,6 @@ func TestResolvePlayEventUser_unresolvedSessionFailsClosed(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Unattributed-play-event severity (resolveStallCounter): a quiet Debug per
-// event and exactly one WARN per stall, so two expected, self-healing Plex
-// behaviours do not bury resolution failing across the board.
-// ---------------------------------------------------------------------------
-
 // captureLogs redirects the default logger at level for the test and returns
 // the buffer holding everything written to it.
 func captureLogs(t *testing.T, level slog.Level) *bytes.Buffer {
@@ -1815,31 +1808,19 @@ func TestIsFatalStartupErrorFollowsIsTransient(t *testing.T) {
 	}
 }
 
-func TestLogCacheUnwritable_namesTheRemedyForTheCause(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-		want string
-	}{
-		{
-			name: "mode_not_stored",
-			err:  fmt.Errorf("/config: create probe file: %w", filesafe.ErrModeNotStored),
-			want: `msg="cache directory cannot hold owner-only files;`,
-		},
-		{
-			name: "permission",
-			err:  fmt.Errorf("/config: create probe file: %w", os.ErrPermission),
-			want: `msg="cache directory is not writable; give the container user write access to it"`,
-		},
+// A start on a folder the check refuses drains liveness, exits 1 and logs the
+// one remedy.
+func TestCheckCacheDirStopsOnAMissingFolder(t *testing.T) {
+	buf := captureLogs(t, slog.LevelInfo)
+	dir := filepath.Join(t.TempDir(), "config")
+	drained := false
+	code, ok := checkCacheDir(t.Context(), dir, func() { drained = true })
+	if code != 1 || ok || !drained {
+		t.Errorf("checkCacheDir(a missing folder) = code %d, ok %v, drained %v; want 1, false, true", code, ok, drained)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			buf := captureLogs(t, slog.LevelInfo)
-			logCacheUnwritable("/config", tc.err)
-			if got := buf.String(); !strings.Contains(got, tc.want) {
-				t.Errorf("logCacheUnwritable(%v) logged %q, want it to contain %q", tc.err, got, tc.want)
-			}
-		})
+	const want = `level=ERROR msg="cache directory is not writable; give the container user write access to it"`
+	if got := buf.String(); !strings.Contains(got, want) || !strings.Contains(got, "no such file or directory") {
+		t.Errorf("checkCacheDir(a missing folder) logged %q, want %s with the cause", got, want)
 	}
 }
 

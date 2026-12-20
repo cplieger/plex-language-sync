@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/streams"
@@ -196,9 +198,7 @@ func TestCacheSaveEnforces0600Permissions(t *testing.T) {
 
 func TestCacheSaveRejectsBadDir(t *testing.T) {
 	t.Parallel()
-	// Parent is a regular file, so MkdirAll fails with ENOTDIR even as root;
-	// Save (via filesafe.WriteFile with WithMkdirMode, which auto-creates
-	// the dir) must error.
+	// Parent is a regular file, so the write fails with ENOTDIR even as root.
 	f := filepath.Join(t.TempDir(), "afile")
 	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
@@ -209,41 +209,49 @@ func TestCacheSaveRejectsBadDir(t *testing.T) {
 	}
 }
 
-func TestCheckWritable_createsMissingDirOwnerOnly(t *testing.T) {
+// The cache folder is the operator's mount: neither the start check nor a save
+// creates a missing one.
+func TestMissingFolderIsRefusedAndNotCreated(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "config")
-	if err := CheckWritable(t.Context(), dir); err != nil {
-		t.Fatalf("CheckWritable(%q) = %v, want nil", dir, err)
-	}
-	info, err := os.Stat(dir)
-	if err != nil {
-		t.Fatalf("CheckWritable(%q) did not create the directory: %v", dir, err)
-	}
-	if got := info.Mode().Perm(); got != 0o700 {
-		t.Errorf("CheckWritable(%q) created mode %v, want 0700", dir, got)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Errorf("CheckWritable(%q) left %v behind, want an empty directory", dir, entries)
+	for name, run := range map[string]func() error{
+		"CheckDir": func() error { return CheckDir(t.Context(), dir) },
+		"Save":     func() error { return newSealed().Save(dir) },
+	} {
+		if err := run(); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s(%q) = %v, want an error matching fs.ErrNotExist", name, dir, err)
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s(%q) left the folder behind (lstat: %v)", name, dir, err)
+		}
 	}
 }
 
-func TestCheckWritable_rejectsDirUnderFile(t *testing.T) {
+func TestCheckDir_rejectsDirUnderFile(t *testing.T) {
 	t.Parallel()
 	f := filepath.Join(t.TempDir(), "afile")
 	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	dir := filepath.Join(f, "config")
-	if err := CheckWritable(t.Context(), dir); err == nil {
-		t.Errorf("CheckWritable(%q) = nil, want an error for a directory under a regular file", dir)
+	if err := CheckDir(t.Context(), dir); err == nil {
+		t.Errorf("CheckDir(%q) = nil, want an error for a directory under a regular file", dir)
 	}
 }
 
-func TestCheckWritable_rejectsReadOnlyDir(t *testing.T) {
+func TestCheckDir_rejectsASymlinkedFolder(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	link := filepath.Join(base, "config")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	if err := CheckDir(t.Context(), link); !errors.Is(err, filesafe.ErrSymlinkTarget) {
+		t.Errorf("CheckDir(a symlink) = %v, want an error matching filesafe.ErrSymlinkTarget", err)
+	}
+}
+
+func TestCheckDir_rejectsReadOnlyDir(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o500); err != nil {
@@ -256,8 +264,23 @@ func TestCheckWritable_rejectsReadOnlyDir(t *testing.T) {
 		_ = os.Remove(probe)
 		t.Skip("this process writes through a 0o500 directory, so a read-only volume cannot be provoked")
 	}
-	if err := CheckWritable(t.Context(), dir); err == nil {
-		t.Errorf("CheckWritable(%q) on a 0500 directory = nil, want an error", dir)
+	if err := CheckDir(t.Context(), dir); err == nil {
+		t.Errorf("CheckDir(%q) on a 0500 directory = nil, want an error", dir)
+	}
+}
+
+// Not parallel: CheckDir logs through the process-global default logger.
+func TestCheckDir_quietOnAPrivateFolder(t *testing.T) {
+	rec := capture.Default(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckDir(t.Context(), dir); err != nil {
+		t.Fatalf("CheckDir(a private folder) = %v, want nil", err)
+	}
+	if n := rec.CountExact(reachWide); n != 0 {
+		t.Errorf("CheckDir(a private folder) logged %d %s lines, want none: %v", n, reachWide, rec.Messages())
 	}
 }
 
@@ -272,29 +295,101 @@ func stubProbe(t *testing.T, res filesafe.ProbeResult) {
 	t.Cleanup(func() { probeWritable = prev })
 }
 
-func TestCheckWritable_teardownFailurePassesWithWarn(t *testing.T) {
+func TestCheckDir_teardownFailurePassesWithWarn(t *testing.T) {
+	dir := t.TempDir()
 	stubProbe(t, filesafe.ProbeResult{
-		Dir: "/config", Name: ".probe", Phase: filesafe.ProbePhaseRemove,
+		Dir: dir, Name: ".probe", Phase: filesafe.ProbePhaseRemove,
 		Err: fs.ErrPermission, Leaked: true,
 	})
 	var err error
-	out := captureSlog(t, func() { err = CheckWritable(t.Context(), "/config") })
+	out := captureSlog(t, func() { err = CheckDir(t.Context(), dir) })
 	if err != nil {
-		t.Errorf("CheckWritable with only the probe's unlink failing = %v, want nil", err)
+		t.Errorf("CheckDir with only the probe's unlink failing = %v, want nil", err)
 	}
 	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "stage=\"remove probe file\"") {
-		t.Errorf("CheckWritable with only the probe's unlink failing logged %q, want a WARN naming the remove stage", out)
+		t.Errorf("CheckDir with only the probe's unlink failing logged %q, want a WARN naming the remove stage", out)
 	}
 }
 
-func TestCheckWritable_modeNotStoredIsReachable(t *testing.T) {
-	stubProbe(t, filesafe.ProbeResult{
-		Dir: "/config", Phase: filesafe.ProbePhaseCreate,
-		Err: fmt.Errorf("%w: asked 0600, stored 0660", filesafe.ErrModeNotStored),
-	})
-	err := CheckWritable(t.Context(), "/config")
-	if !errors.Is(err, filesafe.ErrModeNotStored) {
-		t.Errorf("CheckWritable on a mode-widening directory = %v, want an error matching ErrModeNotStored", err)
+const reachWide = "cache.path.reach_wide"
+
+// A file others can reach, or whose reach cannot be shown, is the operator's
+// call: the start goes on with one warning carrying data_reach_wide's facts
+// and no part of the path.
+func TestCheckDir_warnsOfAReachAndGoesOn(t *testing.T) {
+	for _, tc := range []struct {
+		reach filesafe.Reach
+		grant string
+	}{
+		{filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOwningGroup | filesafe.PrincipalEveryone}, "acl_everyone"},
+		{filesafe.Reach{Kind: filesafe.ReachUnproven, Principals: filesafe.PrincipalGroupBits}, "unproven"},
+	} {
+		t.Run(tc.grant, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			stubProbe(t, filesafe.ProbeResult{Dir: dir, Reach: &tc.reach})
+			rec := capture.Default(t)
+			if err := CheckDir(t.Context(), dir); err != nil {
+				t.Fatalf("CheckDir with a wide reach = %v, want nil", err)
+			}
+			if n := rec.CountLevel(slog.LevelWarn, reachWide); n != 1 {
+				t.Fatalf("CheckDir logged %d WARN %s lines, want 1: %v", n, reachWide, rec.Messages())
+			}
+			for key, want := range map[capture.AttrName]string{
+				"code": "data_reach_wide", "id": "data_dir:data", "path_kind": "data",
+				"grant": tc.grant, "reach": tc.reach.String(),
+			} {
+				if got, _ := rec.AttrValueExact(reachWide, key); got != want {
+					t.Errorf("%s %s = %q, want %q", reachWide, key, got, want)
+				}
+			}
+			for _, r := range rec.Records() {
+				r.Attrs(func(a slog.Attr) bool {
+					if strings.Contains(a.Value.String(), dir) {
+						t.Errorf("%s %s = %q carries the path", r.Message, a.Key, a.Value)
+					}
+					return true
+				})
+			}
+		})
+	}
+}
+
+// grantOf answers only values health's data_reach_wide code lists, widest
+// class first.
+func TestGrantOf(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		r    filesafe.Reach
+		want string
+	}{
+		{filesafe.Reach{Kind: filesafe.ReachUnproven, Principals: filesafe.PrincipalEveryone}, "unproven"},
+		{filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalNamedUser | filesafe.PrincipalEveryone}, "acl_everyone"},
+		{filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalNamedUser | filesafe.PrincipalNamedGroup}, "acl_group"},
+		{filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOwningGroup}, "acl_group"},
+		{filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalNamedUser}, "acl_user"},
+		{filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalGroupBits | filesafe.PrincipalOtherBits}, "other"},
+		{filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalGroupBits}, "group"},
+		{filesafe.Reach{Kind: filesafe.ReachDir}, "unproven"},
+	} {
+		if got := grantOf(tc.r); got != tc.want {
+			t.Errorf("grantOf(%v) = %q, want %q", tc.r, got, tc.want)
+		}
+		code := health.DataReachWide()
+		if code.Name != "data_reach_wide" {
+			t.Fatalf("health.DataReachWide().Name = %q, want the code warnReach logs", code.Name)
+		}
+		var values []string
+		for _, f := range code.Facts {
+			if f.Name == "grant" {
+				values = f.Values
+			}
+		}
+		if !slices.Contains(values, tc.want) {
+			t.Errorf("grant %q is not one of data_reach_wide's values %v", tc.want, values)
+		}
 	}
 }
 
@@ -800,7 +895,7 @@ func TestCacheContract(t *testing.T) {
 	cachecontract.Run(t, newSealed())
 }
 
-// --- Load permissive-mode warning ---
+// --- Log capture ---
 
 // captureSlog redirects the default slog logger to a buffer for the duration
 // of fn and returns everything logged. Tests using it must NOT be parallel
@@ -811,66 +906,6 @@ func captureSlog(t *testing.T, fn func()) string {
 	capture.SwapDefault(t, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	fn()
 	return buf.String()
-}
-
-// TestLoadWarnsOnPermissiveTokensMode verifies that a world/group-readable
-// tokens file triggers a warning: it holds user tokens, so a non-0600 mode
-// is a disclosure risk that must be surfaced.
-func TestLoadWarnsOnPermissiveTokensMode(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, tokensFile)
-	if err := os.WriteFile(path, []byte("{}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// WriteFile is subject to umask; force the group/other-readable bits.
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	out := captureSlog(t, func() {
-		var c Cache
-		if err := c.Load(dir); err != nil {
-			t.Fatalf("Load: %v", err)
-		}
-	})
-
-	if !strings.Contains(out, "permissive mode") {
-		t.Errorf("Load on a 0644 tokens file logged %q, want a 'permissive mode' warning", out)
-	}
-}
-
-// TestLoadQuietOnUserOnlyMode is the complement of the test above: a 0600
-// (user-only) tokens file must NOT warn — and neither must a permissive
-// PROFILES file, which holds no secrets. The pair pins the mode check in
-// both directions AND to the secret-bearing file only.
-func TestLoadQuietOnUserOnlyMode(t *testing.T) {
-	dir := t.TempDir()
-	tokensPath := filepath.Join(dir, tokensFile)
-	if err := os.WriteFile(tokensPath, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(tokensPath, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// A permissive no-secrets file must stay quiet.
-	profilesPath := filepath.Join(dir, profilesFile)
-	if err := os.WriteFile(profilesPath, []byte("{}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(profilesPath, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	out := captureSlog(t, func() {
-		var c Cache
-		if err := c.Load(dir); err != nil {
-			t.Fatalf("Load: %v", err)
-		}
-	})
-
-	if strings.Contains(out, "permissive mode") {
-		t.Errorf("Load logged %q, want no 'permissive mode' warning (tokens are 0600; profiles hold no secrets)", out)
-	}
 }
 
 // --- Save schema contract: empty UserTokens stays JSON null ---
