@@ -33,7 +33,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cplieger/go/envx/v3"
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/langtag/v3"
@@ -484,7 +486,7 @@ func TestRequireEnvFromFile(t *testing.T) {
 	t.Setenv("TEST_SECRET", "")
 	t.Setenv("TEST_SECRET_FILE", secretFile)
 
-	got := requireEnv("TEST_SECRET").Reveal()
+	got := requireEnv(envx.K("TEST_SECRET")).Reveal()
 	if got != "my-secret-value" {
 		t.Errorf("requireEnv via _FILE = %q, want %q", got, "my-secret-value")
 	}
@@ -524,7 +526,7 @@ func TestRequireEnvTrimsFileWhitespace(t *testing.T) {
 			t.Setenv("TEST_SECRET", "")
 			t.Setenv("TEST_SECRET_FILE", secretFile)
 
-			got := requireEnv("TEST_SECRET").Reveal()
+			got := requireEnv(envx.K("TEST_SECRET")).Reveal()
 			if got != tt.want {
 				t.Errorf("requireEnv via _FILE with content %q = %q, want %q", tt.content, got, tt.want)
 			}
@@ -540,7 +542,7 @@ func TestRequireEnvTrimsEnvWhitespace(t *testing.T) {
 	unsetEnv(t, "TEST_SECRET_FILE")
 	t.Setenv("TEST_SECRET", "  padded-value\t")
 
-	got := requireEnv("TEST_SECRET").Reveal()
+	got := requireEnv(envx.K("TEST_SECRET")).Reveal()
 	if got != "padded-value" {
 		t.Errorf("requireEnv via env = %q, want %q", got, "padded-value")
 	}
@@ -1327,14 +1329,10 @@ func TestResolvePlayEventUser_unresolvedSessionFailsClosed(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Unattributed-play-event severity (resolveStallCounter)
+// Unattributed-play-event severity (resolveStallCounter): a quiet Debug per
+// event and exactly one WARN per stall, so two expected, self-healing Plex
+// behaviours do not bury resolution failing across the board.
 // ---------------------------------------------------------------------------
-//
-// These pin the fix for a real production defect: the per-event skip was
-// logged at WARN, which produced 163 operator-facing lines in 30 days for
-// two expected, self-healing Plex behaviours, and buried the one state
-// that matters (resolution failing across the board). The contract is a
-// quiet Debug per event plus exactly one WARN per stall.
 
 // captureLogs redirects the default logger at level for the test and returns
 // the buffer holding everything written to it.
@@ -1796,6 +1794,12 @@ func TestIsFatalStartupError(t *testing.T) {
 			if got := isFatalStartupError(tt.err); got != tt.want {
 				t.Errorf("isFatalStartupError(%v) = %v, want %v", tt.err, got, tt.want)
 			}
+			// plexapi hands a transport error on reduced by httpclient.LogSafeError.
+			if _, ok := errors.AsType[*url.Error](tt.err); ok {
+				if got := isFatalStartupError(httpclient.LogSafeError(tt.err)); got != tt.want {
+					t.Errorf("isFatalStartupError(LogSafeError(%v)) = %v, want %v", tt.err, got, tt.want)
+				}
+			}
 		})
 	}
 }
@@ -1919,7 +1923,7 @@ func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 		{
 			name:   "HTTPS_PROXY without a scheme",
 			env:    []string{"PLEX_TOKEN=" + token, "HTTPS_PROXY=user:" + proxyPass + "@" + proxyHost + ":3128"},
-			record: `msg="invalid proxy setting" error="environment variable HTTPS_PROXY: no_scheme"`,
+			record: `msg="invalid proxy setting" error="environment variable HTTPS_PROXY: not a valid proxy setting"`,
 		},
 	}
 	for _, tc := range cases {
@@ -2038,7 +2042,7 @@ func TestLoadConfigWarningsOmitTheValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig child = %v, want success; stderr %q, stdout %q", err, out, stdout)
 	}
-	const boolWant = `reason="want true/1/yes/on or false/0/no/off" fallback=true`
+	const boolWant = `reason="want true/1/yes/on or false/0/no/off"`
 	records := map[string]string{
 		`msg="invalid LOG_LEVEL, using default"`:                             `want="debug, info, warn or error, optionally with an offset such as warn+1" default=info`,
 		`msg="invalid UPDATE_LEVEL, defaulting to show"`:                     `want="show or season"`,

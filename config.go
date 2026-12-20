@@ -87,11 +87,11 @@ func loadConfig() config {
 	// this INFO level, before LOG_LEVEL applies, so no threshold can hide their
 	// refusal or a dropped entry.
 	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo})
-	plexURL := requireEnv("PLEX_URL").Reveal()
-	plexToken := requireEnv("PLEX_TOKEN")
+	plexURL := requireEnv(envx.K("PLEX_URL")).Reveal()
+	plexToken := requireEnv(envx.K("PLEX_TOKEN"))
 	proxy := loadProxy()
 	hostPolicy := loadHostPolicy()
-	rawLevel := envx.String("LOG_LEVEL")
+	rawLevel := envx.String(envx.K("LOG_LEVEL"))
 	logLevel, recognized := slogx.ParseLevel(rawLevel, slog.LevelInfo)
 	if !recognized {
 		slog.Warn("invalid LOG_LEVEL, using default",
@@ -104,13 +104,13 @@ func loadConfig() config {
 		hostPolicy:       hostPolicy,
 		plexURL:          plexURL,
 		plexToken:        plexToken,
-		updateLevel:      cmp.Or(envx.String("UPDATE_LEVEL"), defaultUpdateLevel),
-		updateStrategy:   cmp.Or(envx.String("UPDATE_STRATEGY"), defaultUpdateStrategy),
-		triggerOnPlay:    envx.Bool("TRIGGER_ON_PLAY", true),
-		triggerOnScan:    envx.Bool("TRIGGER_ON_SCAN", true),
-		languageProfiles: envx.Bool("LEARN_LANGUAGE_PROFILES", true),
+		updateLevel:      cmp.Or(envx.String(envx.K("UPDATE_LEVEL")), defaultUpdateLevel),
+		updateStrategy:   cmp.Or(envx.String(envx.K("UPDATE_STRATEGY")), defaultUpdateStrategy),
+		triggerOnPlay:    envx.Bool(envx.K("TRIGGER_ON_PLAY"), true),
+		triggerOnScan:    envx.Bool(envx.K("TRIGGER_ON_SCAN"), true),
+		languageProfiles: envx.Bool(envx.K("LEARN_LANGUAGE_PROFILES"), true),
 		logLevel:         logLevel,
-		caCertPath:       envx.String("PLEX_CA_CERT_PATH"),
+		caCertPath:       envx.String(envx.K("PLEX_CA_CERT_PATH")),
 		subtitleTier:     loadSubtitleTier(),
 	}
 	cfg.keyPath = loadKeyPath()
@@ -139,16 +139,12 @@ func loadConfig() config {
 }
 
 // loadSubtitleTier parses SUBTITLE_MATCH_TIER, warning and falling back to the
-// default on an unrecognized value, which is how UPDATE_LEVEL and
-// UPDATE_STRATEGY already behave.
-//
-// The fallback matters more than it looks. langtag.ParseTier returns TierNone
-// for input it does not recognize, and TierNone as a floor means "no
-// relationship", so a typo must not be passed through: the library refuses such
-// a floor outright, and this app substitutes the documented default so a
-// mistyped value degrades to normal behavior rather than to no matching at all.
+// default on an unrecognized value, as UPDATE_LEVEL and UPDATE_STRATEGY do.
+// langtag.ParseTier answers TierNone for input it does not recognize, and the
+// library refuses TierNone ("no relationship") as a floor, so a typo degrades
+// to the documented default rather than to no matching at all.
 func loadSubtitleTier() langtag.Tier {
-	raw := envx.String("SUBTITLE_MATCH_TIER")
+	raw := envx.String(envx.K("SUBTITLE_MATCH_TIER"))
 	if raw == "" {
 		return defaultSubtitleTier
 	}
@@ -182,7 +178,7 @@ func logConfig(cfg *config) {
 		"ignore_libraries", len(cfg.ignoreLibraries),
 		"log_level", cfg.logLevel.String(),
 		"ca_cert_path", configuredOrUnset(cfg.caCertPath),
-		"key_path", configuredOrUnset(envx.String("KEY_PATH")), // cfg.keyPath holds the default when unset
+		"key_path", configuredOrUnset(envx.String(envx.K("KEY_PATH"))), // cfg.keyPath holds the default when unset
 		"metrics_listen_addr", configuredOrUnset(cfg.metricsListenAddr))
 }
 
@@ -205,13 +201,13 @@ func configuredOrUnset(v string) string {
 func requireEnv(key envx.Key) masked.Secret {
 	s, err := envx.Secret(key)
 	if err != nil {
-		slog.Error("required environment variable is missing or unreadable", "key", string(key), "error", err)
+		slog.Error("required environment variable is missing or unreadable", "key", key.String(), "error", err)
 		os.Exit(1)
 	}
 	raw := s.Reveal()
 	v := strings.TrimSpace(raw)
 	if v != raw {
-		slog.Warn("surrounding whitespace removed from a setting", "key", string(key))
+		slog.Warn("surrounding whitespace removed from a setting", "key", key.String())
 	}
 	return masked.NewSecret(v)
 }
@@ -221,7 +217,7 @@ func requireEnv(key envx.Key) masked.Secret {
 // makes that folder at 0700. A relative path exits, naming the key and not the
 // value.
 func loadKeyPath() string {
-	path := cmp.Or(envx.String("KEY_PATH"), filepath.Join(cacheDir, "keys", "key"))
+	path := cmp.Or(envx.String(envx.K("KEY_PATH")), filepath.Join(cacheDir, "keys", "key"))
 	if !filepath.IsAbs(path) {
 		slog.Error("invalid KEY_PATH", "want", "an absolute path")
 		os.Exit(1)
