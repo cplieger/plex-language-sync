@@ -474,12 +474,13 @@ func rotatedKey(t *testing.T, path string) (stored string) {
 // no key, creates none. Not parallel: it swaps the default logger.
 func TestOpenStartupStateStopsOnARefusedFileBeforeAnyWrite(t *testing.T) {
 	for _, tc := range []struct {
-		files  func(t *testing.T, keyPath string) map[string]string
-		name   string
-		hasKey bool
+		files   func(t *testing.T, keyPath string) map[string]string
+		name    string
+		refused string
+		hasKey  bool
 	}{
 		{
-			name: "a migration owed beside a damaged profiles.json",
+			name: "a migration owed beside a damaged profiles.json", refused: "profiles.json",
 			files: func(*testing.T, string) map[string]string {
 				return map[string]string{
 					"cache.json":    `{"processed_episodes":{},"language_profiles":{"1":{"jpn":"eng"}},"user_tokens":null}`,
@@ -488,7 +489,7 @@ func TestOpenStartupStateStopsOnARefusedFileBeforeAnyWrite(t *testing.T) {
 			},
 		},
 		{
-			name: "a reseal owed beside a damaged state.json", hasKey: true,
+			name: "a reseal owed beside a damaged state.json", refused: "state.json", hasKey: true,
 			files: func(t *testing.T, keyPath string) map[string]string {
 				t.Helper()
 				return map[string]string{
@@ -516,10 +517,17 @@ func TestOpenStartupStateStopsOnARefusedFileBeforeAnyWrite(t *testing.T) {
 			if n := rec.CountLevel(slog.LevelError, ""); n != 1 || rec.CountExact("cache.file.refused") != 1 {
 				t.Errorf("logged %v, want one ERROR, cache.file.refused", rec.Messages())
 			}
+			if got, _ := rec.AttrValueExact("cache.file.refused", "file"); got != tc.refused {
+				t.Errorf("cache.file.refused file = %q, want %q", got, tc.refused)
+			}
+			if got, _ := rec.AttrValueExact("cache.file.refused", "fix"); got != (&cache.FileError{Name: tc.refused}).Fix() {
+				t.Errorf("cache.file.refused fix = %q, want %s's", got, tc.refused)
+			}
 			if after := cacheFiles(t, dir); !maps.Equal(after, before) {
 				t.Errorf("the stopped start changed the cache files: %v, want %v", after, before)
 			}
-			if _, err := os.Lstat(keyPath); tc.hasKey == errors.Is(err, fs.ErrNotExist) {
+			_, err := os.Lstat(keyPath)
+			if tc.hasKey && err != nil || !tc.hasKey && !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("key file lstat = %v, want it present %v", err, tc.hasKey)
 			}
 		})

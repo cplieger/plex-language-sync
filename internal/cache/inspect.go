@@ -149,20 +149,25 @@ func decodeSection(raw []byte, keys []string, into any) error {
 
 var errWrongType = errors.New("a value of the wrong type")
 
-// decodeFault is a JSON failure told by reason and byte offset alone, since
-// json's own text can quote a number from the file. errors.Is and errors.As
-// reach both the reason and json's error.
-type decodeFault struct {
+// decodeError is a JSON failure told by reason and byte offset alone, since
+// json's own text can quote a number from the file; offset is -1 where json
+// gave none. errors.Is and errors.As reach both the reason and json's error.
+type decodeError struct {
 	reason, cause error
 	offset        int64
 }
 
-func (e *decodeFault) Error() string { return fmt.Sprintf("%v at byte %d", e.reason, e.offset) }
+func (e *decodeError) Error() string {
+	if e.offset < 0 {
+		return e.reason.Error()
+	}
+	return fmt.Sprintf("%v at byte %d", e.reason, e.offset)
+}
 
-func (e *decodeFault) Unwrap() []error { return []error{e.reason, e.cause} }
+func (e *decodeError) Unwrap() []error { return []error{e.reason, e.cause} }
 
 func jsonFault(reason, err error) error {
-	f := &decodeFault{reason: reason, cause: err}
+	f := &decodeError{reason: reason, cause: err, offset: -1}
 	if se, ok := errors.AsType[*json.SyntaxError](err); ok {
 		f.offset = se.Offset
 	} else if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {

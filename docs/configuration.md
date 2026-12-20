@@ -112,7 +112,7 @@ These log lines stop the start, and the container restarts in a loop until you f
 - `keys.open.failed` or `keys.create.failed` with an `error` that ends in `read-only file system`. The folder sits on a read-only mount. Mount it writable: the app writes in it at every start.
 - `keys.open.failed` or `keys.create.failed` with an `error` that contains `sealed: key file in use`. Another process holds the same key file, such as a second container with the same `KEY_PATH`. Stop it. A container that is stopping still holds the key file, and the new one waits for it within the 10 seconds it gives the key file at the start.
 - `keys.open.failed` or `keys.create.failed` with another `error`. The error names the file it concerns and, where it has one, the reason, never the path, and `setting` names `KEY_PATH`. An `error` that contains `sealed: not a key file this release reads`, for example, means a damaged or cut-short key file, or a format this release does not read. It names the line it refused and, for a version line it does not read, the version. Restore the matching backup, or run a release that reads that format.
-- `invalid KEY_PATH`. Set `KEY_PATH` to an absolute path, starting with `/`, or remove it to use the default. The path may not be a cache file in `/config` or lie under one: `/config/state.json` and `/config/state.json/key` are refused.
+- `invalid KEY_PATH`. Set `KEY_PATH` to an absolute path, starting with `/`, or remove it to use the default. The path may not be one of the files the app keeps in `/config` or lie under one: `cache.json`, `profiles.json`, `tokens.json`, `state.json` and `.plex-language-sync-last-run`, so `/config/state.json` and `/config/state.json/key` are refused.
 
 ## Stopping the container
 

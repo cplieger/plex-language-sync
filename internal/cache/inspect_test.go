@@ -470,13 +470,24 @@ func TestInspect_refusesAWrongTypeWithoutQuotingIt(t *testing.T) {
 	if _, ok := errors.AsType[*json.UnmarshalTypeError](err); !ok {
 		t.Errorf("Inspect() = %v, want json's error behind the refusal", err)
 	}
-	if strings.Contains(err.Error(), "1e999") {
-		t.Errorf("the refusal %q quotes the file's value", err)
+	if strings.Contains(err.Error(), "1e999") || !strings.Contains(err.Error(), "at byte ") {
+		t.Errorf("the refusal %q quotes the file's value or gives no byte offset", err)
 	}
 }
 
-// legacyBesideSplit saves a complete split set beside a stale cache.json and
-// returns the folder.
+// A decode failure json gives no offset for is told by its reason alone.
+func TestJSONFaultWithoutAnOffset(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("a cause json did not place")
+	err := jsonFault(errWrongType, cause)
+	if got, want := err.Error(), errWrongType.Error(); got != want {
+		t.Errorf("jsonFault(...).Error() = %q, want %q", got, want)
+	}
+	if !errors.Is(err, errWrongType) || !errors.Is(err, cause) {
+		t.Errorf("jsonFault(...) = %v, want it to match the reason and the cause", err)
+	}
+}
+
 func legacyBesideSplit(t *testing.T) string {
 	t.Helper()
 	dir := savedWithAProfile(t)
@@ -484,9 +495,10 @@ func legacyBesideSplit(t *testing.T) string {
 	return dir
 }
 
-// keptLegacy loads snap and reports whether cache.json is still there and the
-// start said why. Callers must not be parallel: it swaps the default logger.
-func keptLegacy(t *testing.T, c *Cache, snap *Snapshot, dir string) {
+// keptLegacy loads snap and checks cache.json is still there and the start
+// said why, as reason. Callers must not be parallel: it swaps the default
+// logger.
+func keptLegacy(t *testing.T, c *Cache, snap *Snapshot, dir, reason string) {
 	t.Helper()
 	rec := capture.Default(t)
 	c.Load(snap)
@@ -494,7 +506,10 @@ func keptLegacy(t *testing.T, c *Cache, snap *Snapshot, dir string) {
 		t.Errorf("cache.json went: %v", err)
 	}
 	if n := rec.CountExact("cache.legacy.kept"); n != 1 {
-		t.Errorf("logged %d cache.legacy.kept lines, want 1: %v", n, rec.Messages())
+		t.Fatalf("logged %d cache.legacy.kept lines, want 1: %v", n, rec.Messages())
+	}
+	if got, _ := rec.AttrValueExact("cache.legacy.kept", "reason"); got != reason {
+		t.Errorf("cache.legacy.kept reason = %q, want %q", got, reason)
 	}
 }
 
@@ -516,7 +531,7 @@ func TestLoad_keepsTheLegacyFileWhenAnOwedWriteFails(t *testing.T) {
 	}
 	c := New()
 	c.SetSealer(s)
-	keptLegacy(t, c, snap, dir)
+	keptLegacy(t, c, snap, dir, "tokens.json is not known to be on disk")
 }
 
 // A split file replaced after the start read it is not the file the start
@@ -534,7 +549,7 @@ func TestLoad_keepsTheLegacyFileBesideAReplacedSplitFile(t *testing.T) {
 	if err := os.Rename(restored, filepath.Join(dir, stateFile)); err != nil {
 		t.Fatal(err)
 	}
-	keptLegacy(t, newSealed(), snap, dir)
+	keptLegacy(t, newSealed(), snap, dir, "state.json changed since the start read it")
 }
 
 // With the folder's sync unconfirmed, cache.json stays. Not parallel: it stubs
@@ -548,5 +563,62 @@ func TestLoad_keepsTheLegacyFileWhileTheFolderSyncIsUnconfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Inspect() = %v", err)
 	}
-	keptLegacy(t, newSealed(), snap, dir)
+	keptLegacy(t, newSealed(), snap, dir, "cannot sync the cache folder")
+}
+
+// A split file the start cannot sync is not known to be on disk: cache.json
+// stays. Not parallel: it stubs a seam.
+func TestLoad_keepsTheLegacyFileWhenASplitFileCannotSync(t *testing.T) {
+	dir := legacyBesideSplit(t)
+	snap, err := Inspect(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("Inspect() = %v", err)
+	}
+	stubSeam(t, &openRegular, func(root *os.Root, name string) (*os.File, os.FileInfo, error) {
+		f, info, err := filesafe.OpenRegularInRootNoFollow(root, name)
+		if err == nil && name == stateFile {
+			_ = f.Close() // a closed descriptor's Sync fails
+		}
+		return f, info, err
+	})
+	keptLegacy(t, newSealed(), snap, dir, "cannot sync state.json")
+}
+
+// A removal whose folder sync is unconfirmed still says so on both completion
+// lines. Not parallel: it stubs a seam and swaps the default logger.
+func TestLoad_reportsAnUnsyncedLegacyRemoval(t *testing.T) {
+	for _, tc := range []struct {
+		setup func(t *testing.T) string
+		line  capture.Message
+	}{
+		{line: "cache migrated to split layout", setup: func(t *testing.T) string {
+			t.Helper()
+			dir := t.TempDir()
+			legacyWrite(t, dir, cacheData{LanguageProfiles: map[string]map[string]string{"1": {"jpn": "eng"}}})
+			return dir
+		}},
+		{line: "cache: removed stale legacy cache.json (split layout is authoritative)", setup: legacyBesideSplit},
+	} {
+		t.Run(string(tc.line), func(t *testing.T) {
+			dir := tc.setup(t)
+			calls := 0
+			stubSeam(t, &syncDirInRoot, func(root *os.Root, name string, opts ...filesafe.SyncDirOption) (filesafe.SyncDirResult, error) {
+				calls++
+				if calls > 1 {
+					return filesafe.SyncDirResult{}, syscall.EIO
+				}
+				return filesafe.SyncDirInRoot(root, name, opts...)
+			})
+			rec := capture.Default(t)
+			if err := loadDir(t, newSealed(), dir); err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, legacyCacheFile)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("cache.json is still there (lstat: %v)", err)
+			}
+			if got, _ := rec.AttrValueExact(tc.line, "removal_synced"); got != "false" {
+				t.Errorf("%s removal_synced = %q, want false: %v", tc.line, got, rec.Messages())
+			}
+		})
+	}
 }

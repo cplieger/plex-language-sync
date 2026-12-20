@@ -247,27 +247,14 @@ func retireLegacy(snap *Snapshot, durable map[string]bool, migrated bool) {
 // folder sync is unconfirmed is never confirmed by reading the old file.
 func confirmSplit(snap *Snapshot, durable map[string]bool) string {
 	for _, name := range splitNames {
-		if ok, owed := durable[name]; owed {
-			if !ok {
-				return name + " is not known to be on disk"
-			}
-			continue
+		reason := ""
+		if ok, owed := durable[name]; !owed {
+			reason = confirmAccepted(snap, name)
+		} else if !ok {
+			reason = name + " is not known to be on disk"
 		}
-		if !snap.present(name) {
-			return name + " is not on disk"
-		}
-		f, info, err := openRegular(snap.root, name)
-		if err != nil {
-			return "cannot reopen " + name
-		}
-		same := snap.ids[name].Matches(info)
-		synced := same && f.Sync() == nil
-		_ = f.Close()
-		if !same {
-			return name + " changed since the start read it"
-		}
-		if !synced {
-			return "cannot sync " + name
+		if reason != "" {
+			return reason
 		}
 	}
 	if !syncFolder(snap.root) {
@@ -276,7 +263,27 @@ func confirmSplit(snap *Snapshot, durable map[string]bool) string {
 	return ""
 }
 
-// syncFolder reports whether the root folder's entries are on disk.
+// confirmAccepted returns why name, a file the start did not write, is not
+// known to be the accepted file on disk, or "": it reopens it, checks it is
+// the file the inspection read and syncs it, with no re-encode.
+func confirmAccepted(snap *Snapshot, name string) string {
+	if !snap.present(name) {
+		return name + " is not on disk"
+	}
+	f, info, err := openRegular(snap.root, name)
+	if err != nil {
+		return "cannot reopen " + name
+	}
+	defer f.Close()
+	if !snap.ids[name].Matches(info) {
+		return name + " changed since the start read it"
+	}
+	if f.Sync() != nil {
+		return "cannot sync " + name
+	}
+	return ""
+}
+
 func syncFolder(root *os.Root) bool {
 	res, err := syncDirInRoot(root, ".")
 	return err == nil && res.Durable
@@ -335,12 +342,15 @@ func (c *Cache) Save(dir string) error {
 // each of names, whether the file was written and filesafe confirmed the
 // folder's sync.
 func (c *Cache) saveFiles(root *os.Root, names []string) (durable map[string]bool, err error) {
+	durable = make(map[string]bool, len(names))
+	for _, name := range names {
+		durable[name] = false
+	}
 	profiles, tokens, state, err := c.encodeAllForSave()
 	if err != nil {
-		return map[string]bool{}, err
+		return durable, err
 	}
 	payload := map[string][]byte{profilesFile: profiles, tokensFile: tokens, stateFile: state}
-	durable = make(map[string]bool, len(names))
 	var errs []error
 	for _, name := range names {
 		res, werr := writeInRoot(context.Background(), root, name, payload[name],
