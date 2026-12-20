@@ -377,9 +377,10 @@ var errHandshakeRefused = errors.New("the server's handshake response failed a W
 // dialError is a websocket.Dial failure with no text the peer wrote, since a
 // server can echo the X-Plex-Token header into its answer. A failed request is
 // reduced by httpclient.LogSafeError, which renders it from types alone; a
-// non-101 status keeps its code; any other refusal quotes the server's Connection, Upgrade,
-// Sec-WebSocket-Accept, Sec-WebSocket-Protocol or extension header
-// (coder/websocket dial.go), so it becomes errHandshakeRefused.
+// non-101 status keeps its code; any other refusal quotes the server's
+// Connection, Upgrade, Sec-WebSocket-Accept, Sec-WebSocket-Protocol or
+// extension header (coder/websocket dial.go), so it becomes
+// errHandshakeRefused.
 func dialError(err error) error {
 	if errors.Is(err, websocket.ErrBadStatus) {
 		return err

@@ -51,7 +51,7 @@ func TestCheckDirAndSaveKeepWhatTheFolderPassesOn(t *testing.T) {
 	}
 	for name, perm := range map[string]uint16{"system.posix_acl_access": 5, "system.posix_acl_default": 7} {
 		if err := syscall.Setxattr(dir, name, posixACL(other, perm), 0); err != nil {
-			if errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) {
+			if (errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP)) && os.Getenv("CI") == "" {
 				t.Skipf("this filesystem keeps no POSIX access list: %v", err)
 			}
 			t.Fatalf("setxattr %s: %v", name, err)
@@ -74,7 +74,11 @@ func TestCheckDirAndSaveKeepWhatTheFolderPassesOn(t *testing.T) {
 	if n := rec.CountLevel(slog.LevelWarn, reachWide); n != 1 {
 		t.Fatalf("CheckDir logged %d WARN %s lines, want 1 (the folder): %v", n, reachWide, rec.Messages())
 	}
-	for key, want := range map[capture.AttrName]string{"path_kind": "folder", "id": "data_dir:folder", "grant": "acl_user"} {
+	if got, want := func() string { v, _ := rec.AttrValueExact(reachWide, "reach"); return v }(),
+		(filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalNamedUser}).String(); got != want {
+		t.Errorf("%s reach = %q, want %q", reachWide, got, want)
+	}
+	for key, want := range map[capture.AttrName]string{"code": "data_reach_wide", "path_kind": "folder", "id": "data_dir:folder", "grant": "acl_user"} {
 		if got, _ := rec.AttrValueExact(reachWide, key); got != want {
 			t.Errorf("%s %s = %q, want %q", reachWide, key, got, want)
 		}
