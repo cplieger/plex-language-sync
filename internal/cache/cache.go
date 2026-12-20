@@ -408,9 +408,9 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// Save atomically writes the three split-layout files into dir, an existing
-// folder, each at mode 0600 beside what the folder passes on. All
-// three are encoded first under one lock, so they are one snapshot and an
+// Save replaces each of the three split-layout files in dir, an existing
+// folder, atomically and as cacheFileMode makes it. All three are encoded
+// first under one lock, so they are one snapshot and an
 // encode failure (such as sealing a token with no key) writes nothing; the
 // writes then run lock-free, so MarkProcessed never waits on an fsync. A
 // write failure is per file and the errors are joined. Each write is capped
@@ -436,7 +436,7 @@ func (c *Cache) Save(dir string) error {
 	for _, f := range files {
 		path := filepath.Join(dir, f.name)
 		res, werr := filesafe.WriteFile(context.Background(), path, f.data,
-			filesafe.WithDataMode(0o600), filesafe.WithMaxBytes(maxCacheSize))
+			cacheFileMode, filesafe.WithMaxBytes(maxCacheSize))
 		if werr != nil {
 			// A non-nil error is unambiguously a real failure: the data did
 			// not reach its final path. Keep writing the other sections.
@@ -464,24 +464,27 @@ func (c *Cache) Save(dir string) error {
 // directory cannot be made to produce.
 var probeWritable = filesafe.ProbeWritable
 
-// CheckDir proves dir is a folder of the app's own user that accepts Save's
-// writes, at Save's mode, so a missing, foreign or read-only volume fails at
-// startup instead of at the first save. A probe whose bytes reached disk
-// passes even when only its close or unlink failed, since Save publishes by
-// rename; that failure is logged at Warn. Who else can reach the folder or a
-// file written in it is the operator's call, so each is a warning only.
+// cacheFileMode asks 0600 for each cache file and keeps what the folder passes
+// on: the folder is the operator's (security.md "Secrets", data forms).
+var cacheFileMode = filesafe.WithDataMode(0o600)
+
+// CheckDir refuses dir unless it is a folder of the app's own user in which a
+// file made as Save makes one can be created, written and synced, so a
+// missing, foreign or read-only volume fails at startup, not at the first
+// save. A failed close or unlink after that only warns, since Save publishes
+// by rename. Who else can reach the folder or that file only warns.
 func CheckDir(ctx context.Context, dir string) error {
 	reach, err := filesafe.CheckDataDir(dir)
 	if err != nil {
 		return err
 	}
 	warnReach("folder", reach)
-	res, err := probeWritable(ctx, dir, filesafe.WithDataMode(0o600))
+	res, err := probeWritable(ctx, dir, cacheFileMode)
 	if err != nil {
 		return err
 	}
 	if !res.Writable() {
-		return fmt.Errorf("%s: %s: %w", res.Dir, res.Phase, res.Err)
+		return res.Err
 	}
 	if !res.OK() {
 		slog.Warn("cache: directory accepts writes but the writability probe's cleanup failed",

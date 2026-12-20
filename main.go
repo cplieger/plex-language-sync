@@ -88,6 +88,9 @@ func run() int {
 	cfg := loadConfig()
 	logConfig(&cfg)
 
+	if code, ok := checkCacheDir(ctx, cacheDir); !ok {
+		return code
+	}
 	metrics := obs.New(version)
 	metrics.DeepScanInterval(cfg.schedulerInterval)
 	stamp := scheduler.NewStamp(filepath.Join(cacheDir, lastRunStampName))
@@ -143,9 +146,6 @@ func run() int {
 	// both open before the connect loop and /readyz never waits on Plex.
 	c := cache.New()
 	persist := &persister{cache: c, dir: cacheDir, metrics: metrics}
-	if code, ok := checkCacheDir(ctx, cacheDir, live.drain); !ok {
-		return code
-	}
 	keys, code, ok := openStartupKeys(ctx, cfg.keyPath, live.drain)
 	if !ok {
 		return code
@@ -389,15 +389,14 @@ func syncerConfig(cfg *config, policy *ignore.Policy) tracksync.Config {
 	}
 }
 
-// checkCacheDir runs the startup check on the cache folder dir and reports
-// whether startup may continue; when it may not, it calls drain and code is
-// the exit code.
-func checkCacheDir(ctx context.Context, dir string, drain func()) (code int, ok bool) {
+// checkCacheDir runs the startup check on the cache folder dir, first of all
+// that reads it, and reports whether startup may continue; when it may not,
+// code is the exit code.
+func checkCacheDir(ctx context.Context, dir string) (code int, ok bool) {
 	err := cache.CheckDir(ctx, dir)
 	if err == nil {
 		return 0, true
 	}
-	drain()
 	if ctx.Err() != nil {
 		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
 		return 0, false

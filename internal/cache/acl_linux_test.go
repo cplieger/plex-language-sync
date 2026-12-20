@@ -71,8 +71,55 @@ func TestCheckDirAndSaveKeepWhatTheFolderPassesOn(t *testing.T) {
 		t.Fatalf("Save() = %v", err)
 	}
 	for _, name := range []string{profilesFile, tokensFile, stateFile} {
-		if _, err := syscall.Getxattr(filepath.Join(dir, name), "system.posix_acl_access", nil); err != nil {
-			t.Errorf("%s has no access list after Save (%v), want the entry the folder passes on", name, err)
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: stat %v, err %v; want mode 0600", name, info.Mode().Perm(), err)
 		}
+		buf := make([]byte, 256)
+		n, err := syscall.Getxattr(path, "system.posix_acl_access", buf)
+		if err != nil {
+			t.Errorf("%s has no access list after Save (%v), want the entry the folder passes on", name, err)
+			continue
+		}
+		user, mask := aclEntries(t, buf[:n], other)
+		if user != 7 || mask != 0 {
+			t.Errorf("%s keeps the named user at %o under mask %o, want 7 under 0 (the 0600 mode)", name, user, mask)
+		}
+	}
+}
+
+// aclEntries returns the named user uid's permissions and the mask in a
+// POSIX.1e access list in the kernel's xattr form.
+func aclEntries(t *testing.T, b []byte, uid uint32) (user, mask uint16) {
+	t.Helper()
+	if len(b) < 4 || (len(b)-4)%8 != 0 || binary.LittleEndian.Uint32(b) != 2 {
+		t.Fatalf("not a version 2 POSIX access list: % x", b)
+	}
+	user, mask = 0xffff, 0xffff
+	for e := b[4:]; len(e) > 0; e = e[8:] {
+		tag, perm, id := binary.LittleEndian.Uint16(e), binary.LittleEndian.Uint16(e[2:]), binary.LittleEndian.Uint32(e[4:])
+		switch {
+		case tag == 0x02 && id == uid:
+			user = perm
+		case tag == 0x10:
+			mask = perm
+		}
+	}
+	return user, mask
+}
+
+// A private folder on Linux, where filesafe reads the access list, shows the
+// owner alone: no reach line. Not parallel, as above.
+func TestCheckDir_quietOnAPrivateFolder(t *testing.T) {
+	rec := capture.Default(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckDir(t.Context(), dir); err != nil {
+		t.Fatalf("CheckDir(a private folder) = %v, want nil", err)
+	}
+	if n := rec.CountExact(reachWide); n != 0 {
+		t.Errorf("CheckDir(a private folder) logged %d %s lines, want none: %v", n, reachWide, rec.Messages())
 	}
 }

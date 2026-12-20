@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -269,21 +270,6 @@ func TestCheckDir_rejectsReadOnlyDir(t *testing.T) {
 	}
 }
 
-// Not parallel: CheckDir logs through the process-global default logger.
-func TestCheckDir_quietOnAPrivateFolder(t *testing.T) {
-	rec := capture.Default(t)
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckDir(t.Context(), dir); err != nil {
-		t.Fatalf("CheckDir(a private folder) = %v, want nil", err)
-	}
-	if n := rec.CountExact(reachWide); n != 0 {
-		t.Errorf("CheckDir(a private folder) logged %d %s lines, want none: %v", n, reachWide, rec.Messages())
-	}
-}
-
 // stubProbe replaces probeWritable with one returning res; callers must not
 // be parallel.
 func stubProbe(t *testing.T, res filesafe.ProbeResult) {
@@ -311,6 +297,15 @@ func TestCheckDir_teardownFailurePassesWithWarn(t *testing.T) {
 	}
 }
 
+func TestCheckDir_aFailedWriteIsTheError(t *testing.T) {
+	dir := t.TempDir()
+	cause := fmt.Errorf("write probe file: %w", syscall.ENOSPC)
+	stubProbe(t, filesafe.ProbeResult{Dir: dir, Phase: filesafe.ProbePhaseWrite, Err: cause})
+	if err := CheckDir(t.Context(), dir); !errors.Is(err, syscall.ENOSPC) {
+		t.Errorf("CheckDir with a full filesystem = %v, want an error matching ENOSPC", err)
+	}
+}
+
 const reachWide = "cache.path.reach_wide"
 
 // A file others can reach, or whose reach cannot be shown, is the operator's
@@ -334,24 +329,32 @@ func TestCheckDir_warnsOfAReachAndGoesOn(t *testing.T) {
 			if err := CheckDir(t.Context(), dir); err != nil {
 				t.Fatalf("CheckDir with a wide reach = %v, want nil", err)
 			}
-			if n := rec.CountLevel(slog.LevelWarn, reachWide); n != 1 {
-				t.Fatalf("CheckDir logged %d WARN %s lines, want 1: %v", n, reachWide, rec.Messages())
-			}
-			for key, want := range map[capture.AttrName]string{
-				"code": "data_reach_wide", "id": "data_dir:data", "path_kind": "data",
-				"grant": tc.grant, "reach": tc.reach.String(),
-			} {
-				if got, _ := rec.AttrValueExact(reachWide, key); got != want {
-					t.Errorf("%s %s = %q, want %q", reachWide, key, got, want)
-				}
-			}
+			var data []map[string]string
 			for _, r := range rec.Records() {
+				attrs := map[string]string{}
 				r.Attrs(func(a slog.Attr) bool {
-					if strings.Contains(a.Value.String(), dir) {
-						t.Errorf("%s %s = %q carries the path", r.Message, a.Key, a.Value)
+					attrs[a.Key] = a.Value.String()
+					if strings.Contains(a.Value.String(), filepath.Base(dir)) {
+						t.Errorf("%s %s = %q carries the folder's name", r.Message, a.Key, a.Value)
 					}
 					return true
 				})
+				if r.Message == reachWide && attrs["id"] == "data_dir:data" {
+					if r.Level != slog.LevelWarn {
+						t.Errorf("%s logged at %v, want WARN", reachWide, r.Level)
+					}
+					data = append(data, attrs)
+				}
+			}
+			if len(data) != 1 {
+				t.Fatalf("CheckDir logged %d %s lines for the data file, want 1: %v", len(data), reachWide, rec.Messages())
+			}
+			for key, want := range map[string]string{
+				"code": "data_reach_wide", "path_kind": "data", "grant": tc.grant, "reach": tc.reach.String(),
+			} {
+				if got := data[0][key]; got != want {
+					t.Errorf("%s %s = %q, want %q", reachWide, key, got, want)
+				}
 			}
 		})
 	}
@@ -361,35 +364,38 @@ func TestCheckDir_warnsOfAReachAndGoesOn(t *testing.T) {
 // class first.
 func TestGrantOf(t *testing.T) {
 	t.Parallel()
+	code := health.DataReachWide()
+	if code.Name != "data_reach_wide" {
+		t.Fatalf("health.DataReachWide().Name = %q, want the code warnReach logs", code.Name)
+	}
+	var values []string
+	for _, f := range code.Facts {
+		if f.Name == "grant" {
+			values = f.Values
+		}
+	}
 	for _, tc := range []struct {
+		name string
 		r    filesafe.Reach
 		want string
 	}{
-		{filesafe.Reach{Kind: filesafe.ReachUnproven, Principals: filesafe.PrincipalEveryone}, "unproven"},
-		{filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalNamedUser | filesafe.PrincipalEveryone}, "acl_everyone"},
-		{filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalNamedUser | filesafe.PrincipalNamedGroup}, "acl_group"},
-		{filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOwningGroup}, "acl_group"},
-		{filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalNamedUser}, "acl_user"},
-		{filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalGroupBits | filesafe.PrincipalOtherBits}, "other"},
-		{filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalGroupBits}, "group"},
-		{filesafe.Reach{Kind: filesafe.ReachDir}, "unproven"},
+		{"unproven whatever it observed", filesafe.Reach{Kind: filesafe.ReachUnproven, Principals: filesafe.PrincipalEveryone}, "unproven"},
+		{"everyone over a named user", filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalNamedUser | filesafe.PrincipalEveryone}, "acl_everyone"},
+		{"a named group over a named user", filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalNamedUser | filesafe.PrincipalNamedGroup}, "acl_group"},
+		{"the owning group", filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOwningGroup}, "acl_group"},
+		{"a named user", filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalNamedUser}, "acl_user"},
+		{"other bits over group bits", filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalGroupBits | filesafe.PrincipalOtherBits}, "other"},
+		{"group bits", filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalGroupBits}, "group"},
+		{"no class named", filesafe.Reach{Kind: filesafe.ReachDir}, "unproven"},
 	} {
-		if got := grantOf(tc.r); got != tc.want {
-			t.Errorf("grantOf(%v) = %q, want %q", tc.r, got, tc.want)
-		}
-		code := health.DataReachWide()
-		if code.Name != "data_reach_wide" {
-			t.Fatalf("health.DataReachWide().Name = %q, want the code warnReach logs", code.Name)
-		}
-		var values []string
-		for _, f := range code.Facts {
-			if f.Name == "grant" {
-				values = f.Values
+		t.Run(tc.name, func(t *testing.T) {
+			if got := grantOf(tc.r); got != tc.want {
+				t.Errorf("grantOf(%v) = %q, want %q", tc.r, got, tc.want)
 			}
-		}
-		if !slices.Contains(values, tc.want) {
-			t.Errorf("grant %q is not one of data_reach_wide's values %v", tc.want, values)
-		}
+			if !slices.Contains(values, tc.want) {
+				t.Errorf("grant %q is not one of data_reach_wide's values %v", tc.want, values)
+			}
+		})
 	}
 }
 
@@ -894,8 +900,6 @@ func TestCacheContract(t *testing.T) {
 	t.Parallel()
 	cachecontract.Run(t, newSealed())
 }
-
-// --- Log capture ---
 
 // captureSlog redirects the default slog logger to a buffer for the duration
 // of fn and returns everything logged. Tests using it must NOT be parallel

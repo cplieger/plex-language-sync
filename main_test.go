@@ -1808,19 +1808,18 @@ func TestIsFatalStartupErrorFollowsIsTransient(t *testing.T) {
 	}
 }
 
-// A start on a folder the check refuses drains liveness, exits 1 and logs the
-// one remedy.
 func TestCheckCacheDirStopsOnAMissingFolder(t *testing.T) {
-	buf := captureLogs(t, slog.LevelInfo)
+	rec := capture.Default(t)
 	dir := filepath.Join(t.TempDir(), "config")
-	drained := false
-	code, ok := checkCacheDir(t.Context(), dir, func() { drained = true })
-	if code != 1 || ok || !drained {
-		t.Errorf("checkCacheDir(a missing folder) = code %d, ok %v, drained %v; want 1, false, true", code, ok, drained)
+	if code, ok := checkCacheDir(t.Context(), dir); code != 1 || ok {
+		t.Errorf("checkCacheDir(a missing folder) = code %d, ok %v; want 1, false", code, ok)
 	}
-	const want = `level=ERROR msg="cache directory is not writable; give the container user write access to it"`
-	if got := buf.String(); !strings.Contains(got, want) || !strings.Contains(got, "no such file or directory") {
-		t.Errorf("checkCacheDir(a missing folder) logged %q, want %s with the cause", got, want)
+	const msg = "cache directory is not writable; give the container user write access to it"
+	if n := rec.CountLevel(slog.LevelError, ""); n != 1 || rec.CountExact(msg) != 1 {
+		t.Fatalf("checkCacheDir(a missing folder) logged %d ERROR lines, want exactly one %q: %v", n, msg, rec.Messages())
+	}
+	if cause, _ := rec.AttrValueExact(msg, "error"); !strings.Contains(cause, "no such file or directory") {
+		t.Errorf("%s error = %q, want the missing folder's cause", msg, cause)
 	}
 }
 

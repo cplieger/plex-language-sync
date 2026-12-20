@@ -163,9 +163,6 @@ func TestOpenKeysReportsAFolderOthersCanReach(t *testing.T) {
 	}
 }
 
-// A key file failure logs sealed's error, its class and reason, beside the
-// setting the operator fixes, and no attribute of the records holds a part of
-// the path or the text of a refused line.
 // Not parallel: openKeys logs through the process-global default logger.
 func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
 	privateDir := func(t *testing.T, keys string) {
