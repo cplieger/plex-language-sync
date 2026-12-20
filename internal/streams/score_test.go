@@ -452,6 +452,18 @@ func TestFindSubtitleByLanguage(t *testing.T) {
 			{ID: 10, StreamType: plexapi.StreamTypeSubtitle, LanguageCode: "eng", Codec: "srt"},
 			{ID: 11, StreamType: plexapi.StreamTypeSubtitle, LanguageCode: "eng", Codec: "vobsub"},
 		}, langCode: "eng", wantID: 11, wantNil: false},
+		{name: "prefers vtt over an unknown codec", streams: []*Stream{
+			{ID: 10, StreamType: plexapi.StreamTypeSubtitle, LanguageCode: "eng", Codec: ""},
+			{ID: 11, StreamType: plexapi.StreamTypeSubtitle, LanguageCode: "eng", Codec: "vtt"},
+		}, langCode: "eng", wantID: 11, wantNil: false},
+		{name: "prefers smi over an unknown codec", streams: []*Stream{
+			{ID: 10, StreamType: plexapi.StreamTypeSubtitle, LanguageCode: "eng", Codec: "subrip"},
+			{ID: 11, StreamType: plexapi.StreamTypeSubtitle, LanguageCode: "eng", Codec: "smi"},
+		}, langCode: "eng", wantID: 11, wantNil: false},
+		{name: "prefers idx over SRT", streams: []*Stream{
+			{ID: 10, StreamType: plexapi.StreamTypeSubtitle, LanguageCode: "eng", Codec: "srt"},
+			{ID: 11, StreamType: plexapi.StreamTypeSubtitle, LanguageCode: "eng", Codec: "idx"},
+		}, langCode: "eng", wantID: 11, wantNil: false},
 		{name: "unknown codec loses to SRT", streams: []*Stream{
 			{ID: 10, StreamType: plexapi.StreamTypeSubtitle, LanguageCode: "eng", Codec: ""},
 			{ID: 11, StreamType: plexapi.StreamTypeSubtitle, LanguageCode: "eng", Codec: "srt"},
@@ -488,9 +500,6 @@ func TestFindSubtitleByLanguage(t *testing.T) {
 // Property-based tests for extracted functions
 // ---------------------------------------------------------------------------
 
-// Each word Plex sends for a subtitle stream ranks by its kind, in any
-// letter case; a word plexapi does not know, ffmpeg's own names among them,
-// and a stream that is not a subtitle score 0.
 func TestSubtitleScore(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

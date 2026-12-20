@@ -118,16 +118,12 @@ func titleMatchScore(ref, s *Stream) int {
 	return sumRules(titleScoreRules, ref, s)
 }
 
-// subtitleKindScores ranks a subtitle stream by what its codec carries:
-// styled text (3) > image-based, the source's own (2) > plain text, such as
-// Bazarr's (1). A codec plexapi does not know scores 0.
 var subtitleKindScores = map[plexapi.SubtitleKind]int{
 	plexapi.SubtitleStyled: 3,
 	plexapi.SubtitleImage:  2,
 	plexapi.SubtitleText:   1,
 }
 
-// subtitleScore is s's rank in subtitleKindScores.
 func subtitleScore(s *Stream) int {
 	return subtitleKindScores[s.SubtitleCodec().Kind()]
 }
