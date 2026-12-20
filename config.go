@@ -211,7 +211,7 @@ func requireEnv(key envx.Key) masked.Secret {
 }
 
 // loadKeyPath reads KEY_PATH, defaulting to a key folder of its own inside
-// cacheDir, which sealed creates at 0700. A relative path exits, naming the
+// cacheDir, which sealed creates asking 0700. A relative path exits, naming the
 // key and not the value.
 func loadKeyPath() string {
 	path := cmp.Or(envx.String(envx.K("KEY_PATH")), filepath.Join(cacheDir, "keys", "key"))

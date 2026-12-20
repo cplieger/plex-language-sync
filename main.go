@@ -93,7 +93,7 @@ func run() int {
 		slog.Error("cannot build the health state", "error", err)
 		return 1
 	}
-	if code, ok := checkCacheDir(ctx, cacheDir, live.drain); !ok {
+	if code, ok := checkCacheDir(ctx, cacheDir, cache.CheckDir, live.drain); !ok {
 		return code
 	}
 	metrics := obs.New(version)
@@ -388,11 +388,12 @@ func syncerConfig(cfg *config, policy *ignore.Policy) tracksync.Config {
 	}
 }
 
-// checkCacheDir runs the startup check on the cache folder dir, before the
-// deep-scan stamp and the cache are read, and reports whether startup may
-// continue; when it may not, it calls drain and code is the exit code.
-func checkCacheDir(ctx context.Context, dir string, drain func()) (code int, ok bool) {
-	err := cache.CheckDir(ctx, dir)
+// checkCacheDir runs check, cache.CheckDir in the app, on the cache folder
+// dir before the deep-scan stamp and the cache are read, and reports whether
+// startup may continue; when it may not, it calls drain and code is the exit
+// code. A shutdown during a passing check still stops the start.
+func checkCacheDir(ctx context.Context, dir string, check func(context.Context, string) error, drain func()) (code int, ok bool) {
+	err := check(ctx, dir)
 	if err == nil && ctx.Err() == nil {
 		return 0, true
 	}
@@ -401,7 +402,7 @@ func checkCacheDir(ctx context.Context, dir string, drain func()) (code int, ok 
 		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
 		return 0, false
 	}
-	slog.Error("cache directory is not writable; give the container user write access to it",
+	slog.Error("cache directory cannot be used",
 		"path", dir, "error", err)
 	return 1, false
 }

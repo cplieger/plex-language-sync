@@ -252,6 +252,146 @@ func TestCheckDir_rejectsASymlinkedFolder(t *testing.T) {
 	}
 }
 
+func TestCheckDir_rejectsAFileAtThePath(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckDir(t.Context(), path); !errors.Is(err, filesafe.ErrNotDirectory) {
+		t.Errorf("CheckDir(a file) = %v, want an error matching filesafe.ErrNotDirectory", err)
+	}
+}
+
+// stubSeam replaces one of the filesafe seams with fn; callers must not be
+// parallel.
+func stubSeam[F any](t *testing.T, seam *F, fn F) {
+	t.Helper()
+	prev := *seam
+	*seam = fn
+	t.Cleanup(func() { *seam = prev })
+}
+
+func TestCheckDir_refusesAnotherUsersFolderBeforeTheProbe(t *testing.T) {
+	stubSeam(t, &checkDataDir, func(string) (*filesafe.Reach, error) {
+		return nil, fmt.Errorf("check: %w", filesafe.ErrNotOwned)
+	})
+	probed := false
+	stubSeam(t, &probeWritable, func(context.Context, string, ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
+		probed = true
+		return filesafe.ProbeResult{}, nil
+	})
+	if err := CheckDir(t.Context(), t.TempDir()); !errors.Is(err, filesafe.ErrNotOwned) {
+		t.Errorf("CheckDir(another user's folder) = %v, want an error matching filesafe.ErrNotOwned", err)
+	}
+	if probed {
+		t.Error("CheckDir probed a folder another user owns")
+	}
+}
+
+// savedWithAProfile is a cache folder holding one learned profile and one
+// processed episode.
+func savedWithAProfile(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	orig := newSealed()
+	orig.data.LanguageProfiles = map[string]map[string]string{"1": {"jpn": "eng"}}
+	orig.data.ProcessedEpisodes = map[string]int64{"ep": time.Now().Unix()}
+	if err := orig.Save(dir); err != nil {
+		t.Fatalf("Save() = %v", err)
+	}
+	return dir
+}
+
+// checkProfilesFile is checkDataFile with answer in place of the real check's
+// for profiles.json, and no reach for the other files.
+func checkProfilesFile(answer func() (*filesafe.Reach, error)) func(*os.File) (*filesafe.Reach, error) {
+	return func(f *os.File) (*filesafe.Reach, error) {
+		if _, err := filesafe.CheckDataFile(f); err != nil {
+			return nil, err
+		}
+		if filepath.Base(f.Name()) == profilesFile {
+			return answer()
+		}
+		return nil, nil
+	}
+}
+
+func TestCacheLoadRefusesALinkedFile(t *testing.T) {
+	t.Parallel()
+	dir := savedWithAProfile(t)
+	if err := os.Rename(filepath.Join(dir, profilesFile), filepath.Join(dir, "elsewhere.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("elsewhere.json", filepath.Join(dir, profilesFile)); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	c := newSealed()
+	if err := c.Load(dir); !errors.Is(err, filesafe.ErrSymlinkTarget) || !strings.Contains(err.Error(), profilesFile) {
+		t.Errorf("Load() with a linked %s = %v, want its name and filesafe.ErrSymlinkTarget", profilesFile, err)
+	}
+	if len(c.data.LanguageProfiles) != 0 {
+		t.Errorf("Load() read the profiles through the link: %v", c.data.LanguageProfiles)
+	}
+	if _, ok := c.data.ProcessedEpisodes["ep"]; !ok {
+		t.Errorf("Load() lost state.json beside the refused file: %v", c.data.ProcessedEpisodes)
+	}
+}
+
+func TestCacheLoadRefusesAFileAnotherUserOwns(t *testing.T) {
+	dir := savedWithAProfile(t)
+	stubSeam(t, &checkDataFile, checkProfilesFile(func() (*filesafe.Reach, error) {
+		return nil, filesafe.ErrNotOwned
+	}))
+	c := newSealed()
+	if err := c.Load(dir); !errors.Is(err, filesafe.ErrNotOwned) || !strings.Contains(err.Error(), profilesFile) {
+		t.Errorf("Load() with another user's %s = %v, want its name and filesafe.ErrNotOwned", profilesFile, err)
+	}
+	if len(c.data.LanguageProfiles) != 0 {
+		t.Errorf("Load() read another user's profiles: %v", c.data.LanguageProfiles)
+	}
+	if _, ok := c.data.ProcessedEpisodes["ep"]; !ok {
+		t.Errorf("Load() lost state.json beside the refused file: %v", c.data.ProcessedEpisodes)
+	}
+}
+
+func TestCacheLoadWarnsOfAReachableFileAndReadsIt(t *testing.T) {
+	dir := savedWithAProfile(t)
+	wide := filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOtherBits}
+	stubSeam(t, &checkDataFile, checkProfilesFile(func() (*filesafe.Reach, error) { return &wide, nil }))
+	rec := capture.Default(t)
+	c := newSealed()
+	if err := c.Load(dir); err != nil {
+		t.Fatalf("Load() with a reachable %s = %v, want nil", profilesFile, err)
+	}
+	if c.data.LanguageProfiles["1"]["jpn"] != "eng" {
+		t.Errorf("Load() did not read the reachable profiles: %v", c.data.LanguageProfiles)
+	}
+	var lines []map[string]string
+	for _, r := range rec.Records() {
+		if r.Message != reachWide {
+			continue
+		}
+		attrs := map[string]string{"level": r.Level.String()}
+		r.Attrs(func(a slog.Attr) bool {
+			attrs[a.Key] = a.Value.String()
+			return true
+		})
+		lines = append(lines, attrs)
+	}
+	if len(lines) != 1 {
+		t.Fatalf("Load() logged %d %s lines, want 1: %v", len(lines), reachWide, rec.Messages())
+	}
+	for key, want := range map[string]string{
+		"level": "WARN", "code": "data_reach_wide", "id": "data_dir:data", "path_kind": "data",
+		"grant": "other", "reach": wide.String(), "file": profilesFile,
+	} {
+		if got := lines[0][key]; got != want {
+			t.Errorf("%s %s = %q, want %q", reachWide, key, got, want)
+		}
+	}
+}
+
 func TestCheckDir_rejectsReadOnlyDir(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
