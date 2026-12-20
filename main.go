@@ -88,19 +88,18 @@ func run() int {
 	cfg := loadConfig()
 	logConfig(&cfg)
 
-	if code, ok := checkCacheDir(ctx, cacheDir); !ok {
+	live, err := newLiveness(healthMarkerPath, &cfg)
+	if err != nil {
+		slog.Error("cannot build the health state", "error", err)
+		return 1
+	}
+	if code, ok := checkCacheDir(ctx, cacheDir, live.drain); !ok {
 		return code
 	}
 	metrics := obs.New(version)
 	metrics.DeepScanInterval(cfg.schedulerInterval)
 	stamp := scheduler.NewStamp(filepath.Join(cacheDir, lastRunStampName))
 	seedDeepScan(metrics, stamp, deepScanLease(&cfg).Duration(), time.Now())
-
-	live, err := newLiveness(healthMarkerPath, &cfg)
-	if err != nil {
-		slog.Error("cannot build the health state", "error", err)
-		return 1
-	}
 
 	// Started before the ops listener: until Run arms the leases, /healthz
 	// lists every loop as stopped.
@@ -389,14 +388,15 @@ func syncerConfig(cfg *config, policy *ignore.Policy) tracksync.Config {
 	}
 }
 
-// checkCacheDir runs the startup check on the cache folder dir, first of all
-// that reads it, and reports whether startup may continue; when it may not,
-// code is the exit code.
-func checkCacheDir(ctx context.Context, dir string) (code int, ok bool) {
+// checkCacheDir runs the startup check on the cache folder dir, before the
+// deep-scan stamp and the cache are read, and reports whether startup may
+// continue; when it may not, it calls drain and code is the exit code.
+func checkCacheDir(ctx context.Context, dir string, drain func()) (code int, ok bool) {
 	err := cache.CheckDir(ctx, dir)
-	if err == nil {
+	if err == nil && ctx.Err() == nil {
 		return 0, true
 	}
+	drain()
 	if ctx.Err() != nil {
 		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
 		return 0, false

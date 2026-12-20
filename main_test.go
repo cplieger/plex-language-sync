@@ -1811,15 +1811,46 @@ func TestIsFatalStartupErrorFollowsIsTransient(t *testing.T) {
 func TestCheckCacheDirStopsOnAMissingFolder(t *testing.T) {
 	rec := capture.Default(t)
 	dir := filepath.Join(t.TempDir(), "config")
-	if code, ok := checkCacheDir(t.Context(), dir); code != 1 || ok {
-		t.Errorf("checkCacheDir(a missing folder) = code %d, ok %v; want 1, false", code, ok)
+	drained := false
+	if code, ok := checkCacheDir(t.Context(), dir, func() { drained = true }); code != 1 || ok || !drained {
+		t.Errorf("checkCacheDir(a missing folder) = code %d, ok %v, drained %v; want 1, false, true", code, ok, drained)
 	}
-	const msg = "cache directory is not writable; give the container user write access to it"
-	if n := rec.CountLevel(slog.LevelError, ""); n != 1 || rec.CountExact(msg) != 1 {
-		t.Fatalf("checkCacheDir(a missing folder) logged %d ERROR lines, want exactly one %q: %v", n, msg, rec.Messages())
+	var errs []slog.Record
+	for _, r := range rec.Records() {
+		if r.Level == slog.LevelError {
+			errs = append(errs, r)
+		}
 	}
-	if cause, _ := rec.AttrValueExact(msg, "error"); !strings.Contains(cause, "no such file or directory") {
-		t.Errorf("%s error = %q, want the missing folder's cause", msg, cause)
+	if len(errs) != 1 {
+		t.Fatalf("checkCacheDir(a missing folder) logged %d ERROR lines, want 1: %v", len(errs), rec.Messages())
+	}
+	if want := "cache directory is not writable; give the container user write access to it"; errs[0].Message != want {
+		t.Errorf("the ERROR line reads %q, want %q", errs[0].Message, want)
+	}
+	var cause string
+	errs[0].Attrs(func(a slog.Attr) bool {
+		if a.Key == "error" {
+			cause = a.Value.String()
+		}
+		return true
+	})
+	if !strings.Contains(cause, "no such file or directory") {
+		t.Errorf("the ERROR line's error = %q, want the missing folder's cause", cause)
+	}
+}
+
+// A shutdown signal before or during the check stops the start without an
+// ERROR, whatever the probe answered.
+func TestCheckCacheDirStopsOnShutdown(t *testing.T) {
+	rec := capture.Default(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	drained := false
+	if code, ok := checkCacheDir(ctx, t.TempDir(), func() { drained = true }); code != 0 || ok || !drained {
+		t.Errorf("checkCacheDir(a cancelled start) = code %d, ok %v, drained %v; want 0, false, true", code, ok, drained)
+	}
+	if n := rec.CountLevel(slog.LevelError, ""); n != 0 {
+		t.Errorf("a shutdown during the check logged %d ERROR lines: %v", n, rec.Messages())
 	}
 }
 

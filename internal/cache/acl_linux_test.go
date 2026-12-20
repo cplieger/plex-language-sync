@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
 )
 
@@ -40,7 +42,7 @@ func posixACL(uid uint32, perm uint16) []byte {
 // the files the app writes there keep the entry the folder passes on (an
 // owner-only create would strip it), and its 0600 mask leaves that entry no
 // access, so no data line follows. Not parallel: CheckDir logs through the
-// process-global default logger.
+// process-global default logger, and the probe seam is swapped.
 func TestCheckDirAndSaveKeepWhatTheFolderPassesOn(t *testing.T) {
 	dir := t.TempDir()
 	other := uint32(4242)
@@ -55,6 +57,16 @@ func TestCheckDirAndSaveKeepWhatTheFolderPassesOn(t *testing.T) {
 			t.Fatalf("setxattr %s: %v", name, err)
 		}
 	}
+	// The probe's own options also make a witness file, which the probe's
+	// unlink would otherwise leave nothing of to read.
+	prev := probeWritable
+	probeWritable = func(ctx context.Context, d string, opts ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
+		if _, err := filesafe.WriteFile(ctx, filepath.Join(d, "probe-witness"), []byte("x"), opts...); err != nil {
+			t.Errorf("a write with the probe's options failed: %v", err)
+		}
+		return prev(ctx, d, opts...)
+	}
+	t.Cleanup(func() { probeWritable = prev })
 	rec := capture.Default(t)
 	if err := CheckDir(t.Context(), dir); err != nil {
 		t.Fatalf("CheckDir(a folder a named user can enter) = %v, want nil", err)
@@ -70,10 +82,15 @@ func TestCheckDirAndSaveKeepWhatTheFolderPassesOn(t *testing.T) {
 	if err := newSealed().Save(dir); err != nil {
 		t.Fatalf("Save() = %v", err)
 	}
-	for _, name := range []string{profilesFile, tokensFile, stateFile} {
+	for _, name := range []string{"probe-witness", profilesFile, tokensFile, stateFile} {
 		path := filepath.Join(dir, name)
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-			t.Errorf("%s: stat %v, err %v; want mode 0600", name, info.Mode().Perm(), err)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("%s mode = %v, want 0600", name, perm)
 		}
 		buf := make([]byte, 256)
 		n, err := syscall.Getxattr(path, "system.posix_acl_access", buf)

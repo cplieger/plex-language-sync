@@ -24,7 +24,7 @@ A plain `http://` Plex address to another machine sends the token unencrypted, a
 - Plex item IDs must be numeric before they go into a request URL.
 - https connections use TLS 1.2 or newer, and certificate checks are always on.
 - `profiles.json`, `tokens.json` and `state.json` are each written to a temporary file and renamed, so a crash never leaves half of one.
-- `/config`, the key file, its lock file and its folder must belong to the container user, or the start stops. When group or others can reach them, the app logs a warning and goes on.
+- `/config`, the key file, its lock file and its folder must belong to the container user, or the start stops. When group or others can reach `/config`, the key file or its folder, the app logs a warning and goes on.
 
 ## Hardened compose settings
 

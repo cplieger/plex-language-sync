@@ -301,8 +301,8 @@ func TestCheckDir_aFailedWriteIsTheError(t *testing.T) {
 	dir := t.TempDir()
 	cause := fmt.Errorf("write probe file: %w", syscall.ENOSPC)
 	stubProbe(t, filesafe.ProbeResult{Dir: dir, Phase: filesafe.ProbePhaseWrite, Err: cause})
-	if err := CheckDir(t.Context(), dir); !errors.Is(err, syscall.ENOSPC) {
-		t.Errorf("CheckDir with a full filesystem = %v, want an error matching ENOSPC", err)
+	if err := CheckDir(t.Context(), dir); !errors.Is(err, syscall.ENOSPC) || err.Error() != cause.Error() {
+		t.Errorf("CheckDir with a full filesystem = %v, want the probe's own error %v", err, cause)
 	}
 }
 
@@ -320,7 +320,11 @@ func TestCheckDir_warnsOfAReachAndGoesOn(t *testing.T) {
 		{filesafe.Reach{Kind: filesafe.ReachUnproven, Principals: filesafe.PrincipalGroupBits}, "unproven"},
 	} {
 		t.Run(tc.grant, func(t *testing.T) {
-			dir := t.TempDir()
+			const marker = "cachefoldermarker"
+			dir := filepath.Join(t.TempDir(), marker)
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Chmod(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -331,10 +335,13 @@ func TestCheckDir_warnsOfAReachAndGoesOn(t *testing.T) {
 			}
 			var data []map[string]string
 			for _, r := range rec.Records() {
+				if strings.Contains(r.Message, marker) {
+					t.Errorf("a line's message %q carries the folder's name", r.Message)
+				}
 				attrs := map[string]string{}
 				r.Attrs(func(a slog.Attr) bool {
 					attrs[a.Key] = a.Value.String()
-					if strings.Contains(a.Value.String(), filepath.Base(dir)) {
+					if strings.Contains(a.Key+"="+a.Value.String(), marker) {
 						t.Errorf("%s %s = %q carries the folder's name", r.Message, a.Key, a.Value)
 					}
 					return true
