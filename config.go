@@ -139,14 +139,10 @@ func loadConfig() config {
 }
 
 // loadSubtitleTier parses SUBTITLE_MATCH_TIER, warning and falling back to the
-// default on an unrecognized value, which is how UPDATE_LEVEL and
-// UPDATE_STRATEGY already behave.
-//
-// The fallback matters more than it looks. langtag.ParseTier returns TierNone
-// for input it does not recognize, and TierNone as a floor means "no
-// relationship", so a typo must not be passed through: the library refuses such
-// a floor outright, and this app substitutes the documented default so a
-// mistyped value degrades to normal behavior rather than to no matching at all.
+// default on an unrecognized value, as UPDATE_LEVEL and UPDATE_STRATEGY do.
+// langtag.ParseTier answers TierNone for input it does not recognize, and the
+// library refuses TierNone ("no relationship") as a floor, so a typo degrades
+// to the documented default rather than to no matching at all.
 func loadSubtitleTier() langtag.Tier {
 	raw := envx.String(envx.K("SUBTITLE_MATCH_TIER"))
 	if raw == "" {

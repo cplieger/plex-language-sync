@@ -1329,14 +1329,10 @@ func TestResolvePlayEventUser_unresolvedSessionFailsClosed(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Unattributed-play-event severity (resolveStallCounter)
+// Unattributed-play-event severity (resolveStallCounter): a quiet Debug per
+// event and exactly one WARN per stall, so two expected, self-healing Plex
+// behaviours do not bury resolution failing across the board.
 // ---------------------------------------------------------------------------
-//
-// These pin the fix for a real production defect: the per-event skip was
-// logged at WARN, which produced 163 operator-facing lines in 30 days for
-// two expected, self-healing Plex behaviours, and buried the one state
-// that matters (resolution failing across the board). The contract is a
-// quiet Debug per event plus exactly one WARN per stall.
 
 // captureLogs redirects the default logger at level for the test and returns
 // the buffer holding everything written to it.
