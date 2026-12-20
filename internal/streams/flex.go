@@ -3,7 +3,7 @@ package streams
 import (
 	"fmt"
 
-	"github.com/cplieger/go/jsonx"
+	"github.com/cplieger/go/jsonx/v2"
 )
 
 // FlexInt unmarshals a Plex JSON field that may arrive as a number or a

@@ -122,6 +122,42 @@ func TestOpenStartupKeysShutdownLogsNoError(t *testing.T) {
 // A key file failure logs sealed's error, its class and reason, beside the
 // setting the operator fixes, and no attribute of the records holds a part of
 // the path or the text of a refused line.
+// A key folder that group and others can enter is the operator's setup: the key
+// file is created in it, and the creation warns of the folder's reach with no part
+// of its path.
+// Not parallel: openKeys logs through the process-global default logger.
+func TestOpenKeysReportsAFolderOthersCanReach(t *testing.T) {
+	rec := capture.Default(t)
+	dir := t.TempDir()
+	keys := filepath.Join(dir, "dirmarker")
+	if err := os.Mkdir(keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Mkdir applies the umask, so widen the mode after it.
+	if err := os.Chmod(keys, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	kf, ok := openKeys(t.Context(), filepath.Join(keys, "filemarker"), dir)
+	if !ok {
+		t.Fatalf("openKeys() failed, want the key file created: %v", rec.Records())
+	}
+	t.Cleanup(func() { closeKeys(kf) })
+	const reachable = "filesafe: private directory is not shown owner-only"
+	if reach, found := rec.AttrValueExact(reachable, "reach"); !found || reach == "" {
+		t.Errorf("%s reach = %q (found %v), want the folder's reach: %v", reachable, reach, found, rec.Messages())
+	}
+	for _, r := range rec.Records() {
+		r.Attrs(func(a slog.Attr) bool {
+			for _, part := range []string{dir, "dirmarker", "filemarker"} {
+				if strings.Contains(a.Value.String(), part) {
+					t.Errorf("%s %s = %q carries %q", r.Message, a.Key, a.Value, part)
+				}
+			}
+			return true
+		})
+	}
+}
+
 // Not parallel: openKeys logs through the process-global default logger.
 func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
 	privateDir := func(t *testing.T, keys string) {
@@ -146,19 +182,6 @@ func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
 		want    string
 		absent  string
 	}{
-		{
-			name: "a folder open to group and others",
-			prepare: func(t *testing.T, keys string) {
-				t.Helper()
-				privateDir(t, keys)
-				// Mkdir applies the umask, so widen the mode after it.
-				if err := os.Chmod(keys, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			},
-			msg:  "keys.create.failed",
-			want: "sealed: key file not private: key directory: mode grants group or other access",
-		},
 		{
 			name: "a file where the folder belongs",
 			prepare: func(t *testing.T, keys string) {
