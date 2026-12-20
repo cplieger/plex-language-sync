@@ -138,11 +138,9 @@ func loadConfig() config {
 	return cfg
 }
 
-// loadSubtitleTier parses SUBTITLE_MATCH_TIER, warning and falling back to the
-// default on an unrecognized value, as UPDATE_LEVEL and UPDATE_STRATEGY do.
-// langtag.ParseTier answers TierNone for input it does not recognize, and the
-// library refuses TierNone ("no relationship") as a floor, so a typo degrades
-// to the documented default rather than to no matching at all.
+// loadSubtitleTier parses SUBTITLE_MATCH_TIER, falling back to the default
+// with a warning on an unrecognized value, since langtag refuses TierNone,
+// ParseTier's answer for unknown input, as a floor.
 func loadSubtitleTier() langtag.Tier {
 	raw := envx.String(envx.K("SUBTITLE_MATCH_TIER"))
 	if raw == "" {
@@ -212,10 +210,9 @@ func requireEnv(key envx.Key) masked.Secret {
 	return masked.NewSecret(v)
 }
 
-// loadKeyPath reads KEY_PATH, defaulting to a folder of its own inside
-// cacheDir, since sealed refuses a key file in a folder others can enter and
-// makes that folder at 0700. A relative path exits, naming the key and not the
-// value.
+// loadKeyPath reads KEY_PATH, defaulting to a key folder of its own inside
+// cacheDir, which sealed creates at 0700. A relative path exits, naming the
+// key and not the value.
 func loadKeyPath() string {
 	path := cmp.Or(envx.String(envx.K("KEY_PATH")), filepath.Join(cacheDir, "keys", "key"))
 	if !filepath.IsAbs(path) {

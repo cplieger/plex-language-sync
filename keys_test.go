@@ -119,9 +119,6 @@ func TestOpenStartupKeysShutdownLogsNoError(t *testing.T) {
 	}
 }
 
-// A key file failure logs sealed's error, its class and reason, beside the
-// setting the operator fixes, and no attribute of the records holds a part of
-// the path or the text of a refused line.
 // A key folder that group and others can enter is the operator's setup: the key
 // file is created in it, and the creation warns of the folder's reach with no part
 // of its path.

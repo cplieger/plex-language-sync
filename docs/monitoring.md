@@ -44,6 +44,7 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 
 - At start it logs `configuration loaded` with every setting except `ALLOWED_HOSTS` and the proxy variables, showing the server address, the token, `PLEX_CA_CERT_PATH`, `KEY_PATH` and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and each ignore list as its number of entries. Then come `connected to plex server` and `authenticated as admin user`.
 - On the first start it creates the key file at `KEY_PATH` and logs `keys.create.done`. Tokens in `tokens.json` that the key file cannot open, such as those of an older release, are dropped and fetched again from plex.tv. One `cache.tokens.dropped` line counts them as `old_format` and `unopenable`. A token sealed under a previous key is sealed again at start, and a save that fails then logs `cache.tokens.reseal_failed` at WARN.
+- When someone besides the container user can reach `/config` or a file the app writes there, or the app could not tell, the start logs `cache.path.reach_wide` once at WARN for each, with `code=data_reach_wide`, `path_kind` set to `folder` or `data`, and `grant`. The start goes on.
 - Each play that sets or changes a choice logs `play event detected`, and each new or updated episode logs `library scan event detected`.
 - A subtitle matched past the `other-region` tier logs `track language substituted` with the codes and the `match_tier`. Closer matches log `track language matched` at DEBUG.
 - The daily deep scan logs `scheduled deep analysis starting` and `deep analysis completed`. The second line carries `complete=true` when the pass covered its whole window, and `unknown_users` with the number of Plex users in the history that the app does not follow.
@@ -54,7 +55,7 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 - Once at start, and then 12 hours after each attempt ends, the app asks plex.tv for the shared users' tokens. A success logs `shared user tokens refreshed`, and a failure logs `failed to refresh shared user tokens` at WARN. The first success after failures logs `shared user token refresh recovered`, with how long refreshes failed as `duration`.
 - `LOG_LEVEL=debug` adds the reason each event was skipped and the detail of each track match.
 
-ERROR lines are kept for five failures that need you. A bad setting, a `/config` folder the app cannot write to, and a key file the app cannot open or create stop the start. The other two are a WebSocket connection that keeps failing to reconnect and a cache save that failed on shutdown.
+ERROR lines are kept for five failures that need you. A bad setting, a `/config` folder that is missing, not the container user's or not writable, and a key file the app cannot open or create stop the start. The other two are a WebSocket connection that keeps failing to reconnect and a cache save that failed on shutdown.
 
 The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `cache save on shutdown failed` and the `level=ERROR` lines. The deep scan and token refresh lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
 

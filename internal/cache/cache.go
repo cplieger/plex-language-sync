@@ -201,7 +201,7 @@ func (c *Cache) loadLocked(dir string) (migrate, reseal bool, err error) {
 	// Legacy baseline: sections whose split file is missing inherit from it.
 	legacyFound, legacyOK := false, false
 	var legacy cacheData
-	if found, lerr := loadJSONFile(filepath.Join(dir, legacyCacheFile), true, &legacy); found {
+	if found, lerr := loadJSONFile(filepath.Join(dir, legacyCacheFile), &legacy); found {
 		legacyFound = true
 		if lerr != nil {
 			slog.Warn("cache: legacy cache.json unreadable or corrupt; not used as migration baseline",
@@ -258,7 +258,7 @@ func (c *Cache) applyLegacyLocked(legacy *cacheData) {
 // count split-layout presence. Caller holds c.mu.
 func (c *Cache) overlayProfilesLocked(dir string, errs *[]error) int {
 	var pd profilesData
-	found, err := loadJSONFile(filepath.Join(dir, profilesFile), false, &pd)
+	found, err := loadJSONFile(filepath.Join(dir, profilesFile), &pd)
 	if !found {
 		if err != nil {
 			*errs = append(*errs, err)
@@ -286,7 +286,7 @@ func (c *Cache) overlayProfilesLocked(dir string, errs *[]error) int {
 // sealed. Caller holds c.mu.
 func (c *Cache) overlayTokensLocked(dir string, errs *[]error) int {
 	var td tokensData
-	found, err := loadJSONFile(filepath.Join(dir, tokensFile), true, &td)
+	found, err := loadJSONFile(filepath.Join(dir, tokensFile), &td)
 	if !found {
 		if err != nil {
 			*errs = append(*errs, err)
@@ -309,7 +309,7 @@ func (c *Cache) overlayTokensLocked(dir string, errs *[]error) int {
 // overlayStateLocked loads state.json over the baseline. Caller holds c.mu.
 func (c *Cache) overlayStateLocked(dir string, errs *[]error) int {
 	var sd stateData
-	found, err := loadJSONFile(filepath.Join(dir, stateFile), false, &sd)
+	found, err := loadJSONFile(filepath.Join(dir, stateFile), &sd)
 	if !found {
 		if err != nil {
 			*errs = append(*errs, err)
@@ -368,7 +368,7 @@ func (c *Cache) openTokensLocked() (reseal bool) {
 // none, since Load would start its section fresh.
 func HoldsSealedTokens(dir string) bool {
 	var td tokensData
-	if found, err := loadJSONFile(filepath.Join(dir, tokensFile), false, &td); !found || err != nil {
+	if found, err := loadJSONFile(filepath.Join(dir, tokensFile), &td); !found || err != nil {
 		return false
 	}
 	for _, val := range td.UserTokens {
@@ -381,20 +381,12 @@ func HoldsSealedTokens(dir string) bool {
 
 // loadJSONFile stats, bounded-reads, and unmarshals one cache file.
 // found=false means the file does not exist (fresh start for its section).
-// warnPerms enables the permissive-mode warning for secret-bearing files
-// (tokens.json and the legacy union file, which contains tokens).
-func loadJSONFile(path string, warnPerms bool, into any) (found bool, err error) {
-	info, statErr := os.Stat(path)
-	if statErr != nil {
+func loadJSONFile(path string, into any) (found bool, err error) {
+	if _, statErr := os.Stat(path); statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
 			return false, nil
 		}
 		return false, statErr
-	}
-	if warnPerms && info.Mode().Perm()&0o077 != 0 {
-		slog.Warn("cache file has permissive mode; user tokens may be "+
-			"readable by other host users",
-			"path", path, "mode", info.Mode().Perm().String())
 	}
 	// ReadBounded caps the read at maxCacheSize; an oversize file returns an
 	// error (that section starts fresh) rather than truncating. Unmarshal
@@ -416,8 +408,9 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// Save atomically writes the three split-layout files into dir at 0o600. All
-// three are encoded first under one lock, so they are one snapshot and an
+// Save replaces each of the three split-layout files in dir, an existing
+// folder, atomically and as cacheFileMode makes it. All three are encoded
+// first under one lock, so they are one snapshot and an
 // encode failure (such as sealing a token with no key) writes nothing; the
 // writes then run lock-free, so MarkProcessed never waits on an fsync. A
 // write failure is per file and the errors are joined. Each write is capped
@@ -443,8 +436,7 @@ func (c *Cache) Save(dir string) error {
 	for _, f := range files {
 		path := filepath.Join(dir, f.name)
 		res, werr := filesafe.WriteFile(context.Background(), path, f.data,
-			filesafe.WithMode(0o600), filesafe.WithMkdirMode(0o700),
-			filesafe.WithMaxBytes(maxCacheSize))
+			cacheFileMode, filesafe.WithMaxBytes(maxCacheSize))
 		if werr != nil {
 			// A non-nil error is unambiguously a real failure: the data did
 			// not reach its final path. Keep writing the other sections.
@@ -472,26 +464,68 @@ func (c *Cache) Save(dir string) error {
 // directory cannot be made to produce.
 var probeWritable = filesafe.ProbeWritable
 
-// CheckWritable proves dir accepts Save's writes, at Save's modes, so a
-// read-only, wrongly owned or mode-widening volume fails at startup instead
-// of at the first save. A probe whose bytes reached disk passes even when
-// only its close or unlink failed, since Save publishes by rename; that
-// failure is logged at Warn. The returned error wraps the probe's cause, so
-// errors.Is against filesafe.ErrModeNotStored or fs.ErrPermission works.
-func CheckWritable(ctx context.Context, dir string) error {
-	res, err := probeWritable(ctx, dir,
-		filesafe.WithMode(0o600), filesafe.WithMkdirMode(0o700))
+// cacheFileMode asks 0600 for each cache file and keeps what the folder passes
+// on: the folder is the operator's (security.md "Secrets", data forms).
+var cacheFileMode = filesafe.WithDataMode(0o600)
+
+// CheckDir refuses dir unless it is a folder of the app's own user in which a
+// file made as Save makes one can be created, written and synced, so a
+// missing, foreign or read-only volume fails at startup, not at the first
+// save. A failed close or unlink after that only warns, since Save publishes
+// by rename. Who else can reach the folder or that file only warns.
+func CheckDir(ctx context.Context, dir string) error {
+	reach, err := filesafe.CheckDataDir(dir)
+	if err != nil {
+		return err
+	}
+	warnReach("folder", reach)
+	res, err := probeWritable(ctx, dir, cacheFileMode)
 	if err != nil {
 		return err
 	}
 	if !res.Writable() {
-		return fmt.Errorf("%s: %s: %w", res.Dir, res.Phase, res.Err)
+		return res.Err
 	}
 	if !res.OK() {
 		slog.Warn("cache: directory accepts writes but the writability probe's cleanup failed",
 			"dir", res.Dir, "stage", res.Phase.String(), "leaked", res.Leaked, "error", res.Err)
 	}
+	warnReach("data", res.Reach)
 	return nil
+}
+
+// warnReach logs reach, filesafe's answer for the cache folder or a file in
+// it (pathKind), with the facts of health's data_reach_wide condition, since
+// the app has no condition surface; nil means only the owner can reach it.
+func warnReach(pathKind string, reach *filesafe.Reach) {
+	if reach == nil {
+		return
+	}
+	slog.Warn("cache.path.reach_wide", "code", "data_reach_wide", "id", "data_dir:"+pathKind,
+		"path_kind", pathKind, "grant", grantOf(*reach), "reach", reach.String())
+}
+
+// grantOf is data_reach_wide's grant for r: unproven, or the widest class r
+// names. Mode-bit classes appear only where no access list was decoded, so
+// the two families never mix.
+func grantOf(r filesafe.Reach) string {
+	p := r.Principals
+	switch {
+	case r.Kind == filesafe.ReachUnproven:
+		return "unproven"
+	case p&filesafe.PrincipalEveryone != 0:
+		return "acl_everyone"
+	case p&(filesafe.PrincipalNamedGroup|filesafe.PrincipalOwningGroup) != 0:
+		return "acl_group"
+	case p&filesafe.PrincipalNamedUser != 0:
+		return "acl_user"
+	case p&filesafe.PrincipalOtherBits != 0:
+		return "other"
+	case p&filesafe.PrincipalGroupBits != 0:
+		return "group"
+	default:
+		return "unproven"
+	}
 }
 
 // encodeAllForSave prunes stale entries, seals user tokens for the

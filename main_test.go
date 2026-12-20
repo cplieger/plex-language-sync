@@ -34,7 +34,6 @@ import (
 	"time"
 
 	"github.com/cplieger/go/envx/v3"
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
@@ -1328,12 +1327,6 @@ func TestResolvePlayEventUser_unresolvedSessionFailsClosed(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Unattributed-play-event severity (resolveStallCounter): a quiet Debug per
-// event and exactly one WARN per stall, so two expected, self-healing Plex
-// behaviours do not bury resolution failing across the board.
-// ---------------------------------------------------------------------------
-
 // captureLogs redirects the default logger at level for the test and returns
 // the buffer holding everything written to it.
 func captureLogs(t *testing.T, level slog.Level) *bytes.Buffer {
@@ -1815,31 +1808,49 @@ func TestIsFatalStartupErrorFollowsIsTransient(t *testing.T) {
 	}
 }
 
-func TestLogCacheUnwritable_namesTheRemedyForTheCause(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-		want string
-	}{
-		{
-			name: "mode_not_stored",
-			err:  fmt.Errorf("/config: create probe file: %w", filesafe.ErrModeNotStored),
-			want: `msg="cache directory cannot hold owner-only files;`,
-		},
-		{
-			name: "permission",
-			err:  fmt.Errorf("/config: create probe file: %w", os.ErrPermission),
-			want: `msg="cache directory is not writable; give the container user write access to it"`,
-		},
+func TestCheckCacheDirStopsOnAMissingFolder(t *testing.T) {
+	rec := capture.Default(t)
+	dir := filepath.Join(t.TempDir(), "config")
+	drained := false
+	if code, ok := checkCacheDir(t.Context(), dir, func() { drained = true }); code != 1 || ok || !drained {
+		t.Errorf("checkCacheDir(a missing folder) = code %d, ok %v, drained %v; want 1, false, true", code, ok, drained)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			buf := captureLogs(t, slog.LevelInfo)
-			logCacheUnwritable("/config", tc.err)
-			if got := buf.String(); !strings.Contains(got, tc.want) {
-				t.Errorf("logCacheUnwritable(%v) logged %q, want it to contain %q", tc.err, got, tc.want)
-			}
-		})
+	var errs []slog.Record
+	for _, r := range rec.Records() {
+		if r.Level == slog.LevelError {
+			errs = append(errs, r)
+		}
+	}
+	if len(errs) != 1 {
+		t.Fatalf("checkCacheDir(a missing folder) logged %d ERROR lines, want 1: %v", len(errs), rec.Messages())
+	}
+	if want := "cache directory is not writable; give the container user write access to it"; errs[0].Message != want {
+		t.Errorf("the ERROR line reads %q, want %q", errs[0].Message, want)
+	}
+	var cause string
+	errs[0].Attrs(func(a slog.Attr) bool {
+		if a.Key == "error" {
+			cause = a.Value.String()
+		}
+		return true
+	})
+	if !strings.Contains(cause, "no such file or directory") {
+		t.Errorf("the ERROR line's error = %q, want the missing folder's cause", cause)
+	}
+}
+
+// A shutdown signal before or during the check stops the start without an
+// ERROR, whatever the probe answered.
+func TestCheckCacheDirStopsOnShutdown(t *testing.T) {
+	rec := capture.Default(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	drained := false
+	if code, ok := checkCacheDir(ctx, t.TempDir(), func() { drained = true }); code != 0 || ok || !drained {
+		t.Errorf("checkCacheDir(a cancelled start) = code %d, ok %v, drained %v; want 0, false, true", code, ok, drained)
+	}
+	if n := rec.CountLevel(slog.LevelError, ""); n != 0 {
+		t.Errorf("a shutdown during the check logged %d ERROR lines: %v", n, rec.Messages())
 	}
 }
 
