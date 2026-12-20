@@ -26,7 +26,7 @@ func TestAppliedSurvivesSaveLoad(t *testing.T) {
 	}
 
 	loaded := New()
-	if err := loaded.Load(dir); err != nil {
+	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	got, ok := loaded.AppliedFor("alice", "1001")

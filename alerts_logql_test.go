@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +40,7 @@ func TestLogQLRules(t *testing.T) {
 		mgr.InitialRefreshWithRetry(t.Context(), sharedUsersTV(t, false), "machine-id", users.DefaultRefreshConfig())
 		stallResolution()
 		saveOnShutdown(func() {}, failingSave(t))
+		logCacheRefusal(&cache.FileError{Name: "state.json", Err: errors.New("not a JSON object")})
 	})
 	for _, line := range lines {
 		if alertrules.Matches(t, "alerts/logql.yaml", "PlexLanguageSyncErrorLog", line) && !strings.Contains(line, "level=ERROR") {
@@ -61,6 +63,20 @@ func TestLogQLRules(t *testing.T) {
 			"PlexLanguageSyncCacheSaveFailed":     "",
 		},
 	})
+}
+
+// The start's refusal of a cache file is one ERROR line the ErrorLog rule
+// selects. Not parallel: it swaps the process-global default logger.
+func TestErrorLogRuleSelectsTheCacheRefusal(t *testing.T) {
+	lines := renderLines(t, func() {
+		logCacheRefusal(&cache.FileError{Name: "state.json", Err: errors.New("not a JSON object")})
+	})
+	if len(lines) != 1 || !strings.Contains(lines[0], "cache.file.refused") {
+		t.Fatalf("the refusal wrote %q, want one cache.file.refused line", lines)
+	}
+	if !alertrules.Matches(t, "alerts/logql.yaml", "PlexLanguageSyncErrorLog", lines[0]) {
+		t.Errorf("PlexLanguageSyncErrorLog does not select the cache refusal: %s", lines[0])
+	}
 }
 
 // Each save path's failure line fires PlexLanguageSyncCacheSaveFailed, and a

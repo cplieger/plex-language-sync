@@ -73,7 +73,7 @@ func TestLoadProfilesV2(t *testing.T) {
 	}
 
 	c := New()
-	if err := c.Load(dir); err != nil {
+	if err := loadDir(t, c, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	assertIntentsMatch(t, c, want)
@@ -86,7 +86,7 @@ func TestLoadProfilesV2(t *testing.T) {
 		t.Fatalf("Save() error = %v", err)
 	}
 	reloaded := New()
-	if err := reloaded.Load(saved); err != nil {
+	if err := loadDir(t, reloaded, saved); err != nil {
 		t.Fatalf("Load() of the saved files error = %v", err)
 	}
 	assertIntentsMatch(t, reloaded, want)

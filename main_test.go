@@ -2035,7 +2035,7 @@ func TestLoadConfigProcess(t *testing.T) {
 var configEnvPrefixes = []string{
 	"PLEX_", "LOG_LEVEL=", "GORACE=", "UPDATE_LEVEL=", "UPDATE_STRATEGY=", "SUBTITLE_MATCH_TIER=",
 	"DEEP_SCAN_INTERVAL=", "TRIGGER_ON_PLAY=", "TRIGGER_ON_SCAN=", "LEARN_LANGUAGE_PROFILES=",
-	"HTTP_PROXY=", "HTTPS_PROXY=", "NO_PROXY=",
+	"HTTP_PROXY=", "HTTPS_PROXY=", "NO_PROXY=", "KEY_PATH=",
 }
 
 // runConfigChild runs TestLoadConfigProcess in a child whose environment is
