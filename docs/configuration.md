@@ -86,11 +86,13 @@ The app reads these once at start. A proxy needs a scheme, `http://` or `https:/
 
 `profiles.json`, `tokens.json` and `state.json` are each written to a temporary file first and then renamed, so a crash never leaves half of one. The app asks for 0600 on each of them and keeps the access entries the folder passes on. `/config` must be an existing folder that belongs to the container user. A missing mount, a link, a file or another user's folder stops the start with `cache directory cannot be used`, and so does a folder the container user cannot write to.
 
-Each cache file in it must be a regular file of the container user, not a link. One that is not stops the start with the same line, naming the file in `error`, and the app leaves it as it is. After a restore made as another user, give the files to the container user with `chown -R`, using its user and group ids. Move a named link or folder aside and restore the regular file in its place.
+Each cache file in it must load: a regular file of the container user, not a link, at most 50 MiB, and holding what its name says. One that does not stops the start with `cache.file.refused`, and the app leaves the file as it is. The line names the file in `file`, the reason in `error` and what to do in `fix`. A damaged file comes from a disk fault or a restore of the wrong file. Restore a damaged `profiles.json`, which holds what the app learned, from a backup, or move it out of `/config` to learn again. Delete a damaged `tokens.json` or `state.json`: the app fetches the tokens again from plex.tv and rebuilds the rest. After a restore made as another user, give the files to the container user with `chown -R`, using its user and group ids. Move a named link or folder aside and restore the regular file in its place.
 
-At start the app checks the folder and each cache file, and writes one test file there. For each that someone besides the container user can reach, or whose reach it could not tell, it logs a `cache.path.reach_wide` warning and goes on. It looks at start only, so a change to an access list shows at the next start.
+At start the app checks the folder, writes one test file there, then reads each cache file. For each that someone besides the container user can reach, or whose reach it could not tell, it logs a `cache.path.reach_wide` warning and goes on. It looks at start only, so a change to an access list shows at the next start.
 
-A damaged file resets only its own contents, and the others load normally. When an older `cache.json` is still there, that section comes from it instead. A single `cache.json` from an older layout is split into these files on the first start.
+A single `cache.json` from an older layout is split into these files on the first start. A split file that is missing takes its contents from a `cache.json` that loads. The app removes `cache.json` once it knows the split files are on disk. Until then it keeps it, logs `cache.legacy.kept` with the `reason`, and tries again at the next start.
+
+Stop the container before you restore or edit a cache file. The app reads them only at start, and while it runs, each save replaces `profiles.json`, `tokens.json` and `state.json`.
 
 ## The key file
 

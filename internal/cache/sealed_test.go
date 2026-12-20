@@ -1,8 +1,6 @@
 package cache
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -100,7 +98,7 @@ func TestCacheLoadDropsOldFormatTokens(t *testing.T) {
 
 	rec := capture.Default(t)
 	c := newSealed()
-	if err := c.Load(dir); err != nil {
+	if err := loadDir(t, c, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 
@@ -138,46 +136,16 @@ func TestCacheLoadDropsOldFormatTokens(t *testing.T) {
 // current key, so the previous key can be retired.
 func TestCacheLoadResealsTokensUnderTheNewKey(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	dir := t.TempDir()
-	kf, err := sealed.OpenKeyFile(ctx, filepath.Join(t.TempDir(), "keys", "key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = kf.Close() })
-	if err := kf.Create(ctx); err != nil {
-		t.Fatal(err)
-	}
-	s := kf.Sealer()
-
-	before := New()
-	before.SetSealer(s)
-	before.SetUserTokens(map[string]string{"2": "t2"})
-	if err := before.Save(dir); err != nil {
-		t.Fatalf("Save() error = %v", err)
-	}
-
-	// The hook reports nothing stale, so the rotation leaves tokens.json under
-	// the previous key for Load to find.
-	none := func(context.Context, sealed.ResealInput) (sealed.ResealPending, error) {
-		return sealed.ResealPending{}, nil
-	}
-	hook := sealed.ResealHook{
-		Pending: none,
-		Reseal:  func(context.Context, sealed.ResealInput) (int, error) { return 0, nil },
-	}
-	var stdout, stderr bytes.Buffer
-	in := sealed.RotateInput{KeyFile: kf, Hooks: map[string]sealed.ResealHook{"plex-language-sync.tokens": hook}}
-	if code := sealed.RunRotateKey(ctx, in, nil, &stdout, &stderr); code != 0 {
-		t.Fatalf("RunRotateKey() = %d, stderr %s", code, stderr.String())
-	}
-	if _, current, err := s.OpenAtRest(tokenPurpose, readTokens(t, dir)["2"]); err != nil || current {
+	s, stored := previousKeyToken(t)
+	if _, current, err := s.OpenAtRest(tokenPurpose, stored); err != nil || current {
 		t.Fatalf("before Load, the stored token opens current=%v, err=%v; want the previous key", current, err)
 	}
+	dir := t.TempDir()
+	writeTokens(t, dir, map[string]string{"2": stored})
 
 	after := New()
 	after.SetSealer(s)
-	if err := after.Load(dir); err != nil {
+	if err := loadDir(t, after, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	if got := after.UserTokens()["2"]; got != "t2" {
@@ -189,7 +157,7 @@ func TestCacheLoadResealsTokensUnderTheNewKey(t *testing.T) {
 	}
 }
 
-func TestHoldsSealedTokens(t *testing.T) {
+func TestSnapshotHoldsSealedTokens(t *testing.T) {
 	t.Parallel()
 	sealedTok, err := testSealer.SealAtRest(tokenPurpose, []byte("t"))
 	if err != nil {
@@ -213,9 +181,30 @@ func TestHoldsSealedTokens(t *testing.T) {
 			if tc.write {
 				writeTokens(t, dir, tc.tokens)
 			}
-			if got := HoldsSealedTokens(dir); got != tc.want {
+			snap, err := Inspect(t.Context(), dir)
+			if err != nil {
+				t.Fatalf("Inspect() = %v", err)
+			}
+			defer snap.Close()
+			if got := snap.HoldsSealedTokens(); got != tc.want {
 				t.Errorf("HoldsSealedTokens() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A legacy cache.json never holds a token sealed under a key file, so its
+// plaintext tokens make no outage of a missing key.
+func TestSnapshotHoldsSealedTokensReadsOnlyTokensJSON(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	legacyWrite(t, dir, cacheData{UserTokens: map[string]string{"2": "plain-tok"}})
+	snap, err := Inspect(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("Inspect() = %v", err)
+	}
+	defer snap.Close()
+	if snap.HoldsSealedTokens() {
+		t.Error("HoldsSealedTokens() = true for a legacy file's plaintext token, want false")
 	}
 }

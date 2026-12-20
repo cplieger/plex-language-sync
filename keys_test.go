@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/go/slogx/capture"
+	"github.com/cplieger/plex-language-sync/internal/cache"
 )
 
 // writeTokensFile writes a tokens.json holding tokens as stored values.
@@ -25,15 +28,21 @@ func writeTokensFile(t *testing.T, dir string, tokens map[string]string) {
 	}
 }
 
-// Not parallel: openKeys logs through the process-global default logger.
-func TestOpenKeys(t *testing.T) {
+// With no key file the start decides from the cache it read: sealed tokens in
+// tokens.json are an outage, a refused cache file stops the start, and
+// anything else is a first start that creates the key. Neither stop creates a
+// key or changes a cache file.
+// Not parallel: openKeysAndCache logs through the process-global default logger.
+func TestOpenKeysAndCacheWithNoKey(t *testing.T) {
 	sealedTok, err := sealed.NewEphemeral().SealAtRest("plex-language-sync.user-token", []byte("t"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
 		tokens     map[string]string
+		files      map[string]string
 		name       string
+		wantLog    string
 		wantOK     bool
 		wantCreate bool
 	}{
@@ -43,8 +52,24 @@ func TestOpenKeys(t *testing.T) {
 			tokens: map[string]string{"1": "enc:AAAA"}, wantOK: true, wantCreate: true,
 		},
 		{
-			name:   "sealed tokens with no key file is an outage",
-			tokens: map[string]string{"1": sealedTok},
+			name:   "a legacy cache.json's plaintext tokens are a first start",
+			files:  map[string]string{"cache.json": `{"processed_episodes":{},"language_profiles":{},"user_tokens":{"1":"plain"}}`},
+			wantOK: true, wantCreate: true,
+		},
+		{
+			name:    "sealed tokens with no key file is an outage",
+			tokens:  map[string]string{"1": sealedTok},
+			wantLog: "keys.open.missing",
+		},
+		{
+			name:    "a damaged tokens.json stops the start",
+			files:   map[string]string{"tokens.json": "{not json"},
+			wantLog: "cache.file.refused",
+		},
+		{
+			name:    "a damaged profiles.json beside a migration it would owe stops the start",
+			files:   map[string]string{"cache.json": `{"processed_episodes":{},"language_profiles":{"1":{"jpn":"eng"}},"user_tokens":null}`, "profiles.json": "{not json"},
+			wantLog: "cache.file.refused",
 		},
 	}
 	for _, tc := range cases {
@@ -54,65 +79,220 @@ func TestOpenKeys(t *testing.T) {
 			if tc.tokens != nil {
 				writeTokensFile(t, dir, tc.tokens)
 			}
+			for name, content := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := cacheFiles(t, dir)
 			path := filepath.Join(dir, "keys", "key")
 
-			kf, ok := openKeys(t.Context(), path, dir)
+			kf, snap, ok := openKeysAndCache(t.Context(), path, dir)
 			if ok {
-				t.Cleanup(func() { closeKeys(kf) })
+				t.Cleanup(func() { snap.Close(); closeKeys(kf) })
 			}
 			if ok != tc.wantOK {
-				t.Fatalf("openKeys() ok = %v, want %v: %v", ok, tc.wantOK, rec.Records())
+				t.Fatalf("openKeysAndCache() ok = %v, want %v: %v", ok, tc.wantOK, rec.Records())
 			}
 			_, statErr := os.Stat(path)
 			if created := statErr == nil; created != tc.wantCreate {
 				t.Errorf("key file created = %v, want %v", created, tc.wantCreate)
 			}
 			if tc.wantOK && kf.Sealer().KeyIDs().Current == "" {
-				t.Error("openKeys() returned a key file holding no key")
+				t.Error("openKeysAndCache() returned a key file holding no key")
 			}
-			if !tc.wantOK && rec.CountExact("keys.open.missing") != 1 {
-				t.Errorf("logged %v, want keys.open.missing once", rec.Messages())
+			if tc.wantOK {
+				return
+			}
+			if n := rec.CountLevel(slog.LevelError, ""); n != 1 || rec.CountExact(tc.wantLog) != 1 {
+				t.Errorf("logged %v, want one ERROR, %s", rec.Messages(), tc.wantLog)
+			}
+			if after := cacheFiles(t, dir); !maps.Equal(after, before) {
+				t.Errorf("the stopped start changed the cache files: %v, want %v", after, before)
 			}
 		})
 	}
 }
 
-// Not parallel: openKeys logs through the process-global default logger.
+// cacheFiles reads every file directly in dir, by name.
+func cacheFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[e.Name()] = string(raw)
+	}
+	return files
+}
+
+// A refused cache file stops the start with one ERROR that names the file and
+// its remedy, never the folder's path. Not parallel: openKeysAndCache logs
+// through the process-global default logger.
+func TestOpenKeysAndCacheNamesTheRefusedFileAndItsFix(t *testing.T) {
+	rec := capture.Default(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := openKeysAndCache(t.Context(), filepath.Join(dir, "keys", "key"), dir); ok {
+		t.Fatal("openKeysAndCache() accepted a state.json holding null")
+	}
+	for key, want := range map[capture.AttrName]string{
+		"file": "state.json",
+		"fix":  "stop the container, then delete state.json: it only records which episodes were handled lately",
+	} {
+		if got, _ := rec.AttrValueExact("cache.file.refused", key); got != want {
+			t.Errorf("cache.file.refused %s = %q, want %q", key, got, want)
+		}
+	}
+	if got, _ := rec.AttrValueExact("cache.file.refused", "error"); got == "" || strings.Contains(got, dir) {
+		t.Errorf("cache.file.refused error = %q, want the cause without the folder's path", got)
+	}
+}
+
+// The cache is read under the key file's lease, so a start that waits for a
+// stopping container reads what that container saved last. Not parallel: it
+// swaps the key file seam and the default logger.
+func TestOpenKeysAndCacheReadsAfterTheLease(t *testing.T) {
+	capture.Default(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "keys", "key")
+	old, first, ok := openKeysAndCache(t.Context(), path, dir)
+	if !ok {
+		t.Fatal("the first start failed")
+	}
+	first.Close()
+	writeProfiles := func(lang string) {
+		t.Helper()
+		raw := `{"language_profiles":{"1":{"jpn":"` + lang + `"}}}`
+		tmp := filepath.Join(dir, "profiles.tmp")
+		if err := os.WriteFile(tmp, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, "profiles.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeProfiles("before-stop")
+
+	waiting := make(chan struct{})
+	prev := openKeyFileAt
+	t.Cleanup(func() { openKeyFileAt = prev })
+	openKeyFileAt = func(ctx context.Context, p string, opts ...sealed.KeyFileOption) (*sealed.KeyFile, error) {
+		close(waiting)
+		return prev(ctx, p, opts...)
+	}
+	type result struct {
+		kf   *sealed.KeyFile
+		snap *cache.Snapshot
+		ok   bool
+	}
+	done := make(chan result, 1)
+	go func() {
+		kf, snap, ok := openKeysAndCache(t.Context(), path, dir)
+		done <- result{kf, snap, ok}
+	}()
+	<-waiting
+	// The stopping container's shutdown save, then its close.
+	writeProfiles("saved-at-stop")
+	closeKeys(old)
+
+	r := <-done
+	if !r.ok {
+		t.Fatal("the next start failed")
+	}
+	defer closeKeys(r.kf)
+	c := cache.New()
+	c.SetSealer(r.kf.Sealer())
+	c.Load(r.snap)
+	if got, _ := c.SubtitleLangForAudio("1", "jpn"); got != "saved-at-stop" {
+		t.Errorf("the next start loaded the profile %q, want the one saved before the lease was released", got)
+	}
+}
+
+// A lease that is never released stops the start with keys.open.failed, and
+// the cache is neither read nor changed. Not parallel: it shortens the wait
+// and swaps the default logger.
+func TestOpenKeysAndCacheStopsWhenTheLeaseNeverFrees(t *testing.T) {
+	rec := capture.Default(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "keys", "key")
+	holder, first, ok := openKeysAndCache(t.Context(), path, dir)
+	if !ok {
+		t.Fatal("the first start failed")
+	}
+	first.Close()
+	defer closeKeys(holder)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := cacheFiles(t, dir)
+	prev := keyFileWait
+	keyFileWait = 200 * time.Millisecond
+	t.Cleanup(func() { keyFileWait = prev })
+
+	if _, _, ok := openKeysAndCache(t.Context(), path, dir); ok {
+		t.Fatal("a second start succeeded while the first holds the key file")
+	}
+	if n := rec.CountExact("keys.open.failed"); n != 1 {
+		t.Errorf("logged %v, want keys.open.failed once", rec.Messages())
+	}
+	if n := rec.CountExact("cache.file.refused"); n != 0 {
+		t.Errorf("the start read the cache without the lease: %v", rec.Messages())
+	}
+	if after := cacheFiles(t, dir); !maps.Equal(after, before) {
+		t.Errorf("the stopped start changed the cache files: %v, want %v", after, before)
+	}
+}
+
+// Not parallel: openKeysAndCache logs through the process-global default logger.
 func TestOpenKeysReopensTheSameKey(t *testing.T) {
 	capture.Default(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "keys", "key")
 
-	first, ok := openKeys(t.Context(), path, dir)
+	first, snap, ok := openKeysAndCache(t.Context(), path, dir)
 	if !ok {
-		t.Fatal("first openKeys() failed")
+		t.Fatal("first openKeysAndCache() failed")
 	}
+	snap.Close()
 	v, err := first.Sealer().SealAtRest("p", []byte("t"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	closeKeys(first)
 
-	again, ok := openKeys(t.Context(), path, dir)
+	again, snap, ok := openKeysAndCache(t.Context(), path, dir)
 	if !ok {
-		t.Fatal("second openKeys() failed")
+		t.Fatal("second openKeysAndCache() failed")
 	}
+	snap.Close()
 	defer closeKeys(again)
 	if _, _, err := again.Sealer().OpenAtRest("p", v); err != nil {
 		t.Errorf("the reopened key file does not open what the first sealed: %v", err)
 	}
 }
 
-// Not parallel: openKeys logs through the process-global default logger.
-func TestOpenStartupKeysShutdownLogsNoError(t *testing.T) {
+// Not parallel: openStartupState logs through the process-global default logger.
+func TestOpenStartupStateShutdownLogsNoError(t *testing.T) {
 	rec := capture.Default(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	drained := false
 
-	_, code, ok := openStartupKeys(ctx, filepath.Join(t.TempDir(), "keys", "key"), func() { drained = true })
+	_, _, code, ok := openStartupState(ctx, filepath.Join(t.TempDir(), "keys", "key"), func() { drained = true })
 	if ok || code != 0 || !drained {
-		t.Fatalf("openStartupKeys(cancelled) = code %d, ok %v, drained %v; want 0, false, true", code, ok, drained)
+		t.Fatalf("openStartupState(cancelled) = code %d, ok %v, drained %v; want 0, false, true", code, ok, drained)
 	}
 	if n := rec.CountLevel(slog.LevelError, ""); n != 0 {
 		t.Errorf("a shutdown during the open logged %d ERROR lines: %v", n, rec.Messages())
@@ -122,7 +302,7 @@ func TestOpenStartupKeysShutdownLogsNoError(t *testing.T) {
 // A key folder that group and others can enter is the operator's setup: the key
 // file is created in it, and the creation warns of the folder's reach with no part
 // of its path.
-// Not parallel: openKeys logs through the process-global default logger.
+// Not parallel: openKeysAndCache logs through the process-global default logger.
 func TestOpenKeysReportsAFolderOthersCanReach(t *testing.T) {
 	rec := capture.Default(t)
 	dir := t.TempDir()
@@ -134,11 +314,11 @@ func TestOpenKeysReportsAFolderOthersCanReach(t *testing.T) {
 	if err := os.Chmod(keys, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	kf, ok := openKeys(t.Context(), filepath.Join(keys, "filemarker"), dir)
+	kf, snap, ok := openKeysAndCache(t.Context(), filepath.Join(keys, "filemarker"), dir)
 	if !ok {
-		t.Fatalf("openKeys() failed, want the key file created: %v", rec.Records())
+		t.Fatalf("openKeysAndCache() failed, want the key file created: %v", rec.Records())
 	}
-	t.Cleanup(func() { closeKeys(kf) })
+	t.Cleanup(func() { snap.Close(); closeKeys(kf) })
 	if _, err := os.Stat(filepath.Join(keys, "filemarker")); err != nil {
 		t.Errorf("the key file is not on disk: %v", err)
 	}
@@ -163,7 +343,7 @@ func TestOpenKeysReportsAFolderOthersCanReach(t *testing.T) {
 	}
 }
 
-// Not parallel: openKeys logs through the process-global default logger.
+// Not parallel: openKeysAndCache logs through the process-global default logger.
 func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
 	privateDir := func(t *testing.T, keys string) {
 		t.Helper()
@@ -226,10 +406,11 @@ func TestOpenKeysLogsTheSealedErrorWithoutThePath(t *testing.T) {
 			keys := filepath.Join(dir, "dirmarker")
 			tc.prepare(t, keys)
 
-			kf, ok := openKeys(t.Context(), filepath.Join(keys, "filemarker"), dir)
+			kf, snap, ok := openKeysAndCache(t.Context(), filepath.Join(keys, "filemarker"), dir)
 			if ok {
+				snap.Close()
 				closeKeys(kf)
-				t.Fatal("openKeys() succeeded, want a failure")
+				t.Fatal("openKeysAndCache() succeeded, want a failure")
 			}
 			text, found := rec.AttrValueExact(tc.msg, "error")
 			if !found {

@@ -140,26 +140,24 @@ func run() int {
 		return 1
 	}
 
-	// Cache — load persistent state, or start fresh on error. The key file
-	// opens user tokens offline on restart. Neither needs a Plex answer, so
-	// both open before the connect loop and /readyz never waits on Plex.
+	// The key file opens user tokens offline on restart, and the cache loads
+	// under its lease. Neither needs a Plex answer, so both open before the
+	// connect loop and /readyz never waits on Plex.
 	c := cache.New()
 	persist := &persister{cache: c, dir: cacheDir, metrics: metrics}
-	keys, code, ok := openStartupKeys(ctx, cfg.keyPath, live.drain)
+	keys, snap, code, ok := openStartupState(ctx, cfg.keyPath, live.drain)
 	if !ok {
 		return code
 	}
 	// Deferred first, so it runs after the shutdown save that seals with it.
 	defer closeKeys(keys)
 	c.SetSealer(keys.Sealer())
-	if err = c.Load(cacheDir); err != nil {
-		slog.Warn("cache load incomplete, affected sections starting fresh", "error", err)
-	}
+	c.Load(snap)
 	// Reap any temp orphaned by an interrupted Save so they don't accumulate
 	// on the persistent /config volume. Best-effort: a cleanup failure is
 	// non-fatal at startup, so log at Warn and continue.
 	if _, err = filesafe.CleanupStaleTemps(ctx, cacheDir, time.Hour); err != nil {
-		slog.Warn("stale temp cleanup failed", "path", cacheDir, "error", err)
+		slog.Warn("stale temp cleanup failed", "error", filesafe.ReduceOSError(err))
 	}
 
 	live.ready()
@@ -190,7 +188,7 @@ func run() int {
 	// retries on a plex.tv outage (DefaultRefreshConfig), keeps that outage
 	// from failing a probe that a restart cannot fix.
 	live.start()
-	defer saveOnShutdown(live.drain, persist.save)
+	defer saveOnShutdown(live.drain, persist.final)
 
 	// Synchronous initial refresh with bounded exponential backoff. See
 	// internal/users/refresh.go for the retry semantics.
@@ -348,14 +346,35 @@ func serveOps(ctx context.Context, ops *httpserver.Ops) (done <-chan struct{}) {
 }
 
 // persister is the runtime save path, used by the deep scan and at shutdown,
-// so each of those failed saves is counted.
+// so each of those failed saves is counted. Once the shutdown save begins it
+// admits no other, so a deep scan that outlasts the drain cannot write after
+// it, and the key file's lease, closed after it, covers every admitted write.
 type persister struct {
 	cache   *cache.Cache
 	metrics *obs.Metrics
 	dir     string
+	mu      sync.Mutex
+	closed  bool
 }
 
 func (p *persister) save() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	return p.saveLocked()
+}
+
+// final is the shutdown save.
+func (p *persister) final() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	return p.saveLocked()
+}
+
+func (p *persister) saveLocked() error {
 	err := p.cache.Save(p.dir)
 	if err != nil {
 		p.metrics.CacheSaveFailed()
@@ -370,8 +389,7 @@ func (p *persister) save() error {
 func saveOnShutdown(drain func(), save func() error) {
 	drain()
 	if err := save(); err != nil {
-		slog.Error("cache save on shutdown failed, profiles may be lost",
-			"path", cacheDir, "error", err)
+		slog.Error("cache save on shutdown failed, profiles may be lost", "error", err)
 	}
 }
 
@@ -388,10 +406,9 @@ func syncerConfig(cfg *config, policy *ignore.Policy) tracksync.Config {
 	}
 }
 
-// checkCacheDir runs check, cache.CheckDir in the app, on dir; when startup
-// may not continue it calls drain and code is the exit code. A check that
-// passed during a shutdown still stops the start, so the app never starts
-// its loops after a stop signal.
+// checkCacheDir reports whether startup may continue past check, cache.CheckDir
+// in the app; when it may not, it calls drain and code is the exit code. A stop
+// that arrives while the check passes stops the start here too.
 func checkCacheDir(ctx context.Context, dir string, check func(context.Context, string) error, drain func()) (code int, ok bool) {
 	err := check(ctx, dir)
 	if err == nil && ctx.Err() == nil {
@@ -406,19 +423,19 @@ func checkCacheDir(ctx context.Context, dir string, check func(context.Context, 
 	return 1, false
 }
 
-// openStartupKeys opens the key file at path for the cache in cacheDir and
-// reports whether startup may continue; when it may not, it calls drain and
-// code is the exit code.
-func openStartupKeys(ctx context.Context, path string, drain func()) (kf *sealed.KeyFile, code int, ok bool) {
-	if kf, ok = openKeys(ctx, path, cacheDir); ok {
-		return kf, 0, true
+// openStartupState opens the key file at path and reads the cache in cacheDir,
+// and reports whether startup may continue; when it may not, it calls drain
+// and code is the exit code.
+func openStartupState(ctx context.Context, path string, drain func()) (kf *sealed.KeyFile, snap *cache.Snapshot, code int, ok bool) {
+	if kf, snap, ok = openKeysAndCache(ctx, path, cacheDir); ok {
+		return kf, snap, 0, true
 	}
 	drain()
 	if ctx.Err() != nil {
 		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
-		return nil, 0, false
+		return nil, nil, 0, false
 	}
-	return nil, 1, false
+	return nil, nil, 1, false
 }
 
 // waitForBackgroundLoops blocks until the user-token-refresh and scheduler

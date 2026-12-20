@@ -38,7 +38,7 @@ func TestCacheLoadFreshDirIsNil(t *testing.T) {
 	t.Parallel()
 	var c Cache
 	// Empty temp dir — Load returns nil and initializes the maps.
-	if err := c.Load(t.TempDir()); err != nil {
+	if err := loadDir(t, &c, t.TempDir()); err != nil {
 		t.Errorf("Load() on fresh dir = %v, want nil", err)
 	}
 	if c.data.ProcessedEpisodes == nil {
@@ -76,7 +76,7 @@ func TestCacheSaveLoadRoundTrip(t *testing.T) {
 		}
 	}
 	loaded := newSealed()
-	if err := loaded.Load(dir); err != nil {
+	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	if loaded.data.LanguageProfiles["1"]["jpn"] != "eng" {
@@ -107,7 +107,7 @@ func TestCacheLoadIgnoresRetiredMarkerKey(t *testing.T) {
 	}
 
 	c := newSealed()
-	if err := c.Load(dir); err != nil {
+	if err := loadDir(t, c, dir); err != nil {
 		t.Errorf("Load() with a retired key in state.json = %v, want nil", err)
 	}
 	if len(c.data.ProcessedEpisodes) != 1 {
@@ -129,7 +129,7 @@ func TestLoadStateWithoutApplied(t *testing.T) {
 	}
 
 	c := newSealed()
-	if err := c.Load(dir); err != nil {
+	if err := loadDir(t, c, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	want := map[string]int64{
@@ -245,7 +245,7 @@ func TestCheckDir_rejectsASymlinkedFolder(t *testing.T) {
 	base := t.TempDir()
 	link := filepath.Join(base, "config")
 	if err := os.Symlink(t.TempDir(), link); err != nil {
-		t.Skipf("symlink: %v", err)
+		t.Fatalf("symlink: %v", err)
 	}
 	if err := CheckDir(t.Context(), link); !errors.Is(err, filesafe.ErrSymlinkTarget) {
 		t.Errorf("CheckDir(a symlink) = %v, want an error matching filesafe.ErrSymlinkTarget", err)
@@ -313,103 +313,13 @@ func checkProfilesFile(answer func() (*filesafe.Reach, error)) func(*os.File) (*
 	}
 }
 
-func TestFileExistsCountsOnlyARegularFile(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	regular := filepath.Join(dir, "regular.json")
-	if err := os.WriteFile(regular, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(dir, "link.json")
-	if err := os.Symlink("regular.json", link); err != nil {
-		t.Skipf("symlink: %v", err)
-	}
-	for path, want := range map[string]bool{regular: true, link: false, dir: false, filepath.Join(dir, "missing.json"): false} {
-		if got := fileExists(path); got != want {
-			t.Errorf("fileExists(%s) = %v, want %v", filepath.Base(path), got, want)
-		}
-	}
-}
-
-func TestCacheLoadRefusesALinkedFile(t *testing.T) {
-	t.Parallel()
-	dir := savedWithAProfile(t)
-	if err := os.Rename(filepath.Join(dir, profilesFile), filepath.Join(dir, "elsewhere.json")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("elsewhere.json", filepath.Join(dir, profilesFile)); err != nil {
-		t.Skipf("symlink: %v", err)
-	}
-	c := newSealed()
-	if err := c.Load(dir); !errors.Is(err, filesafe.ErrSymlinkTarget) || !strings.Contains(err.Error(), profilesFile) {
-		t.Errorf("Load() with a linked %s = %v, want its name and filesafe.ErrSymlinkTarget", profilesFile, err)
-	}
-	if len(c.data.LanguageProfiles) != 0 {
-		t.Errorf("Load() read the profiles through the link: %v", c.data.LanguageProfiles)
-	}
-	if _, ok := c.data.ProcessedEpisodes["ep"]; !ok {
-		t.Errorf("Load() lost state.json beside the refused file: %v", c.data.ProcessedEpisodes)
-	}
-}
-
-// A wrong cache file stops the start and is left as it is, so the next save
-// cannot replace data an operator restored under another owner.
-func TestCheckDir_refusesACacheFileAnotherUserOwnsAndKeepsIt(t *testing.T) {
-	dir := savedWithAProfile(t)
-	before, err := os.ReadFile(filepath.Join(dir, profilesFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stubSeam(t, &checkDataFile, checkProfilesFile(func() (*filesafe.Reach, error) {
-		return nil, filesafe.ErrNotOwned
-	}))
-	probed := false
-	stubSeam(t, &probeWritable, func(context.Context, string, ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
-		probed = true
-		return filesafe.ProbeResult{}, nil
-	})
-	if err := CheckDir(t.Context(), dir); !errors.Is(err, filesafe.ErrNotOwned) || !strings.Contains(err.Error(), profilesFile) {
-		t.Errorf("CheckDir with another user's %s = %v, want its name and filesafe.ErrNotOwned", profilesFile, err)
-	}
-	if probed {
-		t.Error("CheckDir went on to the probe past a refused cache file")
-	}
-	if after, err := os.ReadFile(filepath.Join(dir, profilesFile)); err != nil || !bytes.Equal(after, before) {
-		t.Errorf("the refused %s changed: %v", profilesFile, err)
-	}
-}
-
-func TestCheckDir_refusesEachWrongCacheFile(t *testing.T) {
-	for _, name := range []string{legacyCacheFile, profilesFile, tokensFile, stateFile} {
-		t.Run(name+" another user's", func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			stubSeam(t, &checkDataFile, func(f *os.File) (*filesafe.Reach, error) {
-				if filepath.Base(f.Name()) == name {
-					return nil, filesafe.ErrNotOwned
-				}
-				return nil, nil
-			})
-			if err := CheckDir(t.Context(), dir); !errors.Is(err, filesafe.ErrNotOwned) || !strings.Contains(err.Error(), name) {
-				t.Errorf("CheckDir with another user's %s = %v, want its name and filesafe.ErrNotOwned", name, err)
-			}
-		})
-		t.Run(name+" a directory", func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := CheckDir(t.Context(), dir); !errors.Is(err, filesafe.ErrNotRegular) || !strings.Contains(err.Error(), name) {
-				t.Errorf("CheckDir with a directory at %s = %v, want its name and filesafe.ErrNotRegular", name, err)
-			}
-		})
-	}
-}
-
+// A reachable cache file warns once across the whole start: the folder check
+// reads no cache file, the inspection warns, and the preflight and the load
+// read only the snapshot. Not parallel: it stubs the seams and swaps the
+// default logger.
 func TestReachableTokensWarnOnceAcrossTheStart(t *testing.T) {
 	dir := savedWithAProfile(t)
+	writeTokens(t, dir, map[string]string{"1": "enc:AAAA"})
 	wide := filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOtherBits}
 	stubSeam(t, &checkDataFile, func(f *os.File) (*filesafe.Reach, error) {
 		if filepath.Base(f.Name()) == tokensFile {
@@ -423,53 +333,35 @@ func TestReachableTokensWarnOnceAcrossTheStart(t *testing.T) {
 	if err := CheckDir(t.Context(), dir); err != nil {
 		t.Fatalf("CheckDir = %v", err)
 	}
-	_ = HoldsSealedTokens(dir)
-	if err := newSealed().Load(dir); err != nil {
-		t.Fatalf("Load = %v", err)
+	if n := rec.CountExact(reachWide); n != 0 {
+		t.Fatalf("CheckDir logged %d %s lines, want none: it reads no cache file: %v", n, reachWide, rec.Messages())
 	}
+	snap, err := Inspect(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("Inspect = %v", err)
+	}
+	if n := rec.CountExact(reachWide); n != 1 {
+		t.Fatalf("Inspect logged %d %s lines for a reachable %s, want 1: %v", n, reachWide, tokensFile, rec.Messages())
+	}
+	if snap.HoldsSealedTokens() {
+		t.Error("HoldsSealedTokens() = true for an old-format token only, want false")
+	}
+	newSealed().Load(snap)
 	if n := rec.CountExact(reachWide); n != 1 {
 		t.Errorf("the start logged %d %s lines for a reachable %s, want 1: %v", n, reachWide, tokensFile, rec.Messages())
 	}
 }
 
-func TestCacheLoadRefusesAFileAnotherUserOwns(t *testing.T) {
-	dir := savedWithAProfile(t)
-	stubSeam(t, &checkDataFile, checkProfilesFile(func() (*filesafe.Reach, error) {
-		return nil, filesafe.ErrNotOwned
-	}))
-	c := newSealed()
-	if err := c.Load(dir); !errors.Is(err, filesafe.ErrNotOwned) || !strings.Contains(err.Error(), profilesFile) {
-		t.Errorf("Load() with another user's %s = %v, want its name and filesafe.ErrNotOwned", profilesFile, err)
-	}
-	if len(c.data.LanguageProfiles) != 0 {
-		t.Errorf("Load() read another user's profiles: %v", c.data.LanguageProfiles)
-	}
-}
-
-func TestCheckDir_refusesALinkedCacheFile(t *testing.T) {
-	t.Parallel()
-	dir := savedWithAProfile(t)
-	if err := os.Rename(filepath.Join(dir, stateFile), filepath.Join(dir, "elsewhere.json")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("elsewhere.json", filepath.Join(dir, stateFile)); err != nil {
-		t.Skipf("symlink: %v", err)
-	}
-	if err := CheckDir(t.Context(), dir); !errors.Is(err, filesafe.ErrSymlinkTarget) || !strings.Contains(err.Error(), stateFile) {
-		t.Errorf("CheckDir with a linked %s = %v, want its name and filesafe.ErrSymlinkTarget", stateFile, err)
-	}
-}
-
-func TestCheckDir_warnsOfAReachableCacheFile(t *testing.T) {
+func TestInspect_warnsOfAReachableCacheFile(t *testing.T) {
 	dir := savedWithAProfile(t)
 	wide := filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOtherBits}
 	stubSeam(t, &checkDataFile, checkProfilesFile(func() (*filesafe.Reach, error) { return &wide, nil }))
-	stubProbe(t, filesafe.ProbeResult{Dir: dir})
-	stubSeam(t, &checkDataDir, func(string) (*filesafe.Reach, error) { return nil, nil })
 	rec := capture.Default(t)
-	if err := CheckDir(t.Context(), dir); err != nil {
-		t.Fatalf("CheckDir with a reachable %s = %v, want nil", profilesFile, err)
+	snap, err := Inspect(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("Inspect with a reachable %s = %v, want nil", profilesFile, err)
 	}
+	snap.Close()
 	var lines []map[string]string
 	for _, r := range rec.Records() {
 		if r.Message != reachWide {
@@ -483,7 +375,7 @@ func TestCheckDir_warnsOfAReachableCacheFile(t *testing.T) {
 		lines = append(lines, attrs)
 	}
 	if len(lines) != 1 {
-		t.Fatalf("Load() logged %d %s lines, want 1: %v", len(lines), reachWide, rec.Messages())
+		t.Fatalf("Inspect logged %d %s lines, want 1: %v", len(lines), reachWide, rec.Messages())
 	}
 	for key, want := range map[string]string{
 		"level": "WARN", "code": "data_reach_wide", "id": "data_dir:data", "path_kind": "data",
@@ -685,72 +577,11 @@ func TestCacheSaveRejectsOverCapSection(t *testing.T) {
 	// The previous profiles.json is untouched: filesafe rejects over-cap
 	// content before the temp file ever replaces the target.
 	loaded := newSealed()
-	if err := loaded.Load(dir); err != nil {
+	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() after failed Save error = %v", err)
 	}
 	if got := loaded.data.LanguageProfiles["1"]["jpn"]; got != "eng" {
 		t.Errorf("LanguageProfiles[1][jpn] after failed Save = %q, want eng (previous file intact)", got)
-	}
-}
-
-// --- Per-section corruption isolation (the split layout's purpose) ---
-
-// TestCacheLoadCorruptSectionIsolation pins the reason the cache is split
-// across three files: corrupting ONE file resets ONLY its own section while
-// the other two load intact, and Load surfaces the failure as a non-nil
-// error. A regression that couples the sections again (one decode error
-// resetting everything) fails the intact-section assertions.
-func TestCacheLoadCorruptSectionIsolation(t *testing.T) {
-	t.Parallel()
-	seed := func(t *testing.T) string {
-		t.Helper()
-		dir := t.TempDir()
-		orig := newSealed()
-		orig.data.ProcessedEpisodes = map[string]int64{"streams:1:100:1:2": time.Now().Unix()}
-		orig.data.LanguageProfiles = map[string]map[string]string{"1": {"jpn": "eng"}}
-		orig.data.UserTokens = map[string]string{"2": "t2"}
-		if err := orig.Save(dir); err != nil {
-			t.Fatalf("seed Save() error = %v", err)
-		}
-		return dir
-	}
-
-	cases := []struct {
-		name    string
-		corrupt string
-		payload string
-	}{
-		{"corrupt profiles resets only profiles", profilesFile, "{not json"},
-		{"corrupt tokens resets only tokens", tokensFile, "{not json"},
-		{"empty state resets only state", stateFile, ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dir := seed(t)
-			if err := os.WriteFile(filepath.Join(dir, tc.corrupt), []byte(tc.payload), 0o600); err != nil {
-				t.Fatal(err)
-			}
-
-			loaded := newSealed()
-			if err := loaded.Load(dir); err == nil {
-				t.Error("Load() with a corrupt section = nil, want the section's error surfaced")
-			}
-
-			gotProfiles := loaded.data.LanguageProfiles["1"]["jpn"] == "eng"
-			gotTokens := loaded.data.UserTokens["2"] == "t2"
-			gotState := len(loaded.data.ProcessedEpisodes) == 1
-
-			if want := tc.corrupt != profilesFile; gotProfiles != want {
-				t.Errorf("profiles survived = %v, want %v", gotProfiles, want)
-			}
-			if want := tc.corrupt != tokensFile; gotTokens != want {
-				t.Errorf("tokens survived = %v, want %v", gotTokens, want)
-			}
-			if want := tc.corrupt != stateFile; gotState != want {
-				t.Errorf("state survived = %v, want %v", gotState, want)
-			}
-		})
 	}
 }
 
@@ -782,7 +613,7 @@ func TestCacheLoadMigratesLegacyCacheJSON(t *testing.T) {
 	})
 
 	c := newSealed()
-	if err := c.Load(dir); err != nil {
+	if err := loadDir(t, c, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 
@@ -812,7 +643,7 @@ func TestCacheLoadMigratesLegacyCacheJSON(t *testing.T) {
 
 	// Idempotence: a second Load from the migrated layout sees the same state.
 	again := newSealed()
-	if err := again.Load(dir); err != nil {
+	if err := loadDir(t, again, dir); err != nil {
 		t.Fatalf("second Load() error = %v", err)
 	}
 	if again.data.LanguageProfiles["1"]["jpn"] != "eng" || len(again.data.UserTokens) != 0 {
@@ -840,7 +671,7 @@ func TestCacheLoadSplitWinsOverStaleLegacy(t *testing.T) {
 	})
 
 	loaded := newSealed()
-	if err := loaded.Load(dir); err != nil {
+	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	if loaded.data.LanguageProfiles["1"]["jpn"] != "eng" {
@@ -878,7 +709,7 @@ func TestCacheLoadLegacyFillsMissingSection(t *testing.T) {
 	}
 
 	loaded := newSealed()
-	if err := loaded.Load(dir); err != nil {
+	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	if loaded.data.LanguageProfiles["1"]["jpn"] != "SPLIT" {
@@ -923,7 +754,7 @@ func TestCacheLoadMigrationSaveFailureKeepsLegacy(t *testing.T) {
 
 	c := newSealed()
 	out := captureSlog(t, func() {
-		if err := c.Load(dir); err != nil {
+		if err := loadDir(t, c, dir); err != nil {
 			t.Fatalf("Load() error = %v", err)
 		}
 	})
@@ -956,7 +787,7 @@ func TestCacheLoadMigrationAnnouncesCompletion(t *testing.T) {
 
 	c := newSealed()
 	out := captureSlog(t, func() {
-		if err := c.Load(dir); err != nil {
+		if err := loadDir(t, c, dir); err != nil {
 			t.Fatalf("Load() error = %v", err)
 		}
 	})
@@ -985,7 +816,7 @@ func TestCacheLoadMigratesLegacyIntents(t *testing.T) {
 	})
 
 	c := newSealed()
-	if err := c.Load(dir); err != nil {
+	if err := loadDir(t, c, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 
@@ -1027,7 +858,7 @@ func TestCacheLoadLeavesAuthoritativeSplitFilesUntouched(t *testing.T) {
 
 	loaded := newSealed()
 	out := captureSlog(t, func() {
-		if err := loaded.Load(dir); err != nil {
+		if err := loadDir(t, loaded, dir); err != nil {
 			t.Fatalf("Load() error = %v", err)
 		}
 	})
@@ -1234,7 +1065,7 @@ func TestCacheSavePrunesStaleProcessedEntries(t *testing.T) {
 	}
 
 	loaded := newSealed()
-	if err := loaded.Load(dir); err != nil {
+	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	if _, ok := loaded.data.ProcessedEpisodes["stale"]; ok {
@@ -1245,32 +1076,21 @@ func TestCacheSavePrunesStaleProcessedEntries(t *testing.T) {
 	}
 }
 
-// TestCacheLoadStatErrorPropagates pins that Load propagates a stat error
-// that is NOT os.ErrNotExist rather than swallowing it as a missing-file
-// fresh start. A regular file used as a path component makes os.Stat fail
-// with ENOTDIR (not ErrNotExist) for every cache file in the dir.
-func TestCacheLoadStatErrorPropagates(t *testing.T) {
+// A folder the inspection cannot open is an error, never a fresh start: a
+// regular file used as a path component makes the open fail with ENOTDIR.
+func TestInspect_refusesAFolderItCannotOpen(t *testing.T) {
 	t.Parallel()
 	f := filepath.Join(t.TempDir(), "afile")
 	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	var c Cache
-	err := c.Load(filepath.Join(f, "subdir"))
-	if err == nil {
-		t.Fatal("Load() with a non-ErrNotExist stat error = nil, want the error propagated")
+	_, err := Inspect(t.Context(), filepath.Join(f, "subdir"))
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("Inspect(a folder under a file) = %v, want ENOTDIR", err)
 	}
-	// Load's contract is that the error JOINS every per-section failure, so
-	// the message tells an operator which sections started fresh. Here all
-	// four are unreadable; a message naming only some of them would report a
-	// partial reset as a total one, or hide a reset section entirely.
-	for _, name := range []string{legacyCacheFile, profilesFile, tokensFile, stateFile} {
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("Load() error = %q, want it to name the unreadable %s", err, name)
-		}
-	}
-	if c.data.ProcessedEpisodes == nil {
-		t.Error("Load() left ProcessedEpisodes nil on the stat-error return; maps must be reset first")
+	var fe *FileError
+	if errors.As(err, &fe) {
+		t.Errorf("Inspect(a folder under a file) = a refusal of %s, want the folder's own error", fe.Name)
 	}
 }
 
@@ -1283,7 +1103,7 @@ func TestCacheLoadFreshDirAnnouncesFreshStart(t *testing.T) {
 	dir := t.TempDir()
 	var c Cache
 	out := captureSlog(t, func() {
-		if err := c.Load(dir); err != nil {
+		if err := loadDir(t, &c, dir); err != nil {
 			t.Fatalf("Load() on a fresh dir = %v, want nil", err)
 		}
 	})
@@ -1296,9 +1116,7 @@ func TestCacheLoadFreshDirAnnouncesFreshStart(t *testing.T) {
 
 // TestCacheIntentsPersistInProfilesFile pins the intent ledger's on-disk
 // home: intents round-trip through Save/Load, live in profiles.json (the
-// irreplaceable-state file), preserve the nil-subtitle marker, and reset
-// together with profiles when that one file corrupts — without costing
-// tokens or state.
+// irreplaceable-state file) and preserve the nil-subtitle marker.
 func TestCacheIntentsPersistInProfilesFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1323,7 +1141,7 @@ func TestCacheIntentsPersistInProfilesFile(t *testing.T) {
 	}
 
 	loaded := newSealed()
-	if err := loaded.Load(dir); err != nil {
+	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	intent, ok := loaded.IntentFor("1", "42")
@@ -1341,21 +1159,5 @@ func TestCacheIntentsPersistInProfilesFile(t *testing.T) {
 	}
 	if intent.ObservedAt != 1700000000 {
 		t.Errorf("ObservedAt after round-trip = %d, want 1700000000", intent.ObservedAt)
-	}
-
-	// Corrupting profiles.json resets intents (same retention class as
-	// profiles) while tokens survive.
-	if err := os.WriteFile(filepath.Join(dir, profilesFile), []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	reloaded := newSealed()
-	if err := reloaded.Load(dir); err == nil {
-		t.Error("Load() with corrupt profiles file = nil, want error surfaced")
-	}
-	if _, ok := reloaded.IntentFor("1", "42"); ok {
-		t.Error("intent survived a corrupt profiles.json; intents must reset with their section")
-	}
-	if reloaded.data.UserTokens["2"] != "t2" {
-		t.Error("tokens lost to a corrupt profiles.json; sections must stay isolated")
 	}
 }

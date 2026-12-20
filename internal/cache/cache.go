@@ -1,8 +1,8 @@
 // Package cache persists dedup keys, per-user language profiles and intents,
 // the record of what the app applied, and shared-user tokens.
 //
-// State is split across three files by retention class, so one corrupt file
-// never costs another class's state:
+// State is split across three files by retention class, so an operator can
+// restore or delete one file without touching another class's state:
 //
 //	profiles.json  language_profiles, intents  irreplaceable learned state
 //	tokens.json    user_tokens                 re-fetchable sealed secrets
@@ -10,9 +10,11 @@
 //
 // Field names, types and JSON tags are a contract across deploys: fields are
 // additive, and renaming or retyping one is a migration. A legacy cache.json
-// (the union schema, see cacheData) is migrated on first load with per-section
+// (the union schema, see cacheData) is migrated at the start with per-section
 // precedence split-file > legacy > fresh, so a partly failed migration never
-// loses a section either source still holds.
+// loses a section either source still holds. Every cache file present at the
+// start must load (Inspect), or the start stops: no save replaces bytes the
+// app did not read.
 package cache
 
 import (
@@ -20,10 +22,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -32,11 +32,10 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/streams"
 )
 
-// maxCacheSize caps each cache file at 50 MB. A file at this size is almost
-// certainly corrupted or deliberately bloated; the loader warns and leaves
-// that section in its reset state rather than truncating the read. Save
-// enforces the same cap on the write side (WithMaxBytes), so the app can
-// never persist a file its own next boot would refuse to load.
+// maxCacheSize caps each cache file at 50 MB. Inspect refuses a larger file
+// rather than cut its read short, and Save enforces the same cap on the write
+// side (WithMaxBytes), so the app never persists a file its next start would
+// refuse.
 const maxCacheSize = 50 << 20 // 50 MB
 
 // Split-layout file names. The names are part of the on-disk schema.
@@ -139,199 +138,143 @@ func (c *Cache) SetSealer(s *sealed.Sealer) {
 	c.sealer = s
 }
 
-// Load reads the cache from the split-layout files in dir, migrating a
-// legacy cache.json when present. Missing files are a fresh start for
-// their section; a corrupt or oversized file resets ONLY its own section
-// (the others load normally). The returned error joins every per-section
-// failure — a non-nil return means at least one section started fresh,
-// not that the whole cache did.
-func (c *Cache) Load(dir string) error {
-	migrate, reseal, err := c.loadLocked(dir)
-
-	legacyPath := filepath.Join(dir, legacyCacheFile)
-	switch {
-	case migrate:
-		// Eagerly write the split files so the migration completes in one
-		// load; remove the legacy file only once all three exist on disk.
-		if saveErr := c.Save(dir); saveErr != nil {
-			slog.Warn("cache: migration save failed; legacy cache.json retained, will retry on next save",
-				"dir", dir, "error", saveErr)
-			return err
-		}
-		if rmErr := os.Remove(legacyPath); rmErr != nil {
-			slog.Warn("cache: could not remove legacy cache.json after migration",
-				"path", legacyPath, "error", rmErr)
-		} else {
-			slog.Info("cache migrated to split layout",
-				"dir", dir, "files", []string{profilesFile, tokensFile, stateFile})
-		}
-	case err == nil && fileExists(legacyPath) && fileExists(filepath.Join(dir, profilesFile)) &&
-		fileExists(filepath.Join(dir, tokensFile)) && fileExists(filepath.Join(dir, stateFile)):
-		// Split layout is complete and authoritative; the legacy file is a
-		// stale leftover (e.g. an interrupted earlier migration cleanup).
-		if rmErr := os.Remove(legacyPath); rmErr != nil {
-			slog.Warn("cache: could not remove stale legacy cache.json",
-				"path", legacyPath, "error", rmErr)
-		} else {
-			slog.Info("cache: removed stale legacy cache.json (split layout is authoritative)",
-				"path", legacyPath)
+// Load applies the sections snap accepted and closes snap: a split file wins,
+// a split file that is absent takes the accepted legacy cache.json's section,
+// and any other section starts empty. It then writes what the start owes,
+// through snap's folder: each split file that is absent beside an accepted
+// legacy file, and tokens.json when a token opened under the previous key. An
+// accepted file nothing owes is not rewritten, so the fields a newer release
+// wrote in it stay until the next save. A failed write warns: its target was
+// absent or accepted, so no byte the start did not read is lost.
+func (c *Cache) Load(snap *Snapshot) {
+	defer snap.Close()
+	owed, migrate := c.apply(snap)
+	durable := map[string]bool{}
+	if len(owed) > 0 {
+		var err error
+		durable, err = c.saveFiles(snap.root, owed)
+		switch {
+		case err != nil && migrate:
+			slog.Warn("cache: migration save failed; legacy cache.json retained, will retry on next save", "error", err)
+		case err != nil:
+			slog.Warn("cache.tokens.reseal_failed", "error", err)
 		}
 	}
-	// A migration's save above already sealed every token again.
-	if reseal && !migrate {
-		if saveErr := c.Save(dir); saveErr != nil {
-			slog.Warn("cache.tokens.reseal_failed", "error", saveErr)
-		}
+	if snap.legacy != nil {
+		retireLegacy(snap, durable, migrate)
 	}
-	return err
 }
 
-// loadLocked resets in-memory state and loads it back from disk under the
-// lock: legacy baseline first (when present), then each split file
-// overlaying its own section, then the tokens opened. Returns whether an
-// eager migration save is owed (legacy decoded, split layout incomplete),
-// whether a token sealed under the previous key must be sealed again, and
-// the joined per-section error.
-func (c *Cache) loadLocked(dir string) (migrate, reseal bool, err error) {
+// apply sets the sections from snap under the lock and opens the tokens. It
+// returns the split files the start owes and whether a migration owes them.
+func (c *Cache) apply(snap *Snapshot) (owed []string, migrate bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.data = freshData()
+	if l := snap.legacy; l != nil {
+		c.data.ProcessedEpisodes = orEmpty(l.ProcessedEpisodes)
+		c.data.LanguageProfiles = orEmpty(l.LanguageProfiles)
+		c.data.Intents = orEmpty(l.Intents)
+		c.data.UserTokens = orEmpty(l.UserTokens)
+	}
+	if p := snap.profiles; p != nil {
+		c.data.LanguageProfiles = orEmpty(p.LanguageProfiles)
+		c.data.Intents = orEmpty(p.Intents)
+	}
+	if t := snap.tokens; t != nil {
+		c.data.UserTokens = orEmpty(t.UserTokens)
+	}
+	if s := snap.state; s != nil {
+		c.data.ProcessedEpisodes = orEmpty(s.ProcessedEpisodes)
+		c.data.Applied = orEmpty(s.Applied)
+	}
+	reseal := c.openTokensLocked()
 
-	var errs []error
-
-	// Legacy baseline: sections whose split file is missing inherit from it.
-	legacyFound, legacyOK := false, false
-	var legacy cacheData
-	if found, lerr := loadJSONFile(dir, legacyCacheFile, &legacy); found {
-		legacyFound = true
-		if lerr != nil {
-			slog.Warn("cache: legacy cache.json unreadable or corrupt; not used as migration baseline",
-				"dir", dir, "error", lerr)
-			errs = append(errs, lerr)
-		} else {
-			legacyOK = true
-			c.applyLegacyLocked(&legacy)
+	if snap.legacy != nil {
+		for _, name := range splitNames {
+			if !snap.present(name) {
+				owed = append(owed, name)
+			}
 		}
-	} else if lerr != nil {
-		errs = append(errs, lerr)
 	}
-
-	// Split files overlay the baseline per section.
-	splitPresent := 0
-	splitPresent += c.overlayProfilesLocked(dir, &errs)
-	splitPresent += c.overlayTokensLocked(dir, &errs)
-	splitPresent += c.overlayStateLocked(dir, &errs)
-	reseal = c.openTokensLocked()
-
-	if !legacyFound && splitPresent == 0 && len(errs) == 0 {
-		slog.Info("cache files not found, starting fresh", "dir", dir)
-		return false, false, nil
+	migrate = len(owed) > 0
+	if reseal && snap.present(tokensFile) {
+		owed = append(owed, tokensFile)
 	}
-
+	if len(snap.ids) == 0 {
+		slog.Info("cache files not found, starting fresh")
+	}
 	slog.Debug("cache loaded",
-		"dir", dir,
 		"processed_episodes", len(c.data.ProcessedEpisodes),
 		"language_profiles", len(c.data.LanguageProfiles),
 		"applied", appliedCount(c.data.Applied),
 		"user_tokens", len(c.data.UserTokens))
-	return legacyOK && splitPresent < 3, reseal, errors.Join(errs...)
+	return owed, migrate
 }
 
-// applyLegacyLocked seeds in-memory state from a decoded legacy union
-// file, normalizing nil maps. Caller holds c.mu.
-func (c *Cache) applyLegacyLocked(legacy *cacheData) {
-	if legacy.ProcessedEpisodes != nil {
-		c.data.ProcessedEpisodes = legacy.ProcessedEpisodes
+// orEmpty returns m, or an empty map where m is nil, so a section a file
+// stored as null still takes writes.
+func orEmpty[M ~map[K]V, K comparable, V any](m M) M {
+	if m == nil {
+		return make(M)
 	}
-	if legacy.LanguageProfiles != nil {
-		c.data.LanguageProfiles = legacy.LanguageProfiles
+	return m
+}
+
+// retireLegacy removes the legacy cache.json once the split set it fed is on
+// disk for good: each split file written durably by this start, or accepted
+// by the inspection, unchanged since and synced now. On any doubt the file
+// stays, one WARN says why, and the next start tries again.
+func retireLegacy(snap *Snapshot, durable map[string]bool, migrated bool) {
+	if reason := confirmSplit(snap, durable); reason != "" {
+		slog.Warn("cache.legacy.kept", "reason", reason)
+		return
 	}
-	if legacy.Intents != nil {
-		c.data.Intents = legacy.Intents
+	info, err := snap.root.Lstat(legacyCacheFile)
+	if err != nil || !snap.ids[legacyCacheFile].Matches(info) {
+		slog.Warn("cache.legacy.kept", "reason", "cache.json changed since the start read it")
+		return
 	}
-	if legacy.UserTokens != nil {
-		c.data.UserTokens = legacy.UserTokens
+	if err := filesafe.RemoveFileInRoot(snap.root, legacyCacheFile); err != nil {
+		slog.Warn("cache.legacy.kept", "reason", "cannot remove cache.json", "error", filesafe.ReduceOSError(err))
+		return
+	}
+	// A removal a crash undoes is retired again at the next start.
+	_, _ = filesafe.SyncDirInRoot(snap.root, ".")
+	if migrated {
+		slog.Info("cache migrated to split layout", "files", splitNames)
+	} else {
+		slog.Info("cache: removed stale legacy cache.json (split layout is authoritative)")
 	}
 }
 
-// overlayProfilesLocked loads profiles.json over the baseline. Returns 1
-// when the file exists (regardless of decode success) so the caller can
-// count split-layout presence. Caller holds c.mu.
-func (c *Cache) overlayProfilesLocked(dir string, errs *[]error) int {
-	var pd profilesData
-	found, err := loadJSONFile(dir, profilesFile, &pd)
-	if !found {
-		if err != nil {
-			*errs = append(*errs, err)
+// confirmSplit returns why the split set is not yet known durable, or "".
+func confirmSplit(snap *Snapshot, durable map[string]bool) string {
+	for _, name := range splitNames {
+		if durable[name] {
+			continue
 		}
-		return 0
-	}
-	if err != nil {
-		slog.Warn("cache: profiles file unreadable or corrupt; learned profiles reset until re-learned from playback",
-			"file", profilesFile, "error", err)
-		*errs = append(*errs, err)
-		return 1
-	}
-	c.data.LanguageProfiles = pd.LanguageProfiles
-	if c.data.LanguageProfiles == nil {
-		c.data.LanguageProfiles = make(map[string]map[string]string)
-	}
-	c.data.Intents = pd.Intents
-	if c.data.Intents == nil {
-		c.data.Intents = make(map[string]map[string]streams.Intent)
-	}
-	return 1
-}
-
-// overlayTokensLocked loads tokens.json over the baseline, its values still
-// sealed. Caller holds c.mu.
-func (c *Cache) overlayTokensLocked(dir string, errs *[]error) int {
-	var td tokensData
-	found, err := loadJSONFile(dir, tokensFile, &td)
-	if !found {
-		if err != nil {
-			*errs = append(*errs, err)
+		if !snap.present(name) {
+			return name + " is not on disk"
 		}
-		return 0
-	}
-	if err != nil {
-		slog.Warn("cache: tokens file unreadable or corrupt; cached tokens reset until refreshed from plex.tv",
-			"file", tokensFile, "error", err)
-		*errs = append(*errs, err)
-		return 1
-	}
-	c.data.UserTokens = td.UserTokens
-	if c.data.UserTokens == nil {
-		c.data.UserTokens = make(map[string]string)
-	}
-	return 1
-}
-
-// overlayStateLocked loads state.json over the baseline. Caller holds c.mu.
-func (c *Cache) overlayStateLocked(dir string, errs *[]error) int {
-	var sd stateData
-	found, err := loadJSONFile(dir, stateFile, &sd)
-	if !found {
+		f, info, err := openRegular(snap.root, name)
 		if err != nil {
-			*errs = append(*errs, err)
+			return "cannot reopen " + name
 		}
-		return 0
+		same := snap.ids[name].Matches(info)
+		synced := same && f.Sync() == nil
+		_ = f.Close()
+		if !same {
+			return name + " changed since the start read it"
+		}
+		if !synced {
+			return "cannot sync " + name
+		}
 	}
-	if err != nil {
-		slog.Warn("cache: state file unreadable or corrupt; dedup keys, applied records and scheduler marker reset",
-			"file", stateFile, "error", err)
-		*errs = append(*errs, err)
-		return 1
+	if res, err := filesafe.SyncDirInRoot(snap.root, "."); err != nil || !res.Durable {
+		return "cannot sync the cache folder"
 	}
-	c.data.ProcessedEpisodes = sd.ProcessedEpisodes
-	if c.data.ProcessedEpisodes == nil {
-		c.data.ProcessedEpisodes = make(map[string]int64)
-	}
-	c.data.Applied = sd.Applied
-	if c.data.Applied == nil {
-		c.data.Applied = make(map[string]map[string]streams.Applied)
-	}
-	return 1
+	return ""
 }
 
 // openTokensLocked replaces each stored token with the token it seals. It
@@ -363,152 +306,83 @@ func (c *Cache) openTokensLocked() (reseal bool) {
 	return reseal
 }
 
-// HoldsSealedTokens reports whether dir's tokens.json holds a token sealed by
-// this release, one not in the old format, so a missing key file is an outage
-// rather than a first start. A file that is missing or does not load holds
-// none, since Load would start its section fresh.
-func HoldsSealedTokens(dir string) bool {
-	var td tokensData
-	if found, err := loadJSONFile(dir, tokensFile, &td); !found || err != nil {
-		return false
-	}
-	for _, val := range td.UserTokens {
-		if !strings.HasPrefix(val, oldFormatPrefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// loadJSONFile reads and unmarshals the cache file name in dir: (false, nil)
-// when it or dir does not exist, (false, err) when dir cannot be opened,
-// (true, err) when the file is a link, not a regular file, another user's, or
-// cannot be read or decoded, and (true, nil) on success. CheckDir already
-// stopped the start for a wrong file and warned of its reach; this check holds
-// for a file replaced since.
-// An oversize file is an error, never cut short. Unmarshal fills fields up to
-// its error, so the caller commits the zero-value target only on success.
-func loadJSONFile(dir, name string, into any) (found bool, err error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return false, notFoundOr(name, filesafe.ReduceOSError(err))
-	}
-	defer root.Close()
-	f, _, err := filesafe.OpenRegularInRootNoFollow(root, name)
-	if err != nil {
-		return !errors.Is(err, fs.ErrNotExist), notFoundOr(name, err)
-	}
-	defer f.Close()
-	_, err = checkDataFile(f)
-	if err != nil {
-		return true, fmt.Errorf("%s: %w", name, err)
-	}
-	raw, err := filesafe.ReadBoundedFile(context.Background(), f, maxCacheSize)
-	if err != nil {
-		return true, fmt.Errorf("%s: %w", name, err)
-	}
-	if err := json.Unmarshal(raw, into); err != nil {
-		return true, fmt.Errorf("%s: %w", name, err)
-	}
-	return true, nil
-}
-
-// notFoundOr is nil for a missing file and err named by the file otherwise.
-func notFoundOr(name string, err error) error {
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return fmt.Errorf("%s: %w", name, err)
-}
-
-// fileExists reports whether path is a regular file, not following a link.
-func fileExists(path string) bool {
-	fi, err := os.Lstat(path)
-	return err == nil && fi.Mode().IsRegular()
-}
+// splitNames are the split-layout files, most precious first: a save cut
+// short favors the irreplaceable sections having landed.
+var splitNames = []string{profilesFile, tokensFile, stateFile}
 
 // Save replaces each of the three split-layout files in dir, an existing
-// folder, atomically and as cacheFileMode makes it. All three are encoded
-// first under one lock, so they are one snapshot and an
-// encode failure (such as sealing a token with no key) writes nothing; the
-// writes then run lock-free, so MarkProcessed never waits on an fsync. A
-// write failure is per file and the errors are joined. Each write is capped
-// at maxCacheSize (filesafe.ErrFileTooLarge), so the app never persists a
-// file its next boot's bounded read would reject.
+// folder, atomically and as cacheFileMode makes it (saveFiles).
 func (c *Cache) Save(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return filesafe.ReduceOSError(err)
+	}
+	defer root.Close()
+	_, err = c.saveFiles(root, splitNames)
+	return err
+}
+
+// saveFiles encodes every section under one lock, so the files are one
+// snapshot and an encode failure (such as sealing a token with no key) writes
+// nothing, then writes names in root lock-free, so MarkProcessed never waits
+// on an fsync. A write failure is per file and the errors are joined. Each
+// write is capped at maxCacheSize (filesafe.ErrFileTooLarge). It reports, per
+// file written, whether filesafe confirmed the folder's sync.
+func (c *Cache) saveFiles(root *os.Root, names []string) (durable map[string]bool, err error) {
 	profiles, tokens, state, err := c.encodeAllForSave()
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	files := []struct {
-		name string
-		data []byte
-	}{
-		// Most precious first: a mid-save crash favors the irreplaceable
-		// sections having landed.
-		{profilesFile, profiles},
-		{tokensFile, tokens},
-		{stateFile, state},
-	}
+	payload := map[string][]byte{profilesFile: profiles, tokensFile: tokens, stateFile: state}
+	durable = make(map[string]bool, len(names))
 	var errs []error
-	for _, f := range files {
-		path := filepath.Join(dir, f.name)
-		res, werr := filesafe.WriteFile(context.Background(), path, f.data,
+	for _, name := range names {
+		res, werr := writeInRoot(context.Background(), root, name, payload[name],
 			cacheFileMode, filesafe.WithMaxBytes(maxCacheSize))
 		if werr != nil {
-			// A non-nil error is unambiguously a real failure: the data did
-			// not reach its final path. Keep writing the other sections.
-			errs = append(errs, fmt.Errorf("%s: %w", f.name, werr))
+			errs = append(errs, fmt.Errorf("%s: %w", name, werr))
 			continue
 		}
+		durable[name] = res.Durable
 		if !res.Durable {
-			// The cache is reconstructible: a non-durable result means the
-			// file reached disk but the parent-dir fsync was unconfirmed, so
-			// durability across an immediate crash is not guaranteed. Warn
-			// rather than fail.
 			slog.Warn("cache file written but parent-dir fsync unconfirmed; not guaranteed durable across an immediate crash",
-				"path", path)
+				"file", name)
 		}
 	}
 	if len(errs) > 0 {
-		return errors.Join(errs...)
+		return durable, errors.Join(errs...)
 	}
-	slog.Debug("cache saved", "dir", dir,
+	slog.Debug("cache saved", "files", names,
 		"profiles_bytes", len(profiles), "tokens_bytes", len(tokens), "state_bytes", len(state))
-	return nil
+	return durable, nil
 }
 
-// probeWritable, checkDataDir and checkDataFile are the seams tests stub to
-// reach outcomes a real folder or file cannot be made to produce, such as
-// another user's folder or file.
+// These are the seams tests stub to reach outcomes a real folder or file
+// cannot be made to produce, such as another user's file, a replacement
+// mid-open, a read error or an unconfirmed folder sync.
 var (
 	probeWritable = filesafe.ProbeWritable
 	checkDataDir  = filesafe.CheckDataDir
 	checkDataFile = filesafe.CheckDataFile
+	openRegular   = filesafe.OpenRegularInRootNoFollow
+	readBounded   = filesafe.ReadBoundedFile
+	writeInRoot   = filesafe.WriteFileInRoot
 )
 
 // cacheFileMode asks 0600 for each cache file and keeps the access entries
 // the folder passes on, since who may read the folder is the operator's call.
 var cacheFileMode = filesafe.WithDataMode(0o600)
 
-// CheckDir refuses dir unless it is a folder of the app's own user, each cache
-// file in it is a regular file of that user and not a link, and a file made
-// as Save makes one can be created, written and synced there. A wrong file
-// stops the start rather than its section starting fresh, because the next
-// save would replace data the operator may only have restored under another
-// owner. A failed close or unlink of the probe file only warns, and so does
-// who else can reach the folder or a file.
+// CheckDir refuses dir unless it is a folder of the app's own user in which a
+// file made as Save makes one can be created, written and synced. A failed
+// close or unlink of the probe file only warns, and so does who else can reach
+// the folder or the probe file. Inspect checks the cache files.
 func CheckDir(ctx context.Context, dir string) error {
 	reach, err := checkDataDir(dir)
 	if err != nil {
 		return err
 	}
 	warnReach("folder", "", reach)
-	err = checkCacheFiles(dir)
-	if err != nil {
-		return err
-	}
 	res, err := probeWritable(ctx, dir, cacheFileMode)
 	if err != nil {
 		return err
@@ -518,35 +392,9 @@ func CheckDir(ctx context.Context, dir string) error {
 	}
 	if !res.OK() {
 		slog.Warn("cache: directory accepts writes but the writability probe's cleanup failed",
-			"dir", res.Dir, "stage", res.Phase.String(), "leaked", res.Leaked, "error", res.Err)
+			"stage", res.Phase.String(), "leaked", res.Leaked, "error", filesafe.ReduceOSError(res.Err))
 	}
 	warnReach("data", "", res.Reach)
-	return nil
-}
-
-// checkCacheFiles refuses a cache file in dir that is a link, not a regular
-// file or another user's, naming it, and warns of each one others can reach.
-func checkCacheFiles(dir string) error {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return filesafe.ReduceOSError(err)
-	}
-	defer root.Close()
-	for _, name := range []string{legacyCacheFile, profilesFile, tokensFile, stateFile} {
-		f, _, err := filesafe.OpenRegularInRootNoFollow(root, name)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		reach, err := checkDataFile(f)
-		_ = f.Close()
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		warnReach("data", name, reach)
-	}
 	return nil
 }
 
