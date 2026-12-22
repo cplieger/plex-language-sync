@@ -1872,19 +1872,12 @@ func TestCheckCacheDirStopsOnShutdownDuringAPassingCheck(t *testing.T) {
 	}
 }
 
-// inheritedEnv returns the parent's environment without the entries whose
-// name, upper-cased, starts with one of prefixes. Windows ignores the case of
-// a name, so an inherited plex_url_file would otherwise configure a child.
+// inheritedEnv returns the parent's environment without the entries that
+// start with one of prefixes.
 func inheritedEnv(prefixes []string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		upper := strings.ToUpper(name) + "="
-		drop := false
-		for _, p := range prefixes {
-			drop = drop || strings.HasPrefix(upper, p)
-		}
-		if !drop {
+		if !slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(kv, p) }) {
 			env = append(env, kv)
 		}
 	}
@@ -2035,7 +2028,7 @@ func TestLoadConfigProcess(t *testing.T) {
 var configEnvPrefixes = []string{
 	"PLEX_", "LOG_LEVEL=", "GORACE=", "UPDATE_LEVEL=", "UPDATE_STRATEGY=", "SUBTITLE_MATCH_TIER=",
 	"DEEP_SCAN_INTERVAL=", "TRIGGER_ON_PLAY=", "TRIGGER_ON_SCAN=", "LEARN_LANGUAGE_PROFILES=",
-	"HTTP_PROXY=", "HTTPS_PROXY=", "NO_PROXY=", "KEY_PATH=",
+	"HTTP_PROXY=", "HTTPS_PROXY=", "NO_PROXY=", "http_proxy=", "https_proxy=", "no_proxy=", "KEY_PATH=",
 }
 
 // runConfigChild runs TestLoadConfigProcess in a child whose environment is
