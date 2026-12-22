@@ -1873,8 +1873,8 @@ func TestCheckCacheDirStopsOnShutdownDuringAPassingCheck(t *testing.T) {
 }
 
 // inheritedEnv returns the parent's environment without the entries whose
-// name, upper-cased, starts with one of prefixes. Windows ignores the case of
-// a name, so an inherited plex_url_file would otherwise configure a child.
+// name, upper-cased, starts with one of prefixes, since the proxy settings
+// are read in lower case too (envx.Proxy).
 func inheritedEnv(prefixes []string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
