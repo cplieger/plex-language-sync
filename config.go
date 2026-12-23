@@ -183,8 +183,7 @@ func configuredOrUnset(v string) string {
 // Environment helpers
 // ---------------------------------------------------------------------------
 
-// requireEnv returns KEY's secret trimmed, since PLEX_URL and PLEX_TOKEN carry
-// no meaningful edge whitespace, and exits the process on any refusal.
+// requireEnv trims: no Plex address or token has meaningful edge whitespace.
 func requireEnv(key envx.Key) masked.Secret {
 	s, err := envx.Secret(key)
 	if err != nil {
