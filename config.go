@@ -192,11 +192,11 @@ func configuredOrUnset(v string) string {
 // Environment helpers
 // ---------------------------------------------------------------------------
 
-// requireEnv returns KEY through envx.Secret (envx owns the KEY_FILE rules,
-// and refuses a value with no visible character) and exits on any error.
-// PLEX_URL and PLEX_TOKEN carry no meaningful edge whitespace, so the value is
-// trimmed here, once, and nothing downstream trims it again. A trim that
-// changed the value logs one warning naming the key and none of the value.
+// requireEnv returns KEY through envx.Secret, which owns the KEY_FILE rules and
+// refuses a blank value, and exits on any error. PLEX_URL and PLEX_TOKEN carry
+// no meaningful edge whitespace, so the value is trimmed here, once, and
+// nothing downstream trims it again. A trim that changed the value logs one
+// warning naming the key and none of the value.
 func requireEnv(key envx.Key) masked.Secret {
 	s, err := envx.Secret(key)
 	if err != nil {

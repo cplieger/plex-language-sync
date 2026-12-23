@@ -1925,22 +1925,22 @@ func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 		{
 			name:   "empty PLEX_TOKEN",
 			env:    []string{"PLEX_TOKEN="},
-			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN: secret is blank \(no visible character\); set PLEX_TOKEN to the secret, or PLEX_TOKEN_FILE to its file's path"`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN: secret is blank \(empty or only white space and default-ignorable characters\); set PLEX_TOKEN to the secret, or PLEX_TOKEN_FILE to its file's path"`,
 		},
 		{
 			name:   "empty PLEX_URL",
 			env:    []string{"PLEX_URL=", "PLEX_TOKEN=" + token},
-			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL: secret is blank \(no visible character\); set PLEX_URL to the secret, or PLEX_URL_FILE to its file's path"`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL: secret is blank \(empty or only white space and default-ignorable characters\); set PLEX_URL to the secret, or PLEX_URL_FILE to its file's path"`,
 		},
 		{
 			name:   "whitespace-only PLEX_TOKEN",
 			env:    []string{"PLEX_TOKEN=   "},
-			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN: secret is blank \(no visible character\); set PLEX_TOKEN to the secret, or PLEX_TOKEN_FILE to its file's path"`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN: secret is blank \(empty or only white space and default-ignorable characters\); set PLEX_TOKEN to the secret, or PLEX_TOKEN_FILE to its file's path"`,
 		},
 		{
 			name:   "a byte-order mark alone in PLEX_URL",
 			env:    []string{"PLEX_URL=\ufeff", "PLEX_TOKEN=" + token},
-			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL: secret is blank \(no visible character\); set PLEX_URL to the secret, or PLEX_URL_FILE to its file's path"`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_URL error="secret PLEX_URL: secret is blank \(empty or only white space and default-ignorable characters\); set PLEX_URL to the secret, or PLEX_URL_FILE to its file's path"`,
 		},
 		{
 			name:   "HTTPS_PROXY without a scheme",
