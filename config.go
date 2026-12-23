@@ -1,10 +1,3 @@
-// config.go owns application configuration and env-var parsing for
-// the composition root.
-//
-// The env-var contract (names, defaults, boolean parsing, _FILE secret
-// handling, Go-duration DEEP_SCAN_INTERVAL parsing) is stable; the
-// in-memory representation may evolve freely.
-
 package main
 
 import (
@@ -82,11 +75,9 @@ type config struct {
 // missing, blank or unreadable, or a malformed proxy setting, it emits
 // slog.Error and terminates the process via os.Exit(1).
 func loadConfig() config {
-	// Install the configured handler BEFORE the first envx read so a
-	// malformed value warns through it rather than Go's pre-setup default
-	// logger. The required settings, the proxy and ALLOWED_HOSTS are read at
-	// this INFO level, before LOG_LEVEL applies, so no threshold can hide their
-	// refusal or a dropped entry.
+	// The handler goes in before the first envx read, so a malformed value warns
+	// through it. The required settings, the proxy and ALLOWED_HOSTS are read at
+	// INFO, before LOG_LEVEL applies, so no threshold hides a refusal.
 	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo})
 	plexURL := requireEnv(envx.K("PLEX_URL")).Reveal()
 	plexToken := requireEnv(envx.K("PLEX_TOKEN"))
@@ -192,11 +183,8 @@ func configuredOrUnset(v string) string {
 // Environment helpers
 // ---------------------------------------------------------------------------
 
-// requireEnv returns KEY through envx.Secret, which owns the KEY_FILE rules and
-// refuses a blank value, and exits on any error. PLEX_URL and PLEX_TOKEN carry
-// no meaningful edge whitespace, so the value is trimmed here, once, and
-// nothing downstream trims it again. A trim that changed the value logs one
-// warning naming the key and none of the value.
+// requireEnv returns KEY's secret trimmed, since PLEX_URL and PLEX_TOKEN carry
+// no meaningful edge whitespace, and exits the process on any refusal.
 func requireEnv(key envx.Key) masked.Secret {
 	s, err := envx.Secret(key)
 	if err != nil {
