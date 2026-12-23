@@ -183,7 +183,6 @@ func configuredOrUnset(v string) string {
 // Environment helpers
 // ---------------------------------------------------------------------------
 
-// requireEnv trims: no Plex address or token has meaningful edge whitespace.
 func requireEnv(key envx.Key) masked.Secret {
 	s, err := envx.Secret(key)
 	if err != nil {
@@ -191,6 +190,7 @@ func requireEnv(key envx.Key) masked.Secret {
 		os.Exit(1)
 	}
 	raw := s.Reveal()
+	// Plex addresses and tokens carry no meaningful surrounding whitespace.
 	v := strings.TrimSpace(raw)
 	if v != raw {
 		slog.Warn("surrounding whitespace removed from a setting", "key", key.String())
