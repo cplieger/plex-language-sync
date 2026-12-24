@@ -179,15 +179,11 @@ func TestLoadConfig(t *testing.T) {
 	t.Setenv("IGNORE_LABELS", "SKIP,NOPE")
 	t.Setenv("IGNORE_LIBRARIES", "Music,Photos")
 	t.Setenv("LOG_LEVEL", "info")
-	t.Setenv("KEY_PATH", "/secrets/plex-language-sync/key")
 
 	cfg := loadConfig()
 
 	if cfg.plexURL != "http://plex:32400" {
 		t.Errorf("plexURL = %q", cfg.plexURL)
-	}
-	if cfg.keyPath != "/secrets/plex-language-sync/key" {
-		t.Errorf("keyPath = %q, want KEY_PATH's value", cfg.keyPath)
 	}
 	if cfg.updateLevel != "season" {
 		t.Errorf("updateLevel = %q, want season", cfg.updateLevel)
@@ -229,13 +225,8 @@ func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("IGNORE_LABELS", "")
 	t.Setenv("IGNORE_LIBRARIES", "")
 	t.Setenv("LOG_LEVEL", "")
-	t.Setenv("KEY_PATH", "")
 
 	cfg := loadConfig()
-
-	if cfg.keyPath != "/config/keys/key" {
-		t.Errorf("keyPath = %q, want /config/keys/key", cfg.keyPath)
-	}
 
 	if cfg.updateLevel != "show" {
 		t.Errorf("updateLevel = %q, want show", cfg.updateLevel)
@@ -660,7 +651,7 @@ func newTestAdapter(t *testing.T, triggerOnPlay, seed bool) *notifyAdapter {
 	parsed, _ := url.Parse("http://example.test")
 	c := cache.New()
 	client := plexclient.NewFromHTTP(parsed, masked.NewSecret("test-token"), plexclient.Options{})
-	mgr := users.NewManager(c, nil)
+	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	return &notifyAdapter{
 		syncer: newTimelineSyncer(c, mgr, seed),
@@ -787,7 +778,7 @@ func (ps *playServer) audioOn(part int) int {
 func newPlayAdapter(t *testing.T, client *plex.Client) (*notifyAdapter, *cache.Cache) {
 	t.Helper()
 	c := cache.New()
-	mgr := users.NewManager(c, nil)
+	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := tracksync.New(
 		tracksync.Config{UpdateLevel: tracksync.LevelShow, UpdateStrategy: tracksync.StrategyAll},
@@ -939,7 +930,7 @@ func TestNotifyAdapterGates_shortCircuitBeforeHTTP(t *testing.T) {
 
 	build := func(play, seed bool) *notifyAdapter {
 		c := cache.New()
-		mgr := users.NewManager(c, nil)
+		mgr := users.NewManager(nil)
 		mgr.Init(&plex.User{ID: "1", Name: "admin"})
 		client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 		return &notifyAdapter{
@@ -990,7 +981,7 @@ func TestHandleTimeline_nonEpisodeNotMarked(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 
 	c := cache.New()
-	mgr := users.NewManager(c, nil)
+	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	adapter := &notifyAdapter{
@@ -1062,7 +1053,7 @@ func TestHandleTimeline_ignoredEpisodeNotMarked(t *testing.T) {
 
 	c := cache.New()
 	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-	mgr := users.NewManager(c, nil)
+	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := newTimelineSyncer(c, mgr, true)
 	adapter := &notifyAdapter{
@@ -1101,7 +1092,7 @@ func TestHandleTimeline_genuineEpisodeMarkedAndDispatched(t *testing.T) {
 
 	c := cache.New()
 	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-	mgr := users.NewManager(c, nil)
+	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := newTimelineSyncer(c, mgr, true)
 	adapter := &notifyAdapter{
@@ -1137,7 +1128,7 @@ func TestHandleTimeline_alreadyProcessedSkipsRefetch(t *testing.T) {
 
 	c := cache.New()
 	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-	mgr := users.NewManager(c, nil)
+	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := newTimelineSyncer(c, mgr, true)
 	adapter := &notifyAdapter{
@@ -1175,7 +1166,7 @@ func TestTimelineSeedingOffFetchesNothing(t *testing.T) {
 	entries := []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}}
 	run := func(seed bool) int64 {
 		c := cache.New()
-		mgr := users.NewManager(c, nil)
+		mgr := users.NewManager(nil)
 		mgr.Init(&plex.User{ID: "1", Name: "admin"})
 		adapter := &notifyAdapter{syncer: newTimelineSyncer(c, mgr, seed), cfg: &config{}, users: mgr, client: client, cache: c}
 		before := hits.Load()
@@ -1253,14 +1244,18 @@ func TestTimelineUpdatedSkipsViewedNoRecord(t *testing.T) {
 	vs := &viewServer{selected: map[string]int{}, viewed: map[string]int64{"token-bob": 1500}, puts: map[string]int{}}
 	srv := httptest.NewServer(http.HandlerFunc(vs.serve))
 	t.Cleanup(srv.Close)
+	tv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<MediaContainer><SharedServer id="1" username="bob" userID="2" accessToken="token-bob"/></MediaContainer>`))
+	}))
+	t.Cleanup(tv.Close)
 	base, _ := url.Parse(srv.URL)
-	client := plexclient.NewFromHTTP(base, masked.NewSecret("token-admin"), plexclient.Options{HTTP: srv.Client()})
+	client := plexclient.NewFromHTTP(base, masked.NewSecret("token-admin"), plexclient.Options{HTTP: srv.Client(), TV: plexclient.TVClient(tv)})
 
 	c := cache.New()
-	c.SetUserTokens(map[string]string{"2": "token-bob"})
-	mgr := users.NewManager(c, nil)
+	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
-	mgr.LoadFromCache()
+	mgr.InitialRefresh(t.Context(), client, "machine-id")
 	japanese := &streams.Stream{}
 	japanese.LanguageCode = "jpn"
 	for _, uid := range []string{"1", "2"} {
@@ -2028,7 +2023,7 @@ func TestLoadConfigProcess(t *testing.T) {
 var configEnvPrefixes = []string{
 	"PLEX_", "LOG_LEVEL=", "GORACE=", "UPDATE_LEVEL=", "UPDATE_STRATEGY=", "SUBTITLE_MATCH_TIER=",
 	"DEEP_SCAN_INTERVAL=", "TRIGGER_ON_PLAY=", "TRIGGER_ON_SCAN=", "LEARN_LANGUAGE_PROFILES=",
-	"HTTP_PROXY=", "HTTPS_PROXY=", "NO_PROXY=", "http_proxy=", "https_proxy=", "no_proxy=", "KEY_PATH=",
+	"HTTP_PROXY=", "HTTPS_PROXY=", "NO_PROXY=", "http_proxy=", "https_proxy=", "no_proxy=",
 }
 
 // runConfigChild runs TestLoadConfigProcess in a child whose environment is
@@ -2145,18 +2140,17 @@ func TestLoadConfigBoolSettings(t *testing.T) {
 }
 
 // TestLogConfigHidesFreeFormSettings pins that the banner reports the CA path,
-// KEY_PATH and the listen address as configured or unset, and the ignore lists as
+// and the listen address as configured or unset, and the ignore lists as
 // counts, so a token or its file's path set in one of them is not printed.
 func TestLogConfigHidesFreeFormSettings(t *testing.T) {
 	const token, path = "sentinel-banner-token", "/run/secrets/sentinel-token-file"
 	buf := captureLogs(t, slog.LevelInfo)
-	t.Setenv("KEY_PATH", path)
 	logConfig(&config{
 		plexToken: masked.NewSecret("x"), caCertPath: path, metricsListenAddr: token + ":9471",
 		ignoreLabels: []string{token, "PLS_IGNORE"}, ignoreLibraries: []string{path},
 	})
 	out := buf.String()
-	for _, w := range []string{"ca_cert_path=configured", "key_path=configured", "metrics_listen_addr=configured", "ignore_labels=2", "ignore_libraries=1"} {
+	for _, w := range []string{"ca_cert_path=configured", "metrics_listen_addr=configured", "ignore_labels=2", "ignore_libraries=1"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("logConfig = %q, want %q", out, w)
 		}
@@ -2165,9 +2159,8 @@ func TestLogConfigHidesFreeFormSettings(t *testing.T) {
 		t.Errorf("logConfig = %q, carries a setting's value", out)
 	}
 	buf = captureLogs(t, slog.LevelInfo)
-	t.Setenv("KEY_PATH", "")
-	logConfig(&config{plexToken: masked.NewSecret("x"), keyPath: path})
-	for _, w := range []string{"ca_cert_path=unset", "key_path=unset", "metrics_listen_addr=unset", "ignore_labels=0", "ignore_libraries=0"} {
+	logConfig(&config{plexToken: masked.NewSecret("x")})
+	for _, w := range []string{"ca_cert_path=unset", "metrics_listen_addr=unset", "ignore_labels=0", "ignore_libraries=0"} {
 		if out := buf.String(); !strings.Contains(out, w) {
 			t.Errorf("logConfig(unset) = %q, want %q", out, w)
 		}

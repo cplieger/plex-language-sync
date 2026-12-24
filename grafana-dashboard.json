@@ -543,7 +543,7 @@
         "spec": {
           "id": 5,
           "title": "Cache save",
-          "description": "Shows while the PlexLanguageSyncCacheSaveFailed alert fires: a save to /config failed in the last hour, so learned choices and user tokens may be lost at the next restart. Give the container user write access to /config. Needs the rules from alerts/promql.yaml in a ruler that stores its `ALERTS` series beside the metrics, as Prometheus and Mimir do.",
+          "description": "Shows while the PlexLanguageSyncCacheSaveFailed alert fires: a save to /config failed in the last hour, so learned choices may be lost at the next restart. Give the container user write access to /config. Needs the rules from alerts/promql.yaml in a ruler that stores its `ALERTS` series beside the metrics, as Prometheus and Mimir do.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -639,7 +639,7 @@
         "spec": {
           "id": 6,
           "title": "Token refresh",
-          "description": "Shows while the PlexLanguageSyncTokenRefreshStalled alert fires: plex.tv has not returned the shared users' tokens in two 12-hour refreshes, so a user shared since then, or one whose token changed, gets no tracks set. Check that plex.tv is reachable and PLEX_TOKEN is still valid. Needs the rules from alerts/promql.yaml in a ruler that stores its `ALERTS` series beside the metrics, as Prometheus and Mimir do.",
+          "description": "Shows while the PlexLanguageSyncTokenRefreshStalled alert fires: plex.tv has not returned the shared users' tokens in 24 hours, so a user shared since then, or one whose token changed, gets no tracks set. Check that plex.tv is reachable and PLEX_TOKEN is still valid. Needs the rules from alerts/promql.yaml in a ruler that stores its `ALERTS` series beside the metrics, as Prometheus and Mimir do.",
           "links": [],
           "data": {
             "kind": "QueryGroup",

@@ -125,7 +125,7 @@ func TestAppliedCapFitsMaxCacheSize(t *testing.T) {
 		c.data.ProcessedEpisodes[KeyPrefixScheduler+strconv.Itoa(1000000000+i)] = now
 	}
 
-	_, _, state, err := c.encodeAllForSave()
+	_, state, err := c.encodeAllForSave()
 	if err != nil {
 		t.Fatalf("encodeAllForSave() error = %v", err)
 	}

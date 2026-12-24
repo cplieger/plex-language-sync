@@ -3,6 +3,7 @@ package users
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,7 +21,6 @@ import (
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
-	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/plexclient"
 )
@@ -34,8 +34,15 @@ var _ interface {
 	Name(userID string) string
 } = (*Manager)(nil)
 
+// seedShared gives m the shared users a refresh would, by user ID and token.
+func seedShared(m *Manager, tokens map[string]string) {
+	for uid, token := range tokens {
+		m.shared[id(uid)] = record{ID: id(uid), Name: "user-" + uid, Token: masked.NewSecret(token)}
+	}
+}
+
 func TestManager_InitSeedsAdmin(t *testing.T) {
-	m := NewManager(fakeapi.NewCache(), nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
 
 	// Asserted through the same two-method surface production consumers
@@ -54,10 +61,8 @@ func TestManager_InitSeedsAdmin(t *testing.T) {
 }
 
 func TestManager_InitPreservesExistingShared(t *testing.T) {
-	m := NewManager(fakeapi.NewCache(), nil)
-	fc := m.cache.(*fakeapi.Cache)
-	fc.SetUserTokens(map[string]string{"2": "pre-token"})
-	m.LoadFromCache()
+	m := NewManager(nil)
+	seedShared(m, map[string]string{"2": "pre-token"})
 
 	m.Init(&plex.User{ID: "1", Name: "admin"})
 
@@ -68,52 +73,11 @@ func TestManager_InitPreservesExistingShared(t *testing.T) {
 	}
 }
 
-func TestManager_LoadFromCacheSeedsTokens(t *testing.T) {
-	parsed, _ := url.Parse("http://plex:32400")
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{
-		"2": "friend-token",
-		"3": "other-token",
-	})
-
-	m := NewManager(fc, nil)
-	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
-
-	if m.sharedCount() != 2 {
-		t.Errorf("sharedCount = %d, want 2", m.sharedCount())
-	}
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{})
-	if m.ClientForUser("2", adminClient).Token().Reveal() != "friend-token" {
-		t.Errorf("ClientForUser(2) token mismatch")
-	}
-}
-
-func TestManager_LoadFromCacheSkipsAdmin(t *testing.T) {
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{
-		"1": "admin-token-from-cache",
-		"2": "friend-token",
-	})
-
-	m := NewManager(fc, nil)
-	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
-
-	// sharedCount should be 1 — the admin entry must be ignored.
-	if m.sharedCount() != 1 {
-		t.Errorf("sharedCount = %d, want 1 (admin should be skipped)", m.sharedCount())
-	}
-}
-
 func TestManager_ClientForUser(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"2": "friend-token"})
-
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"2": "friend-token"})
 
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{})
 
@@ -134,12 +98,9 @@ func TestManager_ClientForUser(t *testing.T) {
 }
 
 func TestManager_AllReturnsAdminAndShared(t *testing.T) {
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"2": "t-bob", "3": "t-carol"})
-
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"2": "t-bob", "3": "t-carol"})
 
 	all := m.All()
 	if len(all) != 3 {
@@ -153,7 +114,7 @@ func TestManager_AllReturnsAdminAndShared(t *testing.T) {
 }
 
 func TestManager_NameUnknownReturnsPlaceholder(t *testing.T) {
-	m := NewManager(fakeapi.NewCache(), nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
 	if got := m.Name("999"); got != "unknown-999" {
 		t.Errorf("Name(unknown) = %q, want unknown-999", got)
@@ -175,12 +136,9 @@ func TestManager_NameUnknownReturnsPlaceholder(t *testing.T) {
 func TestManager_ConcurrentClientForUser_TokenRotation(t *testing.T) {
 	t.Parallel()
 	parsed, _ := url.Parse("http://plex:32400")
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"2": "tok-0"})
-
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"2": "tok-0"})
 
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{})
 
@@ -232,20 +190,13 @@ func TestRefreshTokens_HappyPath(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
-	fc := fakeapi.NewCache()
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
 
 	m.refreshTokens(t.Context(), adminClient, "machine-id-123")
 
-	if m.sharedCount() != 2 {
-		t.Fatalf("sharedCount = %d, want 2", m.sharedCount())
-	}
-	if got := fc.UserTokens()["100"]; got != "token-100" {
-		t.Errorf("cache token 100 = %q, want token-100", got)
-	}
-	if got := fc.UserTokens()["200"]; got != "token-200" {
-		t.Errorf("cache token 200 = %q, want token-200", got)
+	if len(m.shared) != 2 {
+		t.Fatalf("shared users = %d, want 2", len(m.shared))
 	}
 	if got := m.ClientForUser("100", adminClient); got.Token().Reveal() != "token-100" {
 		t.Errorf("ClientForUser(100) token = %q, want token-100", got.Token().Reveal())
@@ -265,7 +216,7 @@ func TestManager_NameSanitizesAccountNames(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
-	m := NewManager(fakeapi.NewCache(), nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin\r\nlevel=ERROR"})
 	m.refreshTokens(t.Context(), adminClient, "machine-id-123")
 
@@ -298,12 +249,9 @@ func TestRefreshTokens_EvictsRevokedUsers(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"100": "old-token-100", "200": "token-200"})
-
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"100": "old-token-100", "200": "token-200"})
 
 	// Pre-populate the per-user client cache so we can assert eviction.
 	_ = m.ClientForUser("100", adminClient)
@@ -311,8 +259,8 @@ func TestRefreshTokens_EvictsRevokedUsers(t *testing.T) {
 
 	m.refreshTokens(t.Context(), adminClient, "machine-id-123")
 
-	if m.sharedCount() != 1 {
-		t.Errorf("sharedCount = %d, want 1 (user 200 revoked)", m.sharedCount())
+	if len(m.shared) != 1 {
+		t.Errorf("shared users = %d, want 1 (user 200 revoked)", len(m.shared))
 	}
 	// User 100 should now return a client with the rotated token.
 	if got := m.ClientForUser("100", adminClient); got.Token().Reveal() != "new-token-100" {
@@ -324,14 +272,6 @@ func TestRefreshTokens_EvictsRevokedUsers(t *testing.T) {
 	// selection). Previously this fell back to admin (l-f22).
 	if got := m.ClientForUser("200", adminClient); got != nil {
 		t.Error("ClientForUser(200) should fail closed (nil) after revocation")
-	}
-
-	tokens := fc.UserTokens()
-	if len(tokens) != 1 {
-		t.Errorf("cache should have 1 token, got %d", len(tokens))
-	}
-	if tokens["100"] != "new-token-100" {
-		t.Errorf("cache token 100 = %q, want new-token-100", tokens["100"])
 	}
 }
 
@@ -345,20 +285,17 @@ func TestRefreshTokens_APIFailureKeepsExistingState(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"100": "existing-token"})
-
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"100": "existing-token"})
 
 	m.refreshTokens(t.Context(), adminClient, "machine-id-123")
 
-	if m.sharedCount() != 1 {
-		t.Errorf("sharedCount = %d, want 1 (state preserved on plex.tv failure)", m.sharedCount())
+	if len(m.shared) != 1 {
+		t.Errorf("shared users = %d, want 1 (state preserved on plex.tv failure)", len(m.shared))
 	}
-	if got := fc.UserTokens()["100"]; got != "existing-token" {
-		t.Errorf("cache should be unchanged after failure, got %q", got)
+	if got := m.ClientForUser("100", adminClient); got == nil || got.Token().Reveal() != "existing-token" {
+		t.Errorf("ClientForUser(100) after a failed refresh = %v, want a client with the token it had", got)
 	}
 }
 
@@ -377,166 +314,13 @@ func TestRefreshTokens_SkipsEmptyUserIDOrToken(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
-	fc := fakeapi.NewCache()
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
 
 	m.refreshTokens(t.Context(), adminClient, "machine-id-123")
 
-	if m.sharedCount() != 1 {
-		t.Errorf("sharedCount = %d, want 1 (blanks filtered)", m.sharedCount())
-	}
-}
-
-// --- InitialRefreshWithRetry ---
-
-func testRefreshConfig(maxAttempts int, base, max time.Duration) RefreshConfig {
-	return RefreshConfig{MaxAttempts: maxAttempts, BaseDelay: base, MaxDelay: max}
-}
-
-func TestInitialRefreshWithRetry_cached_users_short_circuit(t *testing.T) {
-	t.Parallel()
-	// plex.tv always returns 500 — the refresh itself fails. Cached
-	// tokens should still let the loop exit after a single attempt.
-	attempts := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		attempts++
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(srv.Close)
-	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
-
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"100": "cached-token"})
-
-	m := NewManager(fc, nil)
-	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
-
-	cfg := testRefreshConfig(5, 10*time.Millisecond, 20*time.Millisecond)
-	m.InitialRefreshWithRetry(t.Context(), adminClient, "mid", cfg)
-
-	if attempts != 1 {
-		t.Errorf("got %d plex.tv attempts, want 1 (cached users should short-circuit)", attempts)
-	}
-}
-
-func TestInitialRefreshWithRetry_success_on_second_attempt(t *testing.T) {
-	t.Parallel()
-
-	attempts := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		attempts++
-		if attempts == 1 {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/xml")
-		_, _ = w.Write([]byte(`<MediaContainer>` +
-			`<SharedServer id="1" username="friend1" userID="100" accessToken="token-100"/>` +
-			`</MediaContainer>`))
-	}))
-	t.Cleanup(srv.Close)
-	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
-
-	m := NewManager(fakeapi.NewCache(), nil)
-	m.Init(&plex.User{ID: "1", Name: "admin"})
-
-	cfg := testRefreshConfig(5, 5*time.Millisecond, 20*time.Millisecond)
-	m.InitialRefreshWithRetry(t.Context(), adminClient, "mid", cfg)
-
-	if attempts != 2 {
-		t.Errorf("got %d plex.tv attempts, want 2 (retry after first 500)", attempts)
-	}
-	if m.sharedCount() != 1 {
-		t.Errorf("sharedCount = %d, want 1 (second attempt populates)", m.sharedCount())
-	}
-}
-
-func TestInitialRefreshWithRetry_gives_up_after_max_attempts(t *testing.T) {
-	t.Parallel()
-
-	attempts := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		attempts++
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(srv.Close)
-	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
-
-	m := NewManager(fakeapi.NewCache(), nil)
-	m.Init(&plex.User{ID: "1", Name: "admin"})
-
-	cfg := testRefreshConfig(3, 5*time.Millisecond, 10*time.Millisecond)
-	m.InitialRefreshWithRetry(t.Context(), adminClient, "mid", cfg)
-
-	if attempts != 3 {
-		t.Errorf("got %d plex.tv attempts, want 3 (exhaust max)", attempts)
-	}
-	if m.sharedCount() != 0 {
-		t.Errorf("sharedCount = %d, want 0", m.sharedCount())
-	}
-}
-
-// Serial (no t.Parallel): asserts wall-clock elapsed under a 1s ceiling to prove
-// cancellation aborts instead of waiting out the backoff. The reason is the
-// real-clock budget, not a shared global.
-func TestInitialRefreshWithRetry_context_cancellation(t *testing.T) {
-	attempts := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		attempts++
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(srv.Close)
-	parsed, _ := url.Parse("http://plex:32400")
-	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
-
-	m := NewManager(fakeapi.NewCache(), nil)
-	m.Init(&plex.User{ID: "1", Name: "admin"})
-
-	// Long delays so the test must rely on context cancellation to exit.
-	cfg := testRefreshConfig(10, 5*time.Second, 10*time.Second)
-	ctx, cancel := context.WithCancel(t.Context())
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
-
-	start := time.Now()
-	m.InitialRefreshWithRetry(ctx, adminClient, "mid", cfg)
-	elapsed := time.Since(start)
-
-	// The core invariant: the retry loop aborts promptly when the
-	// context is cancelled, not waiting out the 5s backoff. Elapsed
-	// well below the shortest backoff proves the cancel path works.
-	if elapsed > time.Second {
-		t.Errorf("elapsed = %v, want <1s (should abort on ctx cancel, not wait out backoff)", elapsed)
-	}
-	// We intentionally do NOT assert attempts >= 1. Under heavy
-	// goroutine scheduling (e.g. `go test -race`) the cancel goroutine
-	// can fire before the first HTTP round-trip lands. When that
-	// happens the retry loop correctly exits at its ctx.Err() pre-check
-	// without making any attempt, which is the desired behaviour. The
-	// elapsed assertion above already proves cancellation aborts the
-	// loop before the backoff sleep would have fired. `attempts` is
-	// captured here so failure diagnostics can show it.
-	_ = attempts
-}
-
-func TestDefaultRefreshConfig(t *testing.T) {
-	// Pin the production tunables so an accidental change surfaces in CI.
-	cfg := DefaultRefreshConfig()
-	if cfg.MaxAttempts != 5 {
-		t.Errorf("MaxAttempts = %d, want 5", cfg.MaxAttempts)
-	}
-	if cfg.BaseDelay != 5*time.Second {
-		t.Errorf("BaseDelay = %v, want 5s", cfg.BaseDelay)
-	}
-	if cfg.MaxDelay != 60*time.Second {
-		t.Errorf("MaxDelay = %v, want 60s", cfg.MaxDelay)
+	if len(m.shared) != 1 {
+		t.Errorf("shared users = %d, want 1 (blanks filtered)", len(m.shared))
 	}
 }
 
@@ -550,12 +334,9 @@ func TestDefaultRefreshConfig(t *testing.T) {
 // then both calls return the identical cached client instance.
 func TestManager_ClientForUserCachesInstance(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"2": "friend-token"})
-
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"2": "friend-token"})
 
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{})
 
@@ -576,12 +357,9 @@ func TestManager_ClientForUserCachesInstance(t *testing.T) {
 // unknown/departed users (pinned in TestManager_ClientForUser).
 func TestManager_ClientForUser_DerivesFromAdminClient(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"2": "friend-token"})
-
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"2": "friend-token"})
 
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{})
 
@@ -614,12 +392,9 @@ func TestManager_ClientForUser_DerivesFromAdminClient(t *testing.T) {
 func TestManager_ConcurrentClientForUser_ConvergesOnOneCachedInstance(t *testing.T) {
 	t.Parallel()
 	parsed, _ := url.Parse("http://plex:32400")
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"2": "stable-token"})
-
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"2": "stable-token"})
 
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{})
 
@@ -666,12 +441,9 @@ func TestManager_ConcurrentClientForUser_ConvergesOnOneCachedInstance(t *testing
 // to accept the stale client would return a client carrying the old token.
 func TestManager_ClientForUserRebuildsAfterTokenRotation(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"2": "tok-old"})
-
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"2": "tok-old"})
 
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{})
 
@@ -698,12 +470,9 @@ func TestManager_ClientForUserRebuildsAfterTokenRotation(t *testing.T) {
 
 // TestRefreshTokens_SkipsAdminIDInSharedList pins the admin-skip guard in
 // refreshTokens (refresh.go): if plex.tv echoes the admin's own userID in the
-// shared-server list it must be excluded from m.shared, from All(), and from
-// the persisted cache tokens. Without the guard the admin lands in m.shared,
-// All() lists it twice (double-processing the admin episode), and the admin
-// token is written to cache.json. This is the refreshTokens counterpart of the
-// existing TestManager_LoadFromCacheSkipsAdmin, which only pins the cache-load
-// path.
+// shared-server list it must be excluded from m.shared and from All(). Without
+// the guard the admin lands in m.shared and All() lists it twice
+// (double-processing the admin episode).
 func TestRefreshTokens_SkipsAdminIDInSharedList(t *testing.T) {
 	t.Parallel()
 
@@ -718,17 +487,13 @@ func TestRefreshTokens_SkipsAdminIDInSharedList(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
-	fc := fakeapi.NewCache()
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
 
 	m.refreshTokens(t.Context(), adminClient, "machine-id-123")
 
-	if m.sharedCount() != 1 {
-		t.Errorf("sharedCount = %d, want 1 (admin ID 1 echoed by plex.tv must be skipped)", m.sharedCount())
-	}
-	if _, ok := fc.UserTokens()["1"]; ok {
-		t.Error("admin token must not be persisted to cache via the shared-user list")
+	if len(m.shared) != 1 {
+		t.Errorf("shared users = %d, want 1 (admin ID 1 echoed by plex.tv must be skipped)", len(m.shared))
 	}
 	adminCount := 0
 	for _, u := range m.All() {
@@ -746,7 +511,7 @@ func TestRefreshTokens_SkipsAdminIDInSharedList(t *testing.T) {
 func TestRefreshLoop_ExitsOnContextCancel(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}})
-	m := NewManager(fakeapi.NewCache(), nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -762,6 +527,61 @@ func TestRefreshLoop_ExitsOnContextCancel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("RefreshLoop did not return within 2s of context cancellation")
 	}
+}
+
+// When plex.tv is down at the start, InitialRefresh asks once and returns, only
+// the admin is followed, and RefreshLoop asks again every five minutes until
+// plex.tv answers, then every twelve hours.
+func TestRefreshRetriesUntilPlexTVAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var calls []time.Duration
+		tv := &http.Client{Transport: tvRoundTrip(func(req *http.Request) (*http.Response, error) {
+			calls = append(calls, time.Since(start))
+			if time.Since(start) < 10*time.Minute {
+				return nil, errors.New("plex.tv is down")
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/xml"}},
+				Body:       io.NopCloser(strings.NewReader(`<MediaContainer><SharedServer id="1" username="friend1" userID="100" accessToken="token-100"/></MediaContainer>`)),
+				Request:    req,
+			}, nil
+		})}
+		parsed, _ := url.Parse("http://plex:32400")
+		adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: tv})
+		m := NewManager(nil)
+		m.Init(&plex.User{ID: "1", Name: "admin"})
+
+		m.InitialRefresh(t.Context(), adminClient, "mid")
+		if took := time.Since(start); took != 0 {
+			t.Errorf("InitialRefresh() took %v with plex.tv down, want one try and no wait", took)
+		}
+		if m.ClientForUser("1", adminClient) != adminClient || m.ClientForUser("100", adminClient) != nil {
+			t.Error("with plex.tv down, want a client for the admin and none for a shared user")
+		}
+		if m.SharedUsersKnown() {
+			t.Error("SharedUsersKnown() = true before plex.tv answered")
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			m.RefreshLoop(ctx, adminClient, "mid")
+			close(done)
+		}()
+		time.Sleep(10*time.Minute + time.Second)
+		if m.ClientForUser("100", adminClient) == nil || !m.SharedUsersKnown() {
+			t.Error("the shared user is not known once plex.tv answered")
+		}
+		time.Sleep(12 * time.Hour)
+		cancel()
+		<-done
+		want := []time.Duration{0, 5 * time.Minute, 10 * time.Minute, 12*time.Hour + 10*time.Minute}
+		if !slices.Equal(calls, want) {
+			t.Errorf("refreshes started at %v, want %v", calls, want)
+		}
+	})
 }
 
 // A slow plex.tv answer delays the next refresh by its own length, so refreshes
@@ -783,7 +603,7 @@ func TestRefreshLoop_WaitsAnIntervalAfterEachRefreshEnds(t *testing.T) {
 		})}
 		parsed, _ := url.Parse("http://plex:32400")
 		adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: tv})
-		m := NewManager(fakeapi.NewCache(), nil)
+		m := NewManager(nil)
 		m.Init(&plex.User{ID: "1", Name: "admin"})
 
 		ctx, cancel := context.WithCancel(t.Context())
@@ -811,7 +631,7 @@ func (f tvRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) { retu
 // it must log the INFO "shared users pruned (revoked or unshared)" carrying
 // the exact pruned count and the revoked user_id so an operator can see WHICH
 // users lost access. TestRefreshTokens_EvictsRevokedUsers pins only the
-// resulting state (sharedCount / cache tokens), never this audit line, so a
+// resulting state, never this audit line, so a
 // mutant that drops the pruned-log block or reports the wrong count survives.
 //
 // Not parallel: this test swaps the process-global default slog logger.
@@ -826,11 +646,9 @@ func TestRefreshTokens_LogsPrunedUsersAudit(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"100": "old-token-100", "200": "token-200"})
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"100": "old-token-100", "200": "token-200"})
 
 	var buf bytes.Buffer
 	capture.SwapDefault(t, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -849,7 +667,7 @@ func TestRefreshTokens_LogsPrunedUsersAudit(t *testing.T) {
 	}
 }
 
-// A pruned user ID was read from plex.tv or the cache, so a hostile one must
+// A pruned user ID was read from plex.tv, so a hostile one must
 // reach the audit line as one line.
 //
 // Not parallel: it swaps the process-global default logger.
@@ -865,11 +683,9 @@ func TestRefreshTokens_PrunedUserIDsSanitizedInLog(t *testing.T) {
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
 
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"100": "old-token-100", hostile: "token-200"})
-	m := NewManager(fc, nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-	m.LoadFromCache()
+	seedShared(m, map[string]string{"100": "old-token-100", hostile: "token-200"})
 	rec := capture.Default(t)
 
 	m.refreshTokens(t.Context(), adminClient, "machine-id-123")
@@ -896,15 +712,11 @@ func TestSharedUsersGaugeFollowsTheSharedMap(t *testing.T) {
 	t.Cleanup(srv.Close)
 	parsed, _ := url.Parse("http://plex:32400")
 	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
-	fc := fakeapi.NewCache()
-	fc.SetUserTokens(map[string]string{"100": "token-100"})
 	metrics := obs.New("test")
-	m := NewManager(fc, metrics)
+	m := NewManager(metrics)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
-
-	m.LoadFromCache()
-	if got := metrictest.Value(t, metrics, "plex_language_sync_shared_users"); got != 1 {
-		t.Errorf("shared_users after loading one cached user = %v, want 1", got)
+	if got := metrictest.Value(t, metrics, "plex_language_sync_shared_users"); got != 0 {
+		t.Errorf("shared_users before the first refresh = %v, want 0", got)
 	}
 	if err := m.refreshTokens(t.Context(), adminClient, "machine-id-123"); err != nil {
 		t.Fatal(err)

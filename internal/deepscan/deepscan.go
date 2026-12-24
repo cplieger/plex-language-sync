@@ -88,6 +88,7 @@ type Scheduler struct {
 	// already logged, once per process.
 	loggedUnknownUsers sync.Map
 	userClient         userClientFunc
+	usersKnown         func() bool
 	saveCache          cacheSaver
 	live               beater
 	metrics            *obs.Metrics
@@ -126,6 +127,10 @@ type Deps struct {
 	Stamp *scheduler.Stamp
 	// UserClient returns the per-user episode reader for a userID.
 	UserClient userClientFunc
+	// UsersKnown reports whether the shared users are known yet; a pass that
+	// starts before they are is not complete, so the next one covers its
+	// window for them. Nil means they are.
+	UsersKnown func() bool
 	// Sync replays recorded choices and seeds added episodes.
 	Sync syncer
 	// SaveCache flushes the cache to disk. May be nil in tests that do not
@@ -146,6 +151,7 @@ func New(cfg Config, deps *Deps) *Scheduler {
 		cache:      deps.Cache,
 		stamp:      deps.Stamp,
 		userClient: deps.UserClient,
+		usersKnown: deps.UsersKnown,
 		sync:       deps.Sync,
 		saveCache:  deps.SaveCache,
 		live:       deps.Liveness,
@@ -255,9 +261,10 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 	}
 	sinceUnix := time.Now().Add(-lookback).Unix()
 
+	usersKnown := s.usersKnown == nil || s.usersKnown()
 	histComplete, unknownUsers := s.processRecentHistory(ctx, sinceUnix)
 	addedComplete := s.processRecentlyAdded(ctx, sinceUnix)
-	complete = histComplete && addedComplete && ctx.Err() == nil
+	complete = usersKnown && histComplete && addedComplete && ctx.Err() == nil
 	s.metrics.DeepScanFinished(complete, time.Now())
 
 	slog.Info("deep analysis completed",

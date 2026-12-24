@@ -1,14 +1,5 @@
-// Package users owns the per-user state, token storage, and per-user
-// Plex client cache.
-//
-// Inviolate contracts:
-//
-//   - The on-disk cache schema is untouched; the Manager reads and writes
-//     tokens through the tokenStore interface, never by mutating the cache state
-//     directly.
-//   - Initial-refresh retry semantics (5 attempts, 5s base, 2x backoff,
-//     60s cap, short-circuit on cached users, context-cancel aware) live on
-//     a RefreshConfig value so tests can shrink them.
+// Package users owns the per-user state, the shared users' Plex tokens, which
+// it keeps in memory only, and the per-user Plex client cache.
 package users
 
 import (
@@ -51,19 +42,10 @@ type Account struct {
 	ID string
 }
 
-// tokenStore is the persistence this package needs: read and write the
-// shared-user token map. Declared here so a test fake implements two
-// methods instead of the cache's full surface.
-type tokenStore interface {
-	UserTokens() map[string]string
-	SetUserTokens(tokens map[string]string)
-}
-
 // Manager owns the shared-user map, the per-user HTTP client cache, and
 // the admin user identity. All fields are guarded by mu; the manager is
 // safe for concurrent use.
 type Manager struct {
-	cache   tokenStore
 	metrics *obs.Metrics
 	shared  map[id]record       // keyed by typed userID
 	clients map[id]*plex.Client // cached per-user clients
@@ -72,15 +54,15 @@ type Manager struct {
 	failingSince time.Time
 	admin        record
 	mu           sync.Mutex
+	known        bool // plex.tv has named the shared users since the start
 }
 
 // NewManager returns a Manager with empty shared-user and client maps,
 // recording the shared-user count on metrics, which may be nil. The Init
 // method (called by the composition root after the admin user is resolved)
 // seeds the admin identity.
-func NewManager(c tokenStore, metrics *obs.Metrics) *Manager {
+func NewManager(metrics *obs.Metrics) *Manager {
 	return &Manager{
-		cache:   c,
 		metrics: metrics,
 		shared:  make(map[id]record),
 		clients: make(map[id]*plex.Client),
@@ -98,29 +80,6 @@ func (m *Manager) Init(admin *plex.User) {
 		m.shared = make(map[id]record)
 	}
 	m.clients = make(map[id]*plex.Client)
-}
-
-// LoadFromCache seeds the shared-user map from cached tokens. Cached entries
-// use synthetic display names ("user-{id}") until a successful plex.tv
-// refresh supplies the real username. Called at startup so the app can
-// operate on per-user tokens when plex.tv is unreachable.
-func (m *Manager) LoadFromCache() {
-	tokensCopy := m.cache.UserTokens()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for uidStr, token := range tokensCopy {
-		uid := id(uidStr)
-		// Mirrors the s.AccessToken.IsZero() guard in refreshTokens so a
-		// corrupted-cache phantom user never enters m.shared.
-		if uid == m.admin.ID || token == "" {
-			continue
-		}
-		if _, exists := m.shared[uid]; !exists {
-			m.shared[uid] = record{ID: uid, Token: masked.NewSecret(token), Name: "user-" + uidStr}
-		}
-	}
-	m.metrics.SharedUsers(len(m.shared))
 }
 
 // ClientForUser returns a *plex.Client scoped to userID's token, derived from
@@ -152,13 +111,12 @@ func (m *Manager) ClientForUser(userID string, adminClient *plex.Client) *plex.C
 	return c
 }
 
-// sharedCount returns the number of shared (non-admin) users currently
-// known. Used by InitialRefreshWithRetry to detect whether a refresh
-// populated any users, independent of whether the plex.tv call succeeded.
-func (m *Manager) sharedCount() int {
+// SharedUsersKnown reports whether plex.tv has named the shared users since
+// the start.
+func (m *Manager) SharedUsersKnown() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.shared)
+	return m.known
 }
 
 // All returns the admin plus all shared users as Account values. Account has

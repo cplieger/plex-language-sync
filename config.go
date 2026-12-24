@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/langtag/v3"
-	"github.com/cplieger/plex-language-sync/internal/cache"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 )
 
@@ -57,7 +55,6 @@ type config struct {
 	updateLevel       string // "show" or "season"
 	updateStrategy    string // "all" or "next"
 	caCertPath        string
-	keyPath           string // the key file that seals user tokens; absolute
 	metricsListenAddr string // empty: no ops listener
 	ignoreLabels      []string
 	ignoreLibraries   []string
@@ -105,7 +102,6 @@ func loadConfig() config {
 		caCertPath:       envx.String(envx.K("PLEX_CA_CERT_PATH")),
 		subtitleTier:     loadSubtitleTier(),
 	}
-	cfg.keyPath = loadKeyPath()
 	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval()
 	cfg.metricsListenAddr = loadMetricsListenAddr()
 
@@ -168,7 +164,6 @@ func logConfig(cfg *config) {
 		"ignore_libraries", len(cfg.ignoreLibraries),
 		"log_level", cfg.logLevel.String(),
 		"ca_cert_path", configuredOrUnset(cfg.caCertPath),
-		"key_path", configuredOrUnset(envx.String(envx.K("KEY_PATH"))), // cfg.keyPath holds the default when unset
 		"metrics_listen_addr", configuredOrUnset(cfg.metricsListenAddr))
 }
 
@@ -196,33 +191,6 @@ func requireEnv(key envx.Key) masked.Secret {
 		slog.Warn("surrounding whitespace removed from a setting", "key", key.String())
 	}
 	return masked.NewSecret(v)
-}
-
-// loadKeyPath reads KEY_PATH, defaulting to a key folder of its own inside
-// cacheDir, which sealed asks 0700 for. A relative path, or one that takes a
-// cache file's name, exits, naming the key and not the value.
-func loadKeyPath() string {
-	path := cmp.Or(envx.String(envx.K("KEY_PATH")), filepath.Join(cacheDir, "keys", "key"))
-	if !filepath.IsAbs(path) {
-		slog.Error("invalid KEY_PATH", "want", "an absolute path")
-		os.Exit(1)
-	}
-	if takesCacheName(path) {
-		slog.Error("invalid KEY_PATH", "want", "a path that is not a cache file in /config or under one")
-		os.Exit(1)
-	}
-	return path
-}
-
-// takesCacheName reports whether the absolute path, cleaned, is a file the app
-// writes in cacheDir or lies under one, as /config/state.json/key does.
-func takesCacheName(path string) bool {
-	rel, err := filepath.Rel(cacheDir, filepath.Clean(path))
-	if err != nil || !filepath.IsLocal(rel) {
-		return false
-	}
-	first, _, _ := strings.Cut(rel, string(filepath.Separator))
-	return first == lastRunStampName || cache.IsFileName(first)
 }
 
 // loadProxy reads the outbound proxy and exits on a refusal, whose text

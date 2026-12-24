@@ -1,7 +1,6 @@
 package cache
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,12 +11,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/go/slogx/capture"
 )
 
@@ -36,7 +35,6 @@ func loadDir(t *testing.T, c *Cache, dir string) error {
 var accepted = map[string]string{
 	legacyCacheFile: `{"processed_episodes":null,"language_profiles":null,"user_tokens":null}`,
 	profilesFile:    `{"language_profiles":null}`,
-	tokensFile:      `{"user_tokens":null}`,
 	stateFile:       `{"processed_episodes":null}`,
 }
 
@@ -89,7 +87,7 @@ func TestInspect_eachOutcome(t *testing.T) {
 			}
 		}
 	}
-	for _, file := range []string{legacyCacheFile, profilesFile, tokensFile, stateFile} {
+	for _, file := range []string{legacyCacheFile, profilesFile, stateFile} {
 		rows := []row{
 			{name: "accepted", setup: write(accepted[file])},
 			{name: "not JSON", setup: write("{not json"), want: errNotObject, refused: true},
@@ -151,19 +149,6 @@ func TestInspect_eachOutcome(t *testing.T) {
 					t.Errorf("the refused %s changed", file)
 				}
 			})
-		}
-	}
-}
-
-// IsFileName knows the four files Inspect reads and no other name.
-func TestIsFileName(t *testing.T) {
-	t.Parallel()
-	for name, want := range map[string]bool{
-		legacyCacheFile: true, profilesFile: true, tokensFile: true, stateFile: true,
-		"keys": false, "profiles.json.tmp": false, "": false,
-	} {
-		if got := IsFileName(name); got != want {
-			t.Errorf("IsFileName(%q) = %v, want %v", name, got, want)
 		}
 	}
 }
@@ -251,7 +236,7 @@ func TestInspect_acceptsAPreSplitCacheJSON(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, legacyCacheFile), []byte(preSplit), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := newSealed()
+	c := New()
 	if err := loadDir(t, c, dir); err != nil {
 		t.Fatalf("Load() of a pre-split cache.json = %v", err)
 	}
@@ -269,110 +254,50 @@ func TestInspect_acceptsAPreSplitCacheJSON(t *testing.T) {
 	}
 }
 
-// previousKeyToken returns a Sealer whose previous key sealed "t2" as stored,
-// so a start that opens stored owes a reseal.
-func previousKeyToken(t *testing.T) (s *sealed.Sealer, stored string) {
-	t.Helper()
-	ctx := t.Context()
-	kf, err := sealed.OpenKeyFile(ctx, filepath.Join(t.TempDir(), "keys", "key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = kf.Close() })
-	if err := kf.Create(ctx); err != nil {
-		t.Fatal(err)
-	}
-	s = kf.Sealer()
-	if stored, err = s.SealAtRest(tokenPurpose, []byte("t2")); err != nil {
-		t.Fatal(err)
-	}
-	none := func(context.Context, sealed.ResealInput) (sealed.ResealPending, error) {
-		return sealed.ResealPending{}, nil
-	}
-	hook := sealed.ResealHook{
-		Pending: none,
-		Reseal:  func(context.Context, sealed.ResealInput) (int, error) { return 0, nil },
-	}
-	var stdout, stderr bytes.Buffer
-	in := sealed.RotateInput{KeyFile: kf, Hooks: map[string]sealed.ResealHook{"plex-language-sync.tokens": hook}}
-	if code := sealed.RunRotateKey(ctx, in, nil, &stdout, &stderr); code != 0 {
-		t.Fatalf("RunRotateKey() = %d, stderr %s", code, stderr.String())
-	}
-	return s, stored
-}
-
-// The start writes only what it owes: the split files a legacy cache.json
-// still supplies, and tokens.json for a reseal. A file it accepted and owes
-// nothing is left byte for byte, an unknown field a newer release wrote
-// included.
-func TestLoad_writesOnlyWhatTheStartOwes(t *testing.T) {
+// A migration writes only the split files that are absent. A file the start
+// accepted is left byte for byte, an unknown field a newer release wrote
+// included. tokens.json, where earlier releases kept the shared users' Plex
+// tokens, goes at every start.
+func TestLoad_writesOnlyWhatAMigrationOwes(t *testing.T) {
 	t.Parallel()
-	const legacy = `{"processed_episodes":{"timeline:1":2000000000},"language_profiles":{"1":{"jpn":"LEGACY"}},"user_tokens":null}`
+	const legacy = `{"processed_episodes":{"timeline:1":2000000000},"language_profiles":{"1":{"jpn":"LEGACY"}},"user_tokens":{"2":"t2"}}`
 	const state = `{"processed_episodes":{"timeline:9":2000000000},"from_a_newer_release":1}`
 	const profiles = `{"language_profiles":{"1":{"jpn":"SPLIT"}},"from_a_newer_release":1}`
 	for _, tc := range []struct {
-		files     map[string]string // the folder before the start; tokens.json "RESEAL" holds a previous-key token
-		name      string
-		rewritten []string
-		kept      []string
+		files map[string]string
+		name  string
+		kept  []string
 	}{
-		{
-			name:      "a migration and a reseal",
-			files:     map[string]string{legacyCacheFile: legacy, tokensFile: "RESEAL", stateFile: state},
-			rewritten: []string{profilesFile, tokensFile},
-			kept:      []string{stateFile},
-		},
-		{
-			name:      "a migration only",
-			files:     map[string]string{legacyCacheFile: legacy, stateFile: state},
-			rewritten: []string{profilesFile, tokensFile},
-			kept:      []string{stateFile},
-		},
-		{
-			name:      "a reseal only",
-			files:     map[string]string{profilesFile: profiles, tokensFile: "RESEAL", stateFile: state},
-			rewritten: []string{tokensFile},
-			kept:      []string{profilesFile, stateFile},
-		},
+		{name: "a migration", files: map[string]string{legacyCacheFile: legacy, stateFile: state, "tokens.json": "{}"}, kept: []string{stateFile}},
+		{name: "no migration", files: map[string]string{profilesFile: profiles, stateFile: state, "tokens.json": "{}"}, kept: []string{profilesFile, stateFile}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s, stored := previousKeyToken(t)
 			dir := t.TempDir()
-			written := map[string]string{}
 			for name, content := range tc.files {
-				if content == "RESEAL" {
-					content = `{"user_tokens":{"2":"` + stored + `"}}`
-				}
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				written[name] = digestOf(content)
 			}
 			c := New()
-			c.SetSealer(s)
 			if err := loadDir(t, c, dir); err != nil {
 				t.Fatalf("Load() = %v", err)
 			}
 			for _, name := range tc.kept {
-				if got := entryOf(t, filepath.Join(dir, name)); got != written[name] {
-					t.Errorf("the start rewrote %s, which it accepted and owed nothing", name)
+				if got := entryOf(t, filepath.Join(dir, name)); got != digestOf(tc.files[name]) {
+					t.Errorf("the start rewrote %s, which it accepted", name)
 				}
 			}
-			for _, name := range tc.rewritten {
-				if got := entryOf(t, filepath.Join(dir, name)); got == written[name] {
-					t.Errorf("the start did not write %s, which it owed", name)
-				}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if tc.files[tokensFile] == "RESEAL" {
-				if _, current, err := s.OpenAtRest(tokenPurpose, readTokens(t, dir)["2"]); err != nil || !current {
-					t.Errorf("tokens.json after the start opens current=%v, err=%v; want the current key", current, err)
-				}
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
 			}
-			if _, ok := tc.files[legacyCacheFile]; ok {
-				if _, err := os.Lstat(filepath.Join(dir, legacyCacheFile)); !errors.Is(err, fs.ErrNotExist) {
-					t.Errorf("cache.json is still there once the split set is on disk (lstat: %v)", err)
-				}
+			if want := []string{profilesFile, stateFile}; !slices.Equal(names, want) {
+				t.Errorf("the folder holds %v after the start, want %v", names, want)
 			}
 			if c.data.LanguageProfiles["1"]["jpn"] == "" {
 				t.Errorf("profiles = %v, want the section the start read", c.data.LanguageProfiles)
@@ -396,7 +321,7 @@ func TestLoad_keepsTheLegacyFileUntilTheSplitSetIsDurable(t *testing.T) {
 		return res, err
 	}
 	rec := capture.Default(t)
-	if err := loadDir(t, newSealed(), dir); err != nil {
+	if err := loadDir(t, New(), dir); err != nil {
 		t.Fatalf("Load() = %v", err)
 	}
 	if n := rec.CountExact("cache.legacy.kept"); n != 1 {
@@ -411,7 +336,7 @@ func TestLoad_keepsTheLegacyFileUntilTheSplitSetIsDurable(t *testing.T) {
 	}
 
 	writeInRoot = prev
-	again := newSealed()
+	again := New()
 	if err := loadDir(t, again, dir); err != nil {
 		t.Fatalf("the next Load() = %v", err)
 	}
@@ -445,7 +370,7 @@ func TestLoad_keepsALegacyFileReplacedSinceTheStartReadIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := capture.Default(t)
-	newSealed().Load(snap)
+	New().Load(snap)
 	if got := entryOf(t, filepath.Join(dir, legacyCacheFile)); got != digestOf(accepted[legacyCacheFile]) {
 		t.Error("cache.json is not the file put there after the start read it")
 	}
@@ -513,27 +438,6 @@ func keptLegacy(t *testing.T, c *Cache, snap *Snapshot, dir, reason string) {
 	}
 }
 
-// A reseal the start owed and could not write leaves the old tokens.json, which
-// no reopen may vouch for: cache.json stays. Not parallel: it stubs a seam.
-func TestLoad_keepsTheLegacyFileWhenAnOwedWriteFails(t *testing.T) {
-	s, stored := previousKeyToken(t)
-	dir := legacyBesideSplit(t)
-	writeTokens(t, dir, map[string]string{"2": stored})
-	stubSeam(t, &writeInRoot, func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
-		if name == tokensFile {
-			return filesafe.Result{}, syscall.ENOSPC
-		}
-		return filesafe.WriteFileInRoot(ctx, root, name, data, opts...)
-	})
-	snap, err := Inspect(t.Context(), dir)
-	if err != nil {
-		t.Fatalf("Inspect() = %v", err)
-	}
-	c := New()
-	c.SetSealer(s)
-	keptLegacy(t, c, snap, dir, "tokens.json is not known to be on disk")
-}
-
 // A split file replaced after the start read it is not the file the start
 // accepted: cache.json stays. Not parallel: it swaps the default logger.
 func TestLoad_keepsTheLegacyFileBesideAReplacedSplitFile(t *testing.T) {
@@ -549,7 +453,7 @@ func TestLoad_keepsTheLegacyFileBesideAReplacedSplitFile(t *testing.T) {
 	if err := os.Rename(restored, filepath.Join(dir, stateFile)); err != nil {
 		t.Fatal(err)
 	}
-	keptLegacy(t, newSealed(), snap, dir, "state.json changed since the start read it")
+	keptLegacy(t, New(), snap, dir, "state.json changed since the start read it")
 }
 
 // With the folder's sync unconfirmed, cache.json stays. Not parallel: it stubs
@@ -563,7 +467,7 @@ func TestLoad_keepsTheLegacyFileWhileTheFolderSyncIsUnconfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Inspect() = %v", err)
 	}
-	keptLegacy(t, newSealed(), snap, dir, "cannot sync the cache folder")
+	keptLegacy(t, New(), snap, dir, "cannot sync the cache folder")
 }
 
 // A split file the start cannot sync is not known to be on disk: cache.json
@@ -581,7 +485,7 @@ func TestLoad_keepsTheLegacyFileWhenASplitFileCannotSync(t *testing.T) {
 		}
 		return f, info, err
 	})
-	keptLegacy(t, newSealed(), snap, dir, "cannot sync state.json")
+	keptLegacy(t, New(), snap, dir, "cannot sync state.json")
 }
 
 // A removal whose folder sync is unconfirmed still says so on both completion
@@ -610,7 +514,7 @@ func TestLoad_reportsAnUnsyncedLegacyRemoval(t *testing.T) {
 				return filesafe.SyncDirInRoot(root, name, opts...)
 			})
 			rec := capture.Default(t)
-			if err := loadDir(t, newSealed(), dir); err != nil {
+			if err := loadDir(t, New(), dir); err != nil {
 				t.Fatalf("Load() = %v", err)
 			}
 			if _, err := os.Lstat(filepath.Join(dir, legacyCacheFile)); !errors.Is(err, fs.ErrNotExist) {

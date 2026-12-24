@@ -34,10 +34,10 @@ import (
 func TestLogQLRules(t *testing.T) {
 	lines := renderLines(t, func() {
 		c := cache.New()
-		mgr := users.NewManager(c, nil)
+		mgr := users.NewManager(nil)
 		mgr.Init(&plex.User{ID: "1", Name: "admin"})
 		runCompleteDeepScan(t, c, mgr, failingSave(t))
-		mgr.InitialRefreshWithRetry(t.Context(), sharedUsersTV(t, false), "machine-id", users.DefaultRefreshConfig())
+		mgr.InitialRefresh(t.Context(), sharedUsersTV(t, false), "machine-id")
 		stallResolution()
 		saveOnShutdown(func() {}, failingSave(t))
 		logCacheRefusal(&cache.FileError{Name: "state.json", Err: errors.New("not a JSON object")})
@@ -91,17 +91,17 @@ func TestCacheSaveFailedRuleMatchesEveryFailedSave(t *testing.T) {
 	}{
 		{name: "deep scan save fails", want: 1, run: func(t *testing.T) {
 			c := cache.New()
-			runCompleteDeepScan(t, c, users.NewManager(c, nil), failingSave(t))
+			runCompleteDeepScan(t, c, users.NewManager(nil), failingSave(t))
 		}},
 		{name: "deep scan save succeeds", want: 0, run: func(t *testing.T) {
 			c := cache.New()
-			runCompleteDeepScan(t, c, users.NewManager(c, nil), (&persister{cache: c, dir: t.TempDir()}).save)
+			runCompleteDeepScan(t, c, users.NewManager(nil), (&persister{cache: c, dir: t.TempDir()}).save)
 		}},
 		{name: "shutdown save fails", want: 1, run: func(t *testing.T) { saveOnShutdown(func() {}, failingSave(t)) }},
 		{name: "token refresh fails", logs: "failed to refresh shared user tokens", run: func(t *testing.T) {
-			mgr := users.NewManager(cache.New(), nil)
+			mgr := users.NewManager(nil)
 			mgr.Init(&plex.User{ID: "1", Name: "admin"})
-			mgr.InitialRefreshWithRetry(t.Context(), sharedUsersTV(t, true), "machine-id", users.RefreshConfig{MaxAttempts: 1})
+			mgr.InitialRefresh(t.Context(), sharedUsersTV(t, true), "machine-id")
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

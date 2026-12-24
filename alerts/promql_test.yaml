@@ -255,7 +255,7 @@ tests:
               instance: a
             exp_annotations:
               summary: "plex-language-sync could not save its cache"
-              description: "A save of the cache to /config failed in the last hour, so learned profiles and user tokens may be lost on the next restart. Give the container user write access to /config.\n"
+              description: "A save of the cache to /config failed in the last hour, so learned profiles may be lost on the next restart. Give the container user write access to /config.\n"
       - eval_time: 2h30m
         alertname: PlexLanguageSyncCacheSaveFailed
         exp_alerts: []
@@ -517,7 +517,7 @@ tests:
               instance: a
             exp_annotations:
               summary: "plex-language-sync cannot refresh its shared users' tokens"
-              description: "plex.tv has not returned the shared users' tokens in two 12h refreshes, so a user shared since then, or one whose token changed, gets no tracks set. Read the `failed to refresh shared user tokens` lines, and check that plex.tv is reachable and PLEX_TOKEN is still valid.\n"
+              description: "plex.tv has not returned the shared users' tokens in 24h, so a user shared since then, or one whose token changed, gets no tracks set. Read the `failed to refresh shared user tokens` lines, and check that plex.tv is reachable and PLEX_TOKEN is still valid.\n"
       - eval_time: 105m
         alertname: PlexLanguageSyncTokenRefreshStalled
         exp_alerts: []

@@ -33,22 +33,4 @@ func TestCacheRoundTrip(t *testing.T) {
 	if _, ok := c.SubtitleLangForAudio("user1", ""); ok {
 		t.Error("empty audio lang should not be stored")
 	}
-
-	// Token set/get round-trip with defensive copy.
-	tokens := map[string]string{"u1": "t1", "u2": "t2"}
-	c.SetUserTokens(tokens)
-	got := c.UserTokens()
-	if len(got) != 2 || got["u1"] != "t1" || got["u2"] != "t2" {
-		t.Errorf("UserTokens = %v, want map[u1:t1 u2:t2]", got)
-	}
-	// Mutating the returned map must not affect cache state.
-	got["u1"] = "mutated"
-	if c.UserTokens()["u1"] != "t1" {
-		t.Error("UserTokens should return a defensive copy")
-	}
-	// Mutating the input map after SetUserTokens must not affect cache.
-	tokens["u1"] = "mutated"
-	if c.UserTokens()["u1"] != "t1" {
-		t.Error("SetUserTokens should defensive-copy its input")
-	}
 }
