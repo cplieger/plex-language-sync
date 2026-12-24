@@ -31,8 +31,6 @@ type Contract interface {
 	NewestObservedAt(userID string, match func(key string) bool) int64
 	AppliedFor(userID, ratingKey string) (streams.Applied, bool)
 	RecordApplied(userID, ratingKey string, a streams.Applied)
-	UserTokens() map[string]string
-	SetUserTokens(tokens map[string]string)
 }
 
 // Run exercises the persisted-cache contract against c.
@@ -54,15 +52,6 @@ func Run(t *testing.T, c Contract) {
 		c.MarkProcessed("contract-key")
 		if !c.WasRecentlyProcessed("contract-key") {
 			t.Error("after MarkProcessed, WasRecentlyProcessed should be true")
-		}
-	})
-
-	t.Run("tokens_roundtrip", func(t *testing.T) {
-		tokens := map[string]string{"a": "1", "b": "2"}
-		c.SetUserTokens(tokens)
-		got := c.UserTokens()
-		if got["a"] != "1" || got["b"] != "2" {
-			t.Errorf("UserTokens = %v, want map[a:1 b:2]", got)
 		}
 	})
 

@@ -10,7 +10,6 @@ package fakeapi
 
 import (
 	"cmp"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -25,14 +24,13 @@ import (
 //
 // The surface is exactly cachecontract.Contract, and cachecontract.Run is run
 // against it: consumers assert on the fake through the same readers production code
-// uses (WasRecentlyProcessed, IntentFor, UserTokens) rather than through
+// uses (WasRecentlyProcessed, IntentFor) rather than through
 // fake-only inspectors.
 type Cache struct {
 	processed    map[string]time.Time
 	profiles     map[string]map[string]string
 	intents      map[string]map[string]streams.Intent
 	applied      map[string]map[string]streams.Applied
-	tokens       map[string]string
 	recentWindow time.Duration
 	mu           sync.Mutex
 }
@@ -46,7 +44,6 @@ func NewCache() *Cache {
 		profiles:     make(map[string]map[string]string),
 		intents:      make(map[string]map[string]streams.Intent),
 		applied:      make(map[string]map[string]streams.Applied),
-		tokens:       make(map[string]string),
 		recentWindow: 5 * time.Minute,
 	}
 }
@@ -215,23 +212,4 @@ func (c *Cache) RecordApplied(userID, ratingKey string, a streams.Applied) {
 		c.applied[userID] = make(map[string]streams.Applied)
 	}
 	c.applied[userID][ratingKey] = a
-}
-
-// UserTokens returns a defensive copy of the userID → accessToken map.
-func (c *Cache) UserTokens() map[string]string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make(map[string]string, len(c.tokens))
-	maps.Copy(out, c.tokens)
-	return out
-}
-
-// SetUserTokens replaces the token map wholesale. Nil clears the map
-// to an empty non-nil value.
-func (c *Cache) SetUserTokens(tokens map[string]string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	next := make(map[string]string, len(tokens))
-	maps.Copy(next, tokens)
-	c.tokens = next
 }

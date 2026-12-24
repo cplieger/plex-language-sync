@@ -357,7 +357,7 @@ func TestCacheSaveFailuresCountedOnBothPaths(t *testing.T) {
 	p := &persister{cache: c, dir: notADir, metrics: m}
 	const family = "plex_language_sync_cache_save_failures_total"
 
-	mgr := users.NewManager(c, nil)
+	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

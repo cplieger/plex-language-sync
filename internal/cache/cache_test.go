@@ -21,16 +21,15 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/cachecontract"
 	"pgregory.net/rapid"
 )
 
-// splitFiles lists the three split-layout file names, used by tests that
-// assert per-file properties.
-var splitFiles = []string{profilesFile, tokensFile, stateFile}
+// splitFiles lists the split-layout file names, used by tests that assert
+// per-file properties.
+var splitFiles = []string{profilesFile, stateFile}
 
 // --- Load: fresh dir / missing files ---
 
@@ -47,9 +46,6 @@ func TestCacheLoadFreshDirIsNil(t *testing.T) {
 	if c.data.LanguageProfiles == nil {
 		t.Error("LanguageProfiles should be initialized even on a fresh dir")
 	}
-	if c.data.UserTokens == nil {
-		t.Error("UserTokens should be initialized even on a fresh dir")
-	}
 }
 
 // --- Save / Load round-trip + on-disk guarantees ---
@@ -58,14 +54,13 @@ func TestCacheSaveLoadRoundTrip(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	orig := newSealed()
+	orig := New()
 	orig.data.ProcessedEpisodes = map[string]int64{
 		"play:1:100": time.Now().Unix(),
 	}
 	orig.data.LanguageProfiles = map[string]map[string]string{
 		"1": {"jpn": "eng", "eng": ""},
 	}
-	orig.data.UserTokens = map[string]string{"2": "t2"}
 
 	if err := orig.Save(dir); err != nil {
 		t.Fatalf("Save() error = %v", err)
@@ -75,7 +70,7 @@ func TestCacheSaveLoadRoundTrip(t *testing.T) {
 			t.Errorf("Save() did not write %s: %v", name, err)
 		}
 	}
-	loaded := newSealed()
+	loaded := New()
 	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -87,9 +82,6 @@ func TestCacheSaveLoadRoundTrip(t *testing.T) {
 	// survive the disk round-trip rather than being dropped on save or load.
 	if got, ok := loaded.data.LanguageProfiles["1"]["eng"]; !ok || got != "" {
 		t.Errorf("LanguageProfiles[1][eng] = %q (present=%v), want empty string present", got, ok)
-	}
-	if loaded.data.UserTokens["2"] != "t2" {
-		t.Errorf("UserTokens[2] = %q, want t2", loaded.data.UserTokens["2"])
 	}
 }
 
@@ -106,7 +98,7 @@ func TestCacheLoadIgnoresRetiredMarkerKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := newSealed()
+	c := New()
 	if err := loadDir(t, c, dir); err != nil {
 		t.Errorf("Load() with a retired key in state.json = %v, want nil", err)
 	}
@@ -128,7 +120,7 @@ func TestLoadStateWithoutApplied(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := newSealed()
+	c := New()
 	if err := loadDir(t, c, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -152,7 +144,7 @@ func TestLoadStateWithoutApplied(t *testing.T) {
 func TestCacheSaveLeavesNoTempFileOnSuccess(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c := newSealed()
+	c := New()
 
 	if err := c.Save(dir); err != nil {
 		t.Fatalf("Save() error = %v", err)
@@ -167,7 +159,7 @@ func TestCacheSaveLeavesNoTempFileOnSuccess(t *testing.T) {
 	}
 	for _, e := range entries {
 		switch e.Name() {
-		case profilesFile, tokensFile, stateFile:
+		case profilesFile, stateFile:
 		default:
 			t.Errorf("unexpected file %q left behind by Save", e.Name())
 		}
@@ -177,8 +169,7 @@ func TestCacheSaveLeavesNoTempFileOnSuccess(t *testing.T) {
 func TestCacheSaveEnforces0600Permissions(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c := newSealed()
-	c.data.UserTokens = map[string]string{"7": "secret-token"}
+	c := New()
 
 	if err := c.Save(dir); err != nil {
 		t.Fatalf("Save() error = %v", err)
@@ -188,8 +179,7 @@ func TestCacheSaveEnforces0600Permissions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Every cache file is user-only (tokens live in one of them and the
-		// uniform mode keeps the contract simple). Reject group/other bits.
+		// Every cache file is user-only. Reject group/other bits.
 		if got := info.Mode().Perm() & 0o077; got != 0 {
 			t.Errorf("%s perm = %v (group/other bits set), want 0600",
 				name, info.Mode().Perm())
@@ -204,7 +194,7 @@ func TestCacheSaveRejectsBadDir(t *testing.T) {
 	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	c := newSealed()
+	c := New()
 	if err := c.Save(filepath.Join(f, "subdir")); err == nil {
 		t.Fatal("Save() under a file should return error, got nil")
 	}
@@ -217,7 +207,7 @@ func TestMissingFolderIsRefusedAndNotCreated(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "config")
 	for name, run := range map[string]func() error{
 		"CheckDir": func() error { return CheckDir(t.Context(), dir) },
-		"Save":     func() error { return newSealed().Save(dir) },
+		"Save":     func() error { return New().Save(dir) },
 	} {
 		if err := run(); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s(%q) = %v, want an error matching fs.ErrNotExist", name, dir, err)
@@ -292,7 +282,7 @@ func TestCheckDir_refusesAnotherUsersFolderBeforeTheProbe(t *testing.T) {
 func savedWithAProfile(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	orig := newSealed()
+	orig := New()
 	orig.data.LanguageProfiles = map[string]map[string]string{"1": {"jpn": "eng"}}
 	orig.data.ProcessedEpisodes = map[string]int64{"ep": time.Now().Unix()}
 	if err := orig.Save(dir); err != nil {
@@ -317,16 +307,10 @@ func checkProfilesFile(answer func() (*filesafe.Reach, error)) func(*os.File) (*
 // reads no cache file, the inspection warns, and the preflight and the load
 // read only the snapshot. Not parallel: it stubs the seams and swaps the
 // default logger.
-func TestReachableTokensWarnOnceAcrossTheStart(t *testing.T) {
+func TestReachableCacheFileWarnsOnceAcrossTheStart(t *testing.T) {
 	dir := savedWithAProfile(t)
-	writeTokens(t, dir, map[string]string{"1": "enc:AAAA"})
 	wide := filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOtherBits}
-	stubSeam(t, &checkDataFile, func(f *os.File) (*filesafe.Reach, error) {
-		if filepath.Base(f.Name()) == tokensFile {
-			return &wide, nil
-		}
-		return nil, nil
-	})
+	stubSeam(t, &checkDataFile, checkProfilesFile(func() (*filesafe.Reach, error) { return &wide, nil }))
 	stubSeam(t, &checkDataDir, func(string) (*filesafe.Reach, error) { return nil, nil })
 	stubProbe(t, filesafe.ProbeResult{Dir: dir})
 	rec := capture.Default(t)
@@ -341,14 +325,11 @@ func TestReachableTokensWarnOnceAcrossTheStart(t *testing.T) {
 		t.Fatalf("Inspect = %v", err)
 	}
 	if n := rec.CountExact(reachWide); n != 1 {
-		t.Fatalf("Inspect logged %d %s lines for a reachable %s, want 1: %v", n, reachWide, tokensFile, rec.Messages())
+		t.Fatalf("Inspect logged %d %s lines for a reachable %s, want 1: %v", n, reachWide, profilesFile, rec.Messages())
 	}
-	if snap.HoldsSealedTokens() {
-		t.Error("HoldsSealedTokens() = true for an old-format token only, want false")
-	}
-	newSealed().Load(snap)
+	New().Load(snap)
 	if n := rec.CountExact(reachWide); n != 1 {
-		t.Errorf("the start logged %d %s lines for a reachable %s, want 1: %v", n, reachWide, tokensFile, rec.Messages())
+		t.Errorf("the start logged %d %s lines for a reachable %s, want 1: %v", n, reachWide, profilesFile, rec.Messages())
 	}
 }
 
@@ -361,7 +342,7 @@ func TestInspect_warnsOfAReachableCacheFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Inspect with a reachable %s = %v, want nil", profilesFile, err)
 	}
-	snap.Close()
+	snap.close()
 	var lines []map[string]string
 	for _, r := range rec.Records() {
 		if r.Message != reachWide {
@@ -551,15 +532,15 @@ func TestCacheSaveRejectsOverCapSection(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	orig := newSealed()
+	orig := New()
 	orig.data.LanguageProfiles = map[string]map[string]string{"1": {"jpn": "eng"}}
 	if err := orig.Save(dir); err != nil {
 		t.Fatalf("seed Save() error = %v", err)
 	}
 
-	over := newSealed()
+	over := New()
 	// One value larger than the cap pushes the encoded profiles.json over
-	// maxCacheSize; tokens.json and state.json stay small and still write.
+	// maxCacheSize; state.json stays small and still writes.
 	over.data.LanguageProfiles = map[string]map[string]string{
 		"1": {"jpn": strings.Repeat("a", maxCacheSize+1)},
 	}
@@ -576,7 +557,7 @@ func TestCacheSaveRejectsOverCapSection(t *testing.T) {
 
 	// The previous profiles.json is untouched: filesafe rejects over-cap
 	// content before the temp file ever replaces the target.
-	loaded := newSealed()
+	loaded := New()
 	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() after failed Save error = %v", err)
 	}
@@ -600,7 +581,7 @@ func legacyWrite(t *testing.T, dir string, d cacheData) {
 }
 
 // TestCacheLoadMigratesLegacyCacheJSON pins the migration contract: a
-// pre-split cache.json seeds every section, the three split files are
+// pre-split cache.json seeds every section, the split files are
 // written eagerly during Load, the legacy file is removed, and a second
 // Load from the migrated layout yields the same state.
 func TestCacheLoadMigratesLegacyCacheJSON(t *testing.T) {
@@ -609,21 +590,15 @@ func TestCacheLoadMigratesLegacyCacheJSON(t *testing.T) {
 	legacyWrite(t, dir, cacheData{
 		ProcessedEpisodes: map[string]int64{"timeline:9": time.Now().Unix()},
 		LanguageProfiles:  map[string]map[string]string{"1": {"jpn": "eng"}},
-		UserTokens:        map[string]string{"2": "plain-tok"},
 	})
 
-	c := newSealed()
+	c := New()
 	if err := loadDir(t, c, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 
 	if c.data.LanguageProfiles["1"]["jpn"] != "eng" || len(c.data.ProcessedEpisodes) != 1 {
 		t.Errorf("migrated state incomplete: %+v", c.data)
-	}
-	// A legacy plaintext token opens under no key, so it is dropped and
-	// fetched again from plex.tv.
-	if tok, ok := c.data.UserTokens["2"]; ok {
-		t.Errorf("legacy plaintext token loaded as %q, want it dropped", tok)
 	}
 	for _, name := range splitFiles {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
@@ -633,20 +608,13 @@ func TestCacheLoadMigratesLegacyCacheJSON(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, legacyCacheFile)); !os.IsNotExist(err) {
 		t.Errorf("legacy cache.json still present after migration (stat err = %v)", err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, tokensFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "plain-tok") {
-		t.Errorf("migrated tokens.json = %s, want the plaintext token gone", raw)
-	}
 
 	// Idempotence: a second Load from the migrated layout sees the same state.
-	again := newSealed()
+	again := New()
 	if err := loadDir(t, again, dir); err != nil {
 		t.Fatalf("second Load() error = %v", err)
 	}
-	if again.data.LanguageProfiles["1"]["jpn"] != "eng" || len(again.data.UserTokens) != 0 {
+	if again.data.LanguageProfiles["1"]["jpn"] != "eng" {
 		t.Errorf("post-migration reload state = %+v, want the migrated values", again.data)
 	}
 }
@@ -659,28 +627,22 @@ func TestCacheLoadSplitWinsOverStaleLegacy(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	split := newSealed()
+	split := New()
 	split.data.LanguageProfiles = map[string]map[string]string{"1": {"jpn": "eng"}}
-	split.data.UserTokens = map[string]string{"2": "new-tok"}
 	if err := split.Save(dir); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	legacyWrite(t, dir, cacheData{
 		LanguageProfiles: map[string]map[string]string{"1": {"jpn": "STALE"}},
-		UserTokens:       map[string]string{"2": "STALE"},
 	})
 
-	loaded := newSealed()
+	loaded := New()
 	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	if loaded.data.LanguageProfiles["1"]["jpn"] != "eng" {
 		t.Errorf("profiles = %q, want the split file's value to win over stale legacy",
 			loaded.data.LanguageProfiles["1"]["jpn"])
-	}
-	if loaded.data.UserTokens["2"] != "new-tok" {
-		t.Errorf("tokens = %q, want the split file's value to win over stale legacy",
-			loaded.data.UserTokens["2"])
 	}
 	if _, err := os.Stat(filepath.Join(dir, legacyCacheFile)); !os.IsNotExist(err) {
 		t.Errorf("stale legacy cache.json not removed (stat err = %v)", err)
@@ -708,7 +670,7 @@ func TestCacheLoadLegacyFillsMissingSection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded := newSealed()
+	loaded := New()
 	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -752,7 +714,7 @@ func TestCacheLoadMigrationSaveFailureKeepsLegacy(t *testing.T) {
 		t.Skip("this process writes through a 0o500 directory, so the migration-save failure this pins cannot be provoked")
 	}
 
-	c := newSealed()
+	c := New()
 	out := captureSlog(t, func() {
 		if err := loadDir(t, c, dir); err != nil {
 			t.Fatalf("Load() error = %v", err)
@@ -785,7 +747,7 @@ func TestCacheLoadMigrationAnnouncesCompletion(t *testing.T) {
 		LanguageProfiles: map[string]map[string]string{"1": {"jpn": "eng"}},
 	})
 
-	c := newSealed()
+	c := New()
 	out := captureSlog(t, func() {
 		if err := loadDir(t, c, dir); err != nil {
 			t.Fatalf("Load() error = %v", err)
@@ -799,7 +761,7 @@ func TestCacheLoadMigrationAnnouncesCompletion(t *testing.T) {
 
 // TestCacheLoadMigratesLegacyIntents pins the intent section of the legacy
 // read-forward contract: a union cache.json carrying an intents section seeds
-// the ledger, exactly as its profiles and tokens sections do. Intents are
+// the ledger, exactly as its profiles section does. Intents are
 // irreplaceable learned state, so dropping them at the migration would
 // silently un-learn every show a user has watched, with nothing in the log to
 // say so.
@@ -815,7 +777,7 @@ func TestCacheLoadMigratesLegacyIntents(t *testing.T) {
 		},
 	})
 
-	c := newSealed()
+	c := New()
 	if err := loadDir(t, c, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -844,8 +806,7 @@ func TestCacheLoadLeavesAuthoritativeSplitFilesUntouched(t *testing.T) {
 		profilesFile: mustCompactJSON(t, &profilesData{
 			LanguageProfiles: map[string]map[string]string{"1": {"jpn": "eng"}},
 		}),
-		tokensFile: mustCompactJSON(t, &tokensData{UserTokens: map[string]string{"2": "new-tok"}}),
-		stateFile:  mustCompactJSON(t, &stateData{ProcessedEpisodes: map[string]int64{"timeline:9": 2000000000}}),
+		stateFile: mustCompactJSON(t, &stateData{ProcessedEpisodes: map[string]int64{"timeline:9": 2000000000}}),
 	}
 	for name, raw := range written {
 		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
@@ -856,7 +817,7 @@ func TestCacheLoadLeavesAuthoritativeSplitFilesUntouched(t *testing.T) {
 		LanguageProfiles: map[string]map[string]string{"1": {"jpn": "STALE"}},
 	})
 
-	loaded := newSealed()
+	loaded := New()
 	out := captureSlog(t, func() {
 		if err := loadDir(t, loaded, dir); err != nil {
 			t.Fatalf("Load() error = %v", err)
@@ -905,7 +866,6 @@ func TestCacheDataJSONRoundTrip(t *testing.T) {
 		original := cacheData{
 			ProcessedEpisodes: processed,
 			LanguageProfiles:  make(map[string]map[string]string),
-			UserTokens:        make(map[string]string),
 		}
 
 		data, err := json.Marshal(&original)
@@ -929,7 +889,7 @@ func TestCacheDataJSONRoundTrip(t *testing.T) {
 
 func TestCache_ConcurrentLearnAndRead(t *testing.T) {
 	t.Parallel()
-	c := newSealed()
+	c := New()
 
 	const N = 50
 	var wg sync.WaitGroup
@@ -956,30 +916,9 @@ func TestCache_ConcurrentLearnAndRead(t *testing.T) {
 	}
 }
 
-func TestCache_ConcurrentLearnAndSetUserTokens(t *testing.T) {
-	t.Parallel()
-	c := newSealed()
-	c.SetUserTokens(map[string]string{
-		"2": "token-2",
-		"3": "token-3",
-	})
-
-	const N = 30
-	var wg sync.WaitGroup
-	for range N {
-		wg.Go(func() {
-			_ = c.UserTokens()
-		})
-		wg.Go(func() {
-			c.LearnLanguageProfile("2", streams.LanguageChoice{Audio: "jpn", Subtitle: "eng"})
-		})
-	}
-	wg.Wait()
-}
-
 func TestCacheContract(t *testing.T) {
 	t.Parallel()
-	cachecontract.Run(t, newSealed())
+	cachecontract.Run(t, New())
 }
 
 // captureSlog redirects the default slog logger to a buffer for the duration
@@ -993,62 +932,6 @@ func captureSlog(t *testing.T, fn func()) string {
 	return buf.String()
 }
 
-// --- Save schema contract: empty UserTokens stays JSON null ---
-
-// TestCacheSaveWithSealerAndNoTokensWritesNull pins the schema contract for
-// the sealing path: with a Sealer set but no user tokens, Save must NOT
-// allocate a token map, so the nil UserTokens map serializes to JSON null
-// (not {}) in tokens.json. The package doc declares the persisted JSON schema
-// an inviolate read-forward/write-back contract, so asserting the exact
-// serialized form is legitimate here.
-func TestCacheSaveWithSealerAndNoTokensWritesNull(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-
-	// Zero-value Cache: every map (including UserTokens) is nil.
-	var c Cache
-	c.SetSealer(testSealer)
-
-	if err := c.Save(dir); err != nil {
-		t.Fatalf("Save() error = %v", err)
-	}
-
-	raw, err := os.ReadFile(filepath.Join(dir, tokensFile))
-	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		t.Fatalf("Unmarshal() error = %v", err)
-	}
-
-	if got := string(fields["user_tokens"]); got != "null" {
-		t.Errorf("Save(sealer set, nil UserTokens): user_tokens = %s, want null "+
-			"(allocating an empty map would serialize to {} and break the schema)", got)
-	}
-}
-
-// TestCacheSaveWithoutKeyWritesNothing pins that a token is never written
-// unsealed: with no key, Save fails with sealed.ErrNoKey before any write.
-func TestCacheSaveWithoutKeyWritesNothing(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-
-	c := New()
-	c.SetUserTokens(map[string]string{"u1": "tok"})
-
-	if err := c.Save(dir); !errors.Is(err, sealed.ErrNoKey) {
-		t.Fatalf("Save() with no key = %v, want sealed.ErrNoKey", err)
-	}
-	// Encoding happens for all three files before any write, so a seal
-	// failure must leave NO file behind, not even the secret-free ones.
-	for _, name := range splitFiles {
-		if _, statErr := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(statErr) {
-			t.Errorf("Save() wrote %s despite the seal failure (stat err = %v), want no file", name, statErr)
-		}
-	}
-}
-
 // TestCacheSavePrunesStaleProcessedEntries pins that Save -> encodeAllForSave
 // prunes >24h processed-episode entries before persisting, so the on-disk map
 // cannot grow unbounded across restarts.
@@ -1056,7 +939,7 @@ func TestCacheSavePrunesStaleProcessedEntries(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	c := newSealed()
+	c := New()
 	c.data.ProcessedEpisodes["stale"] = time.Now().Add(-25 * time.Hour).Unix()
 	c.data.ProcessedEpisodes["fresh"] = time.Now().Unix()
 
@@ -1064,7 +947,7 @@ func TestCacheSavePrunesStaleProcessedEntries(t *testing.T) {
 		t.Fatalf("Save() error = %v", err)
 	}
 
-	loaded := newSealed()
+	loaded := New()
 	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -1120,17 +1003,16 @@ func TestCacheIntentsPersistInProfilesFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	orig := newSealed()
+	orig := New()
 	orig.RecordIntent("1", "42", streams.NewIntent(streams.Pair{
 		Audio:    &streams.Stream{LanguageCode: "jpn", Codec: "eac3"},
 		Subtitle: nil, // "no subtitles" must survive the round-trip
 	}, streams.Anchor{RatingKey: "1001", Season: 1, Index: 2, AudioID: 9001}, 1700000000))
-	orig.SetUserTokens(map[string]string{"2": "t2"})
 	if err := orig.Save(dir); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 
-	// The ledger lands in profiles.json, not the other files.
+	// The ledger lands in profiles.json, not in state.json.
 	raw, err := os.ReadFile(filepath.Join(dir, profilesFile))
 	if err != nil {
 		t.Fatal(err)
@@ -1139,7 +1021,7 @@ func TestCacheIntentsPersistInProfilesFile(t *testing.T) {
 		t.Error("profiles.json does not contain the intents section")
 	}
 
-	loaded := newSealed()
+	loaded := New()
 	if err := loadDir(t, loaded, dir); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}

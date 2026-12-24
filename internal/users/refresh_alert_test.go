@@ -17,7 +17,6 @@ import (
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
-	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/plexclient"
 )
@@ -56,11 +55,11 @@ func TestTokenRefreshMetricsFollowSuccesses(t *testing.T) {
 	failing.Store(true)
 	client := flakyTV(t, &failing)
 	metrics := obs.New("test")
-	m := NewManager(fakeapi.NewCache(), metrics)
+	m := NewManager(metrics)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
 
 	start := time.Now()
-	m.InitialRefreshWithRetry(t.Context(), client, "machine-id-123", RefreshConfig{MaxAttempts: 1})
+	m.InitialRefresh(t.Context(), client, "machine-id-123")
 	end := time.Now()
 	if got := metrictest.Value(t, metrics, refreshLast); got != 0 {
 		t.Errorf("last success after a failed refresh = %v, want 0", got)
@@ -116,7 +115,7 @@ func TestTokenRefreshStalledRuleMatchesSuccessesOnly(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var failing atomic.Bool
 			failing.Store(tt.failing)
-			m := NewManager(fakeapi.NewCache(), nil)
+			m := NewManager(nil)
 			m.Init(&plex.User{ID: "1", Name: "admin"})
 			lines := refreshLog(t, m, flakyTV(t, &failing))
 			got := 0
@@ -138,7 +137,7 @@ func TestTokenRefreshStalledRuleMatchesSuccessesOnly(t *testing.T) {
 func TestTokenRefreshRecoveryIsLoggedOnce(t *testing.T) {
 	var failing atomic.Bool
 	client := flakyTV(t, &failing)
-	m := NewManager(fakeapi.NewCache(), nil)
+	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
 
 	failing.Store(true)

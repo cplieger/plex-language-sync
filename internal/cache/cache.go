@@ -1,9 +1,8 @@
 // Package cache persists dedup keys, per-user language profiles and intents,
-// the record of what the app applied, and shared-user tokens, split by
-// retention class so an operator restores or deletes one file alone:
+// and the record of what the app applied, split by retention class so an
+// operator restores or deletes one file alone:
 //
 //	profiles.json  language_profiles, intents  irreplaceable learned state
-//	tokens.json    user_tokens                 re-fetchable sealed secrets
 //	state.json     processed_episodes, applied disposable operational state
 //
 // Field names, types and JSON tags are a contract across deploys: fields are
@@ -18,13 +17,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
-	"strings"
 	"sync"
 
 	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 )
 
@@ -37,19 +35,10 @@ const maxCacheSize = 50 << 20 // 50 MB
 // Split-layout file names. The names are part of the on-disk schema.
 const (
 	profilesFile = "profiles.json"
-	tokensFile   = "tokens.json"
 	stateFile    = "state.json"
 	// legacyCacheFile is the pre-split union file, read only for migration.
 	legacyCacheFile = "cache.json"
 )
-
-// tokenPurpose binds each sealed user token, so it opens as nothing else.
-// Changing it makes every stored token unopenable.
-const tokenPurpose sealed.Purpose = "plex-language-sync.user-token" //nolint:gosec // a purpose label, not a credential
-
-// oldFormatPrefix starts a token sealed by releases before sealed, under a key
-// derived from PLEX_TOKEN. No key opens one, so Load drops it.
-const oldFormatPrefix = "enc:"
 
 // cacheData is the in-memory state shape. It doubles as the decode target for
 // the legacy pre-split cache.json union schema; a legacy key with no field
@@ -75,20 +64,12 @@ type cacheData struct {
 	// that episode for that user. Persisted in state.json; absent from the
 	// legacy union schema, so legacy migration leaves it empty.
 	Applied map[string]map[string]streams.Applied `json:"applied,omitempty"`
-	// UserTokens maps userID → accessToken for shared users. Persisted in
-	// tokens.json, sealed at the disk boundary.
-	UserTokens map[string]string `json:"user_tokens"`
 }
 
 // profilesData is the profiles.json schema (irreplaceable learned state).
 type profilesData struct {
 	LanguageProfiles map[string]map[string]string         `json:"language_profiles"`
 	Intents          map[string]map[string]streams.Intent `json:"intents,omitempty"`
-}
-
-// tokensData is the tokens.json schema (re-fetchable sealed secrets).
-type tokensData struct {
-	UserTokens map[string]string `json:"user_tokens"`
 }
 
 // stateData is the state.json schema (disposable operational state).
@@ -100,9 +81,8 @@ type stateData struct {
 // Cache is the concurrent-safe persistent cache. The zero value is usable;
 // prefer New for explicit initialization of the backing maps.
 type Cache struct {
-	data   cacheData
-	sealer *sealed.Sealer // seals user tokens at rest; nil holds no key
-	mu     sync.Mutex
+	data cacheData
+	mu   sync.Mutex
 }
 
 // New returns a Cache with its maps pre-initialized. The zero value also
@@ -120,48 +100,41 @@ func freshData() cacheData {
 		LanguageProfiles:  make(map[string]map[string]string),
 		Intents:           make(map[string]map[string]streams.Intent),
 		Applied:           make(map[string]map[string]streams.Applied),
-		UserTokens:        make(map[string]string),
 	}
-}
-
-// SetSealer sets the Sealer that seals user tokens at the disk boundary
-// (Save and Load), the key file's own, so a rotated key reaches it. A Cache
-// with no Sealer, or one holding no key, opens no stored token, and its Save
-// fails while it holds a token, writing nothing.
-func (c *Cache) SetSealer(s *sealed.Sealer) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.sealer = s
 }
 
 // Load applies the sections snap accepted and closes snap: a split file wins,
 // a split file that is absent takes the accepted legacy cache.json's section,
-// and any other section starts empty. It then writes what the start owes,
-// through snap's folder: each split file that is absent beside an accepted
-// legacy file, and tokens.json when a token opened under the previous key. An
-// accepted file nothing owes is not rewritten, so the fields a newer release
-// wrote in it stay until the next save. A failed write warns: its target was
-// absent or accepted, so no byte the start did not read is lost.
+// and any other section starts empty. It then writes, through snap's folder,
+// each split file that is absent beside an accepted legacy file. An accepted
+// file is not rewritten, so the fields a newer release wrote in it stay until
+// the next save. A failed write warns: its target was absent, so no byte the
+// start did not read is lost.
 func (c *Cache) Load(snap *Snapshot) {
-	defer snap.Close()
-	owed, migrate := c.apply(snap)
+	defer snap.close()
+	removeStoredTokens(snap.root)
+	owed := c.apply(snap)
 	durable := map[string]bool{}
 	if len(owed) > 0 {
 		var err error
-		durable, err = c.saveFiles(snap.root, owed)
-		switch {
-		case err != nil && migrate:
+		if durable, err = c.saveFiles(snap.root, owed); err != nil {
 			slog.Warn("cache: migration save failed; legacy cache.json retained, will retry on next save", "error", err)
-		case err != nil:
-			slog.Warn("cache.tokens.reseal_failed", "error", err)
 		}
 	}
 	if snap.legacy != nil {
-		retireLegacy(snap, durable, migrate)
+		retireLegacy(snap, durable, len(owed) > 0)
 	}
 }
 
-func (c *Cache) apply(snap *Snapshot) (owed []string, migrate bool) {
+// removeStoredTokens deletes tokens.json, where earlier releases kept the
+// shared users' Plex tokens, so no unused credential stays on disk.
+func removeStoredTokens(root *os.Root) {
+	if err := filesafe.RemoveFileInRoot(root, "tokens.json"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("cannot remove tokens.json, which the app no longer uses", "error", filesafe.ReduceOSError(err))
+	}
+}
+
+func (c *Cache) apply(snap *Snapshot) (owed []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.data = freshData()
@@ -169,20 +142,15 @@ func (c *Cache) apply(snap *Snapshot) (owed []string, migrate bool) {
 		c.data.ProcessedEpisodes = orEmpty(l.ProcessedEpisodes)
 		c.data.LanguageProfiles = orEmpty(l.LanguageProfiles)
 		c.data.Intents = orEmpty(l.Intents)
-		c.data.UserTokens = orEmpty(l.UserTokens)
 	}
 	if p := snap.profiles; p != nil {
 		c.data.LanguageProfiles = orEmpty(p.LanguageProfiles)
 		c.data.Intents = orEmpty(p.Intents)
 	}
-	if t := snap.tokens; t != nil {
-		c.data.UserTokens = orEmpty(t.UserTokens)
-	}
 	if s := snap.state; s != nil {
 		c.data.ProcessedEpisodes = orEmpty(s.ProcessedEpisodes)
 		c.data.Applied = orEmpty(s.Applied)
 	}
-	reseal := c.openTokensLocked()
 
 	if snap.legacy != nil {
 		for _, name := range splitNames {
@@ -191,19 +159,14 @@ func (c *Cache) apply(snap *Snapshot) (owed []string, migrate bool) {
 			}
 		}
 	}
-	migrate = len(owed) > 0
-	if reseal && snap.present(tokensFile) {
-		owed = append(owed, tokensFile)
-	}
 	if len(snap.ids) == 0 {
 		slog.Info("cache files not found, starting fresh")
 	}
 	slog.Debug("cache loaded",
 		"processed_episodes", len(c.data.ProcessedEpisodes),
 		"language_profiles", len(c.data.LanguageProfiles),
-		"applied", appliedCount(c.data.Applied),
-		"user_tokens", len(c.data.UserTokens))
-	return owed, migrate
+		"applied", appliedCount(c.data.Applied))
+	return owed
 }
 
 // orEmpty returns m, or an empty map where m is nil, so a section a file
@@ -287,41 +250,12 @@ func syncFolder(root *os.Root) bool {
 	return err == nil && res.Durable
 }
 
-// openTokensLocked replaces each stored token with the token it seals. It
-// drops a token in the old format, and one that opens under no key the
-// Sealer holds, such as legacy cache.json's plaintext, so the next plex.tv
-// refresh fetches it again; one Info line counts them, and names no user,
-// token or path. It reports whether a token opened under the previous key,
-// which Load then seals again under the current one. Caller holds c.mu.
-func (c *Cache) openTokensLocked() (reseal bool) {
-	var oldFormat, unopenable int
-	for uid, val := range c.data.UserTokens {
-		if strings.HasPrefix(val, oldFormatPrefix) {
-			oldFormat++
-			delete(c.data.UserTokens, uid)
-			continue
-		}
-		plain, current, err := c.sealer.OpenAtRest(tokenPurpose, val)
-		if err != nil {
-			unopenable++
-			delete(c.data.UserTokens, uid)
-			continue
-		}
-		c.data.UserTokens[uid] = string(plain)
-		reseal = reseal || !current
-	}
-	if oldFormat+unopenable > 0 {
-		slog.Info("cache.tokens.dropped", "old_format", oldFormat, "unopenable", unopenable)
-	}
-	return reseal
-}
-
 // splitNames are the split-layout files, most precious first: a save cut
 // short favors the irreplaceable sections having landed.
-var splitNames = []string{profilesFile, tokensFile, stateFile}
+var splitNames = []string{profilesFile, stateFile}
 
-// Save replaces each of the three split-layout files in dir, an existing
-// folder, atomically and as cacheFileMode makes it (saveFiles).
+// Save replaces each of the split-layout files in dir, an existing folder,
+// atomically and as cacheFileMode makes it (saveFiles).
 func (c *Cache) Save(dir string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -333,22 +267,21 @@ func (c *Cache) Save(dir string) error {
 }
 
 // saveFiles encodes every section under one lock, so the files are one
-// snapshot and an encode failure (such as sealing a token with no key) writes
-// nothing, then writes names in root lock-free, so MarkProcessed never waits
-// on an fsync. A write failure is per file and the errors are joined. Each
-// write is capped at maxCacheSize (filesafe.ErrFileTooLarge). It reports, for
-// each of names, whether the file was written and filesafe confirmed the
-// folder's sync.
+// snapshot and an encode failure writes nothing, then writes names in root
+// lock-free, so MarkProcessed never waits on an fsync. A write failure is per
+// file and the errors are joined. Each write is capped at maxCacheSize
+// (filesafe.ErrFileTooLarge). It reports, for each of names, whether the file
+// was written and filesafe confirmed the folder's sync.
 func (c *Cache) saveFiles(root *os.Root, names []string) (durable map[string]bool, err error) {
 	durable = make(map[string]bool, len(names))
 	for _, name := range names {
 		durable[name] = false
 	}
-	profiles, tokens, state, err := c.encodeAllForSave()
+	profiles, state, err := c.encodeAllForSave()
 	if err != nil {
 		return durable, err
 	}
-	payload := map[string][]byte{profilesFile: profiles, tokensFile: tokens, stateFile: state}
+	payload := map[string][]byte{profilesFile: profiles, stateFile: state}
 	var errs []error
 	for _, name := range names {
 		res, werr := writeInRoot(context.Background(), root, name, payload[name],
@@ -367,7 +300,7 @@ func (c *Cache) saveFiles(root *os.Root, names []string) (durable map[string]boo
 		return durable, errors.Join(errs...)
 	}
 	slog.Debug("cache saved", "files", names,
-		"profiles_bytes", len(profiles), "tokens_bytes", len(tokens), "state_bytes", len(state))
+		"profiles_bytes", len(profiles), "state_bytes", len(state))
 	return durable, nil
 }
 
@@ -455,47 +388,27 @@ func grantOf(r filesafe.Reach) string {
 	}
 }
 
-// encodeAllForSave prunes stale entries, seals user tokens for the
-// on-disk copy (without mutating in-memory state), and marshals the three
-// split-layout payloads under a single lock acquisition so they form one
-// consistent snapshot. Any encode error aborts the whole save — no file
-// is written from a partially encoded snapshot.
-func (c *Cache) encodeAllForSave() (profiles, tokens, state []byte, err error) {
+// encodeAllForSave prunes stale entries and marshals the split-layout
+// payloads under a single lock acquisition so they form one consistent
+// snapshot. Any encode error aborts the whole save — no file is written
+// from a partially encoded snapshot.
+func (c *Cache) encodeAllForSave() (profiles, state []byte, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pruneOldEntriesLocked()
 	evictOldestApplied(c.data.Applied, maxAppliedEntries)
 
-	// Seal user tokens for the on-disk copy without mutating in-memory
-	// state. A nil map stays nil so tokens.json keeps the frozen
-	// "user_tokens": null form (schema contract).
-	tokensOut := c.data.UserTokens
-	if len(c.data.UserTokens) > 0 {
-		out := make(map[string]string, len(c.data.UserTokens))
-		for uid, plain := range c.data.UserTokens {
-			v, sealErr := c.sealer.SealAtRest(tokenPurpose, []byte(plain))
-			if sealErr != nil {
-				return nil, nil, nil, fmt.Errorf("seal user token: %w", sealErr)
-			}
-			out[uid] = v
-		}
-		tokensOut = out
-	}
-
 	if profiles, err = json.MarshalIndent(&profilesData{
 		LanguageProfiles: c.data.LanguageProfiles,
 		Intents:          c.data.Intents,
 	}, "", "  "); err != nil {
-		return nil, nil, nil, fmt.Errorf("marshal %s: %w", profilesFile, err)
-	}
-	if tokens, err = json.MarshalIndent(&tokensData{UserTokens: tokensOut}, "", "  "); err != nil {
-		return nil, nil, nil, fmt.Errorf("marshal %s: %w", tokensFile, err)
+		return nil, nil, fmt.Errorf("marshal %s: %w", profilesFile, err)
 	}
 	if state, err = json.MarshalIndent(&stateData{
 		ProcessedEpisodes: c.data.ProcessedEpisodes,
 		Applied:           c.data.Applied,
 	}, "", "  "); err != nil {
-		return nil, nil, nil, fmt.Errorf("marshal %s: %w", stateFile, err)
+		return nil, nil, fmt.Errorf("marshal %s: %w", stateFile, err)
 	}
-	return profiles, tokens, state, nil
+	return profiles, state, nil
 }

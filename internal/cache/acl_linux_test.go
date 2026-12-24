@@ -83,10 +83,10 @@ func TestCheckDirAndSaveKeepWhatTheFolderPassesOn(t *testing.T) {
 			t.Errorf("%s %s = %q, want %q", reachWide, key, got, want)
 		}
 	}
-	if err := newSealed().Save(dir); err != nil {
+	if err := New().Save(dir); err != nil {
 		t.Fatalf("Save() = %v", err)
 	}
-	for _, name := range []string{"probe-witness", profilesFile, tokensFile, stateFile} {
+	for _, name := range []string{"probe-witness", profilesFile, stateFile} {
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)
 		if err != nil {

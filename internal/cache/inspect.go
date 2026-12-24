@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"strings"
 
 	"github.com/cplieger/go/filesafe"
 )
@@ -21,7 +20,6 @@ type Snapshot struct {
 	ids      map[string]filesafe.FileIdentity
 	legacy   *cacheData
 	profiles *profilesData
-	tokens   *tokensData
 	state    *stateData
 }
 
@@ -42,15 +40,8 @@ func (e *FileError) Fix() string { return fixes[e.Name] }
 
 var fixes = map[string]string{
 	profilesFile:    "stop the container, then restore profiles.json from a backup as the container user, or move it out of /config to learn the languages again",
-	tokensFile:      "stop the container, then delete tokens.json: the tokens are fetched again from plex.tv",
 	stateFile:       "stop the container, then delete state.json: it only records which episodes were handled lately",
 	legacyCacheFile: "stop the container, then move cache.json out of /config, or restore it from a backup as the container user",
-}
-
-// IsFileName reports whether name is one of the cache files Inspect reads.
-func IsFileName(name string) bool {
-	_, ok := fixes[name]
-	return ok
 }
 
 var errNotObject = errors.New("not a JSON object")
@@ -69,7 +60,6 @@ func Inspect(ctx context.Context, dir string) (*Snapshot, error) {
 	s := &Snapshot{root: root, ids: make(map[string]filesafe.FileIdentity)}
 	var legacy cacheData
 	var profiles profilesData
-	var tokens tokensData
 	var state stateData
 	for _, f := range []struct {
 		into  any
@@ -77,15 +67,14 @@ func Inspect(ctx context.Context, dir string) (*Snapshot, error) {
 		name  string
 		keys  []string
 	}{
-		// Every release before the split wrote these three keys.
-		{&legacy, func() { s.legacy = &legacy }, legacyCacheFile, []string{"processed_episodes", "language_profiles", "user_tokens"}},
+		// Every release before the split wrote these two keys.
+		{&legacy, func() { s.legacy = &legacy }, legacyCacheFile, []string{"processed_episodes", "language_profiles"}},
 		{&profiles, func() { s.profiles = &profiles }, profilesFile, []string{"language_profiles"}},
-		{&tokens, func() { s.tokens = &tokens }, tokensFile, []string{"user_tokens"}},
 		{&state, func() { s.state = &state }, stateFile, []string{"processed_episodes"}},
 	} {
 		found, err := s.read(ctx, f.name, f.keys, f.into)
 		if err != nil {
-			s.Close()
+			s.close()
 			return nil, &FileError{Name: f.name, Err: err}
 		}
 		if found {
@@ -176,24 +165,8 @@ func jsonFault(reason, err error) error {
 	return f
 }
 
-// HoldsSealedTokens reports whether the accepted tokens.json holds a token
-// sealed by this release, one not in the old format, so a missing key file is
-// an outage rather than a first start. A legacy cache.json never holds one.
-func (s *Snapshot) HoldsSealedTokens() bool {
-	if s.tokens == nil {
-		return false
-	}
-	for _, val := range s.tokens.UserTokens {
-		if !strings.HasPrefix(val, oldFormatPrefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// Close releases the folder. Load closes it, so only a start that stops
-// before Load calls Close.
-func (s *Snapshot) Close() {
+// close releases the folder, once.
+func (s *Snapshot) close() {
 	if s.root != nil {
 		_ = s.root.Close()
 		s.root = nil

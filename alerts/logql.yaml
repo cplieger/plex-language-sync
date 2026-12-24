@@ -33,9 +33,9 @@ groups:
         annotations:
           summary: "plex-language-sync cannot refresh its shared users' tokens"
           description: >
-            plex.tv has not returned the shared users' tokens in 24h30m, two
-            12h refreshes plus 30m, so a user shared since then, or one whose
-            token changed, gets no tracks set. Rule out a stopped container or
+            plex.tv has not returned the shared users' tokens in 24h30m, so a
+            user shared since then, or one whose token changed, gets no tracks
+            set. Rule out a stopped container or
             log pipeline, then read the `failed to refresh shared user tokens`
             lines.
       - alert: PlexLanguageSyncErrorLog
@@ -51,8 +51,7 @@ groups:
           description: >
             plex-language-sync logged 3 or more ERROR lines in 15m. The cause
             is a bad setting, an unusable /config, a cache file that does not
-            load, an unusable key file, or a WebSocket that will not
-            reconnect. Read the lines.
+            load, or a WebSocket that will not reconnect. Read the lines.
       - alert: PlexLanguageSyncResolutionStalled
         expr: |
           sum by (container) (count_over_time(
@@ -80,5 +79,5 @@ groups:
           summary: "plex-language-sync could not save its cache"
           description: >
             A save of the cache to /config failed in the last hour, so learned
-            profiles and user tokens may be lost on the next restart. Give the
-            container user write access to /config.
+            profiles may be lost on the next restart. Give the container user
+            write access to /config.

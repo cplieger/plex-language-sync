@@ -16,4 +16,4 @@ services:
       - "UPDATE_STRATEGY=all"  # all = every episode, next = only the episodes after the one you played
 
     volumes:
-      - "/opt/appdata/plex-language-sync:/config"  # what it learns, the shared users' tokens, the key file that seals them and its schedule. Back it up whole
+      - "/opt/appdata/plex-language-sync:/config"  # what it learns and its schedule. Back it up

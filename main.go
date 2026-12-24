@@ -31,7 +31,6 @@ import (
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/scheduler/v3"
-	"github.com/cplieger/go/sealed/v2"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/cache"
 	"github.com/cplieger/plex-language-sync/internal/deepscan"
@@ -51,8 +50,8 @@ import (
 var _ tracksync.PlexReadWriter = (*plex.Client)(nil)
 
 // cacheDir is the on-disk directory for the persisted cache (the split
-// profiles.json / tokens.json / state.json layout; a legacy cache.json is
-// migrated on first load). Moving it strands every existing install's state.
+// profiles.json / state.json layout; a legacy cache.json is migrated on first
+// load). Moving it strands every existing install's state.
 const cacheDir = "/config"
 
 // lastRunStampName is the deep-analysis last-run record (a scheduler.Stamp
@@ -140,18 +139,14 @@ func run() int {
 		return 1
 	}
 
-	// The key file opens user tokens offline on restart, and the cache loads
-	// under its lease. Neither needs a Plex answer, so both open before the
-	// connect loop and /readyz never waits on Plex.
+	// The cache needs no Plex answer, so it loads before the connect loop and
+	// /readyz never waits on Plex.
 	c := cache.New()
 	persist := &persister{cache: c, dir: cacheDir, metrics: metrics}
-	keys, snap, code, ok := openStartupState(ctx, cfg.keyPath, cacheDir, live.drain)
+	snap, code, ok := inspectCache(ctx, cacheDir, live.drain)
 	if !ok {
 		return code
 	}
-	// Deferred first, so it runs after the shutdown save that seals with it.
-	defer closeKeys(keys)
-	c.SetSealer(keys.Sealer())
 	c.Load(snap)
 	// Reap any temp orphaned by an interrupted Save so they don't accumulate
 	// on the persistent /config volume. Best-effort: a cleanup failure is
@@ -179,20 +174,19 @@ func run() int {
 	}
 	logConnected(identity, admin)
 
-	// User manager — admin identity + cached shared-user tokens.
-	um := users.NewManager(c, metrics)
+	// User manager — admin identity + shared-user tokens.
+	um := users.NewManager(metrics)
 	um.Init(admin)
-	um.LoadFromCache()
 
-	// The app can serve. Starting before the plex.tv user refresh, ~75s of
-	// retries on a plex.tv outage (DefaultRefreshConfig), keeps that outage
-	// from failing a probe that a restart cannot fix.
+	// The app can serve. Starting before the plex.tv user refresh, whose
+	// request may take up to its 30s timeout, keeps a plex.tv outage from
+	// failing a probe that a restart cannot fix.
 	live.start()
 	defer saveOnShutdown(live.drain, persist.final)
 
-	// Synchronous initial refresh with bounded exponential backoff. See
-	// internal/users/refresh.go for the retry semantics.
-	um.InitialRefreshWithRetry(ctx, client, identity.MachineIdentifier, users.DefaultRefreshConfig())
+	// Before the deep scan and the listener start, so both know the shared
+	// users when plex.tv answers. RefreshLoop retries a failure.
+	um.InitialRefresh(ctx, client, identity.MachineIdentifier)
 
 	// ClientForUser returns a typed nil (*plex.Client)(nil) when no per-user
 	// client can be built, and stored in an interface that nil is non-nil,
@@ -238,6 +232,7 @@ func run() int {
 			Cache:      c,
 			Stamp:      stamp,
 			UserClient: scanUserClient,
+			UsersKnown: um.SharedUsersKnown,
 			Sync:       syncer,
 			SaveCache:  persist.save,
 			Metrics:    metrics,
@@ -348,7 +343,7 @@ func serveOps(ctx context.Context, ops *httpserver.Ops) (done <-chan struct{}) {
 // persister is the runtime save path, used by the deep scan and at shutdown,
 // so each of those failed saves is counted. Once the shutdown save begins it
 // admits no other, so a deep scan that outlasts the drain cannot write after
-// it, and the key file's lease, closed after it, covers every admitted write.
+// it.
 type persister struct {
 	cache   *cache.Cache
 	metrics *obs.Metrics
@@ -382,9 +377,9 @@ func (p *persister) saveLocked() error {
 }
 
 // saveOnShutdown drains liveness, so Docker stops passing its probe while the
-// slow save runs, then saves. A failed save here loses the profiles and tokens
-// learned since the last one, so it is an ERROR, where a mid-run failure the
-// next pass retries is a WARN.
+// slow save runs, then saves. A failed save here loses the profiles learned
+// since the last one, so it is an ERROR, where a mid-run failure the next pass
+// retries is a WARN.
 func saveOnShutdown(drain func(), save func() error) {
 	drain()
 	if err := save(); err != nil {
@@ -422,19 +417,30 @@ func checkCacheDir(ctx context.Context, dir string, check func(context.Context, 
 	return 1, false
 }
 
-// openStartupState opens the key file at path and reads the cache in dir, and
-// reports whether startup may continue; when it may not, it calls drain and
-// code is the exit code.
-func openStartupState(ctx context.Context, path, dir string, drain func()) (kf *sealed.KeyFile, snap *cache.Snapshot, code int, ok bool) {
-	if kf, snap, ok = openKeysAndCache(ctx, path, dir); ok {
-		return kf, snap, 0, true
+// inspectCache reads the cache in dir, and reports whether startup may
+// continue; when it may not, it calls drain and code is the exit code.
+func inspectCache(ctx context.Context, dir string, drain func()) (snap *cache.Snapshot, code int, ok bool) {
+	snap, err := cache.Inspect(ctx, dir)
+	if err == nil {
+		return snap, 0, true
 	}
 	drain()
 	if ctx.Err() != nil {
 		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
-		return nil, nil, 0, false
+		return nil, 0, false
 	}
-	return nil, nil, 1, false
+	logCacheRefusal(err)
+	return nil, 1, false
+}
+
+// logCacheRefusal logs why the start refuses the cache: a cache file, named
+// with its remedy, or the folder itself.
+func logCacheRefusal(err error) {
+	if fe, ok := errors.AsType[*cache.FileError](err); ok {
+		slog.Error("cache.file.refused", "file", fe.Name, "error", fe.Err, "fix", fe.Fix())
+		return
+	}
+	slog.Error("cache directory cannot be used", "error", err)
 }
 
 // waitForBackgroundLoops blocks until the user-token-refresh and scheduler

@@ -2401,6 +2401,32 @@ func TestDeepAnalysisCore_IncompletePassLeavesWatermarkUnchanged(t *testing.T) {
 		}
 	})
 
+	t.Run("shared users not known yet", func(t *testing.T) {
+		t.Parallel()
+		// plex.tv has not answered since the start, so the pass can cover the
+		// admin alone.
+		plx := &fakeapi.Plex{}
+		prev := time.Now().Add(-72 * time.Hour)
+		st := stampAt(t, prev)
+		known := false
+		sched := New(Config{Enable: true}, &Deps{
+			Plex: plx, Cache: fakeapi.NewCache(), Stamp: st, Sync: &fakeSyncer{},
+			UserClient: func(string) EpisodeReader { return plx },
+			UsersKnown: func() bool { return known },
+		})
+
+		sched.deepAnalysisCore(t.Context())
+		if got := stampTime(t, st); !got.Equal(prev) {
+			t.Errorf("a pass without the shared users advanced the record to %v; want unchanged at %v", got.UTC(), prev.UTC())
+		}
+
+		known = true
+		sched.deepAnalysisCore(t.Context())
+		if got := stampTime(t, st); !got.After(prev) {
+			t.Errorf("the pass after plex.tv answered left the record at %v, want it advanced", got.UTC())
+		}
+	})
+
 	t.Run("recently-added section fetch failure", func(t *testing.T) {
 		t.Parallel()
 		// History is empty (complete), but one recently-added section fails its
