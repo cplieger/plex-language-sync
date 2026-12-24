@@ -160,6 +160,9 @@ func New(cfg Config, deps *Deps) *Scheduler {
 	if s.live == nil {
 		s.live = noBeat{}
 	}
+	if s.usersKnown == nil {
+		s.usersKnown = func() bool { return true }
+	}
 	return s
 }
 
@@ -261,7 +264,7 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 	}
 	sinceUnix := time.Now().Add(-lookback).Unix()
 
-	usersKnown := s.usersKnown == nil || s.usersKnown()
+	usersKnown := s.usersKnown()
 	histComplete, unknownUsers := s.processRecentHistory(ctx, sinceUnix)
 	addedComplete := s.processRecentlyAdded(ctx, sinceUnix)
 	complete = usersKnown && histComplete && addedComplete && ctx.Err() == nil
