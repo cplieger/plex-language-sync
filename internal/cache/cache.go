@@ -111,7 +111,7 @@ func freshData() cacheData {
 // the next save. A failed write warns: its target was absent, so no byte the
 // start did not read is lost.
 func (c *Cache) Load(snap *Snapshot) {
-	defer snap.Close()
+	defer snap.close()
 	removeStoredTokens(snap.root)
 	owed := c.apply(snap)
 	durable := map[string]bool{}

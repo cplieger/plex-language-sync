@@ -129,7 +129,7 @@ func TestInspect_eachOutcome(t *testing.T) {
 					if err != nil {
 						t.Fatalf("Inspect() = %v, want %s accepted", err, file)
 					}
-					defer snap.Close()
+					defer snap.close()
 					if !snap.present(file) {
 						t.Errorf("Inspect() did not record %s as present", file)
 					}

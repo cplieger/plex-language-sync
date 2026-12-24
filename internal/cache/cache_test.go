@@ -342,7 +342,7 @@ func TestInspect_warnsOfAReachableCacheFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Inspect with a reachable %s = %v, want nil", profilesFile, err)
 	}
-	snap.Close()
+	snap.close()
 	var lines []map[string]string
 	for _, r := range rec.Records() {
 		if r.Message != reachWide {

@@ -74,7 +74,7 @@ func Inspect(ctx context.Context, dir string) (*Snapshot, error) {
 	} {
 		found, err := s.read(ctx, f.name, f.keys, f.into)
 		if err != nil {
-			s.Close()
+			s.close()
 			return nil, &FileError{Name: f.name, Err: err}
 		}
 		if found {
@@ -165,9 +165,8 @@ func jsonFault(reason, err error) error {
 	return f
 }
 
-// Close releases the folder. Load closes it, so only a start that stops
-// before Load calls Close.
-func (s *Snapshot) Close() {
+// close releases the folder, once.
+func (s *Snapshot) close() {
 	if s.root != nil {
 		_ = s.root.Close()
 		s.root = nil
