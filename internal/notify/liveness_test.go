@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
 )
 
 // fakeLoop is a health loop whose C the test drives and which counts beats.
@@ -134,7 +134,7 @@ func TestListen_QuietConnectionBeatsOnEachPong(t *testing.T) {
 	lp := newFakeLoop()
 	cfg := DefaultConfig()
 	cfg.Loop = lp
-	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	connected := make(chan struct{})
@@ -180,7 +180,7 @@ func TestConnectAndListen_UnansweredPingDropsTheConnection(t *testing.T) {
 	lp := newFakeLoop()
 	cfg := DefaultConfig()
 	cfg.Loop, cfg.PongTimeout = lp, 50*time.Millisecond
-	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	go func() {
@@ -235,7 +235,7 @@ func TestConnectAndListen_PingDuringAHandlerKeepsTheConnection(t *testing.T) {
 	lp := newFakeLoop()
 	cfg := DefaultConfig()
 	cfg.Loop, cfg.PongTimeout = lp, 50*time.Millisecond
-	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	plays := 0
@@ -294,7 +294,7 @@ func TestConnectAndListen_WedgedHandlerIsNotBeaten(t *testing.T) {
 	lp := newFakeLoop()
 	cfg := DefaultConfig()
 	cfg.Loop, cfg.PongTimeout = lp, 50*time.Millisecond
-	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	h := &fakeHandler{onPlay: func(context.Context) {
@@ -326,7 +326,7 @@ func TestConnectAndListen_HandlerRequestsBeatTheLoop(t *testing.T) {
 	lp := newFakeLoop()
 	cfg := DefaultConfig()
 	cfg.Loop = lp
-	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	h := &fakeHandler{onPlay: func(ctx context.Context) {

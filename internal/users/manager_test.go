@@ -16,7 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/obs"
@@ -348,15 +348,16 @@ func TestManager_ClientForUserCachesInstance(t *testing.T) {
 	}
 }
 
-// TestManager_ClientForUser_DerivesFromAdminClient pins the ForToken
-// derivation contract: a shared user's client shares the admin client's
-// transport and connection pool (the library's same-server derivation)
-// while carrying the user's own token. The former construction-failure
-// path (CA file unreadable mid-run) no longer exists — derivation is pure
-// and cannot fail; the fail-closed nil contract now applies only to
-// unknown/departed users (pinned in TestManager_ClientForUser).
+// TestManager_ClientForUser_DerivesFromAdminClient pins that a shared user's
+// client reaches the admin client's server with the user's own token.
 func TestManager_ClientForUser_DerivesFromAdminClient(t *testing.T) {
-	parsed, _ := url.Parse("http://plex:32400")
+	var gotToken string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("X-Plex-Token")
+		_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":"m"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	parsed, _ := url.Parse(srv.URL)
 	m := NewManager(nil)
 	m.Init(&plex.User{ID: "1", Name: "admin"})
 	seedShared(m, map[string]string{"2": "friend-token"})
@@ -367,20 +368,32 @@ func TestManager_ClientForUser_DerivesFromAdminClient(t *testing.T) {
 	if got == nil {
 		t.Fatal("ClientForUser returned nil for a known shared user")
 	}
-	if got.Token().Reveal() != "friend-token" {
-		t.Errorf("token = %q, want friend-token", got.Token().Reveal())
+	if _, err := got.Identity(t.Context()); err != nil {
+		t.Fatalf("the per-user client does not reach the admin client's server: %v", err)
 	}
-	// Pool sharing is the library's pinned ForToken contract; the
-	// derivation-shape signal observable here is the shared server origin.
-	if got.BaseURL().String() != adminClient.BaseURL().String() {
-		t.Error("per-user client must target the admin client's server (ForToken derivation)")
+	if gotToken != "friend-token" {
+		t.Errorf("the server got token %q, want friend-token", gotToken)
+	}
+}
+
+// A token that cannot be one gives no client, never the admin's.
+func TestManager_ClientForUser_FailsClosedOnAnUnusableToken(t *testing.T) {
+	parsed, _ := url.Parse("http://plex:32400")
+	m := NewManager(nil)
+	m.Init(&plex.User{ID: "1", Name: "admin"})
+	seedShared(m, map[string]string{"2": "", "3": "two words"})
+	adminClient := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{})
+	for _, id := range []string{"2", "3"} {
+		if got := m.ClientForUser(id, adminClient); got != nil {
+			t.Errorf("ClientForUser(%s) = a client, want nil", id)
+		}
 	}
 }
 
 // TestManager_ConcurrentClientForUser_ConvergesOnOneCachedInstance is a
 // -race data-race probe over the concurrent publish path in ClientForUser:
 // many goroutines request the same user's client under a stable token.
-// Derivation now runs entirely under m.mu (ForToken is pure, so no
+// Derivation runs entirely under m.mu (ForToken sends nothing, so no
 // lock-drop window exists), making single-instance convergence a hard
 // guarantee: the first caller publishes the derived client into m.clients
 // and every subsequent caller takes the cache hit. Under -race this also

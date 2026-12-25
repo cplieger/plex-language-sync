@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
 )
 
 // recordingProxy is a proxy that refuses every request after noting the
@@ -59,7 +59,11 @@ func TestNewClient_ProxyReachesEveryClient(t *testing.T) {
 		t.Errorf("proxy saw %v, want the server request", rec.hosts)
 	}
 
-	if _, err := c.ForToken(masked.NewSecret("u")).SharedUserTokens(t.Context(), "id"); err == nil {
+	user, err := c.ForToken(masked.NewSecret("u"))
+	if err != nil {
+		t.Fatalf("ForToken: %v", err)
+	}
+	if _, err := user.SharedUserTokens(t.Context(), "id"); err == nil {
 		t.Error("SharedUserTokens through a refusing proxy succeeded")
 	}
 	if !rec.saw("CONNECT plex.tv:443") {

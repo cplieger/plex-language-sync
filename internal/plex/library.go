@@ -9,7 +9,7 @@ import (
 
 // ShowSections returns the TV-show library sections.
 func (c *Client) ShowSections(ctx context.Context) ([]Section, error) {
-	sections, err := c.FetchDirectory[Section](ctx, plexapi.SectionsPath())
+	sections, err := c.Sections(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -25,7 +25,7 @@ func (c *Client) ShowSections(ctx context.Context) ([]Section, error) {
 // Episode fetches episode (or any library item) metadata by rating key.
 // The library validates the key, builds the single-item path and returns
 // the row carrying that key; an answer that does not hold it is its
-// *plexapi.UnknownAnswerError, which says this server did not answer for
+// *rest.AnswerError, which says this server did not answer for
 // the key, never that the item is gone.
 func (c *Client) Episode(ctx context.Context, rk RatingKey) (*streams.Episode, error) {
 	return c.FetchMetadataByKey[streams.Episode](ctx, rk)
@@ -61,11 +61,10 @@ func (c *Client) ShowMetadata(ctx context.Context, rk RatingKey) (*Show, error) 
 // filtered server-side by addedAt >= sinceUnix. The path, including the
 // literal single-char `addedAt>=` operator, is the library's
 // RecentlyAddedPath builder; this app owns only the Episode decode shape.
-// The builder returns a ListPath, so the read rides the large-listing cap.
 func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, sinceUnix int64) ([]streams.Episode, error) {
 	path, err := plexapi.RecentlyAddedPath(sectionKey, MetadataTypeEpisode, sinceUnix)
 	if err != nil {
 		return nil, err
 	}
-	return c.FetchMetadataList[streams.Episode](ctx, path)
+	return c.FetchMetadata[streams.Episode](ctx, path)
 }

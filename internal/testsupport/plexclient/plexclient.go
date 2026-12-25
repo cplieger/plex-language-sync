@@ -4,13 +4,15 @@
 package plexclient
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"time"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plexapi/v4"
 )
@@ -19,28 +21,24 @@ import (
 // fields prevent a transposition that would silently aim the server
 // client at plex.tv and vice versa.
 type Options struct {
-	// HTTP is the client for the Plex server itself. Nil gets the
-	// library's default hardened transport.
+	// HTTP is the client for the Plex server itself. Nil gets a plain one.
 	HTTP *http.Client
-	// TV overrides the client for plex.tv (shared-server) lookups.
+	// TV is the client for plex.tv (shared-server) lookups. Nil gets a
+	// plain one.
 	TV *http.Client
 }
 
-// NewFromHTTP builds a Client aimed at an httptest.Server. The zero
-// Options gets the library's hardened defaults for both clients.
+// NewFromHTTP builds a Client aimed at an httptest.Server. It tries each
+// request once, so a scripted failure costs a test no wait.
 //
 // Panics instead of returning an error: baseURL is already parsed, so
 // failure here means a fixture bug, not a runtime condition.
 func NewFromHTTP(baseURL *url.URL, token masked.Secret, opts Options) *plex.Client {
-	var apiOpts []plexapi.Option
-	if opts.HTTP != nil {
-		apiOpts = append(apiOpts, plexapi.WithHTTPClient(opts.HTTP))
-	}
-	api, err := plexapi.New(baseURL.String(), token, apiOpts...)
+	api, err := plexapi.New(baseURL.String(), token, cmp.Or(opts.HTTP, http.DefaultClient), httpclient.WithMaxAttempts(1))
 	if err != nil {
 		panic(fmt.Sprintf("plexclient.NewFromHTTP: %v", err))
 	}
-	return &plex.Client{Client: api, TVClient: opts.TV}
+	return &plex.Client{Client: api, TVClient: cmp.Or(opts.TV, http.DefaultClient)}
 }
 
 // TVClient is an Options.TV client that sends every plex.tv request to srv.

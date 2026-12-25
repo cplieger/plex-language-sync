@@ -28,8 +28,9 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/outbound/httpclient"
+	"github.com/cplieger/go/outbound/rest"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/cache"
@@ -41,7 +42,6 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 	"github.com/cplieger/plex-language-sync/internal/users"
-	"github.com/cplieger/plexapi/v4"
 )
 
 // Compile-time assertion that the real client satisfies the per-user surface
@@ -131,7 +131,7 @@ func run() int {
 		runDeepScan(ctx, scans, live.deepScan)
 	})
 
-	// NewClient warns (via the shared library) when the URL is plain http
+	// NewClient warns when the URL is plain http
 	// to a non-local host — the X-Plex-Token would transit unencrypted.
 	client, err := plex.NewClient(plex.Options{ServerURL: cfg.plexURL, Token: cfg.plexToken, CACertPath: cfg.caCertPath, Proxy: cfg.proxy})
 	if err != nil {
@@ -523,8 +523,11 @@ func connectAndResolveAdmin(ctx context.Context, client *plex.Client, live *live
 	}
 }
 
-// connectOnce performs a single connect + admin-resolve attempt.
+// connectOnce performs a single connect + admin-resolve attempt, which ends
+// after connectTimeout.
 func connectOnce(ctx context.Context, client *plex.Client) (*plex.ServerIdentity, *plex.User, error) {
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
 	identity, err := client.Identity(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("connecting to plex server: %w", err)
@@ -552,24 +555,19 @@ func logConnected(identity *plex.ServerIdentity, admin *plex.User) {
 // error is a configuration problem that will not resolve without operator
 // action (so run() should exit) rather than a transient connectivity
 // failure (so run() should start degraded and keep retrying). Fatal: a
-// status or an answer the library's IsTransient does not report (a bad
-// token, a 404 nothing Plex answered, a 429, a repeating 5xx such as 501,
-// an answer carrying no Plex envelope), a server not serving the identity
-// route, and a TLS failure httpclient.CauseOf names.
+// status another try does not change (a bad token, a 404, a 429, a repeating
+// 5xx such as 501), a redirect away from the address, an answer without Plex's
+// envelope, and a TLS failure. A web page in place of the answer is not fatal:
+// a proxy in front of Plex sends one while Plex is down.
 func isFatalStartupError(err error) bool {
-	if statusErr, ok := errors.AsType[*plex.HTTPStatusError](err); ok {
-		return !statusErr.IsTransient()
+	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		return !httpclient.IsTransient(status)
 	}
-	// A startup read whose answer carried no MediaContainer: a non-Plex
-	// origin or a wrong base URL answered, and the same origin answers the
-	// same way, so the library reports it not transient.
-	if answer, ok := errors.AsType[*plexapi.UnknownAnswerError](err); ok {
-		return !answer.IsTransient()
-	}
-	// The identity route is GET /: a Plex server that does not serve it is
-	// not one this app can read, which no retry changes.
-	if errors.Is(err, plexapi.ErrRouteNotServed) {
+	if _, ok := errors.AsType[*httpclient.RedirectRefusedError](err); ok {
 		return true
+	}
+	if answer, ok := errors.AsType[*rest.AnswerError](err); ok {
+		return answer.Field == "/MediaContainer"
 	}
 	// TLS misconfiguration (e.g. a self-signed cert without PLEX_CA_CERT_PATH)
 	// will not recover without a config change; other transport errors

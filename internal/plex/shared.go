@@ -3,21 +3,15 @@ package plex
 import (
 	"context"
 
+	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/plexapi/v4"
 )
 
 // SharedUserTokens fetches shared user tokens from the plex.tv
 // shared_servers endpoint. This calls the plex.tv API (not the local
-// server) through the library's TV client, which never skips TLS
-// verification and never follows redirects — the admin token must not be
-// forwarded anywhere but plex.tv. The TV client sends through the proxy
-// NewClient was given, unless TVClient replaces it.
+// server) through TVClient, once: users.Manager.RefreshLoop asks again.
 func (c *Client) SharedUserTokens(ctx context.Context, machineIdentifier string) ([]SharedServerXML, error) {
-	opt := plexapi.WithTVProxy(c.proxy)
-	if c.TVClient != nil {
-		opt = plexapi.WithTVHTTPClient(c.TVClient)
-	}
-	tv, err := plexapi.NewTV(c.Token(), opt)
+	tv, err := plexapi.NewTV(c.Token(), c.TVClient, httpclient.WithMaxAttempts(1))
 	if err != nil {
 		return nil, err
 	}

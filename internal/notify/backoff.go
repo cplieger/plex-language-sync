@@ -3,7 +3,7 @@ package notify
 import (
 	"time"
 
-	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/outbound/httpclient"
 )
 
 // Config holds the reconnect loop's tunables and its health loop.

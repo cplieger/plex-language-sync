@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
@@ -84,8 +84,8 @@ func (m *Manager) Init(admin *plex.User) {
 
 // ClientForUser returns a *plex.Client scoped to userID's token, derived from
 // adminClient and cached until the token rotates, or adminClient itself for
-// the admin. It returns nil (fail closed) for an unknown user or an empty
-// token, and logs nothing: the caller skips the write and owns the skip log,
+// the admin. It returns nil (fail closed) for an unknown user or a token that
+// cannot be one, and logs nothing: the caller skips the write and owns the skip log,
 // because a stream PUT under the admin token overwrites the admin's own
 // selection and still drops the user's.
 func (m *Manager) ClientForUser(userID string, adminClient *plex.Client) *plex.Client {
@@ -103,10 +103,13 @@ func (m *Manager) ClientForUser(userID string, adminClient *plex.Client) *plex.C
 		}
 	}
 	info, ok := m.shared[uid]
-	if !ok || info.Token.IsZero() {
+	if !ok {
 		return nil
 	}
-	c := adminClient.ForToken(info.Token)
+	c, err := adminClient.ForToken(info.Token)
+	if err != nil {
+		return nil
+	}
 	m.clients[uid] = c
 	return c
 }
