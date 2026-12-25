@@ -31,11 +31,14 @@ const deepScanPassAllowance = 2 * time.Hour
 // often it pings Plex while connected.
 const websocketBeat = 2 * time.Minute
 
+// connectTimeout ends one startup connect attempt, its two Plex requests with
+// their retries.
+const connectTimeout = 4 * time.Minute
+
 // listenerWorkBudget is the longest the websocket loop works between two
-// beats: a startup connect attempt, two Plex requests under plexapi's
-// two-minute request timeout. The initial user refresh (five 30s plex.tv
-// attempts and 75s of backoff) takes less, and a notification's handler beats
-// on each Plex request it makes (notify.Handler).
+// beats: a startup connect attempt, which connectTimeout ends. The initial user
+// refresh, one plex.tv request, takes less, and a notification's handler beats
+// on each try of a Plex request it makes (notify.Handler).
 const listenerWorkBudget = 5 * time.Minute
 
 // websocketLease is the websocket loop's: one beat interval and one unit of

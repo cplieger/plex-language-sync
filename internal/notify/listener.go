@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/plex-language-sync/internal/progress"
 )
 
@@ -55,14 +55,11 @@ type Handler interface {
 }
 
 // PlexClient is the part of a Plex client the Listener needs, satisfied by
-// *plex.Client. BaseTransport supplies the hardened base transport (CA trust
-// and proxy included, retry wrapper excluded) for the WebSocket upgrade; nil
-// means httpclient.Transport's direct one. RedirectPolicy supplies the client's redirect
-// policy without exposing its *http.Client; nil means net/http's default.
+// *plex.Client. BaseTransport supplies a transport of its own for the WebSocket
+// upgrade, with the client's CA trust, proxy and time limit.
 type PlexClient interface {
 	BaseURL() *url.URL
 	Token() masked.Secret
-	RedirectPolicy() func(*http.Request, []*http.Request) error
 	BaseTransport() *http.Transport
 }
 
@@ -390,30 +387,16 @@ func dialError(err error) error {
 	return errHandshakeRefused
 }
 
-// dialClient returns the HTTP client for the websocket upgrade. It starts
-// from the Plex client's BaseTransport, an independent clone carrying the
-// configured CA trust, proxy and header timeout without the retry
-// round-tripper, so the upgrade goes through the same proxy and pinned CA as
-// every other Plex request and the shared client is never mutated. A nil
-// BaseTransport (a test fixture owning its http.Client) falls back to
-// httpclient.Transport, which dials direct. Keep the transport's DialContext:
-// httpclient's CONNECT hooks share its state.
+// dialClient returns the HTTP client for the websocket upgrade. It goes
+// through the same proxy and pinned CA as every other Plex request, whose
+// header time limit also ends an upgrade a peer stalls. Keep the transport's
+// DialContext: httpclient's CONNECT hooks share its state.
 func (l *Listener) dialClient() *http.Client {
-	t := l.client.BaseTransport()
-	if t == nil {
-		t = httpclient.Transport()
-	}
-	// Bound the upgrade's response header: websocket.Dial gets the parent
-	// ctx, so a peer that stalls the 101 would hang it, and the fallback
-	// transport sets no ResponseHeaderTimeout.
-	if t.ResponseHeaderTimeout == 0 {
-		t.ResponseHeaderTimeout = 30 * time.Second
-	}
 	return &http.Client{
-		Transport: t,
+		Transport: l.client.BaseTransport(),
 		// No overall Timeout: it would apply to the upgrade response
 		// body, which the websocket library hijacks.
-		CheckRedirect: l.client.RedirectPolicy(),
+		CheckRedirect: httpclient.RefuseAllRedirects,
 	}
 }
 

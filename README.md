@@ -74,7 +74,7 @@ Settings are environment variables. The app reads them once at start, so recreat
 
 | Variable | Description | Default |
 | --- | --- | --- |
-| `PLEX_URL` | Address of your Plex server, with scheme and port, such as `http://192.0.2.10:32400`. `PLEX_URL_FILE` reads it from a file instead | required |
+| `PLEX_URL` | Address of your Plex server, with scheme and port, such as `http://192.0.2.10:32400`, and no user, password or query in it. `PLEX_URL_FILE` reads it from a file instead | required |
 | `PLEX_TOKEN` | Plex token of the server's owner. `PLEX_TOKEN_FILE` reads it from a file instead | required |
 | `UPDATE_LEVEL` | `show` changes the whole show, `season` only the current season | `show` |
 | `UPDATE_STRATEGY` | `all` changes every episode in scope, `next` only the episodes after the one played | `all` |
@@ -109,7 +109,7 @@ plex-language-sync never logs a Plex token or writes one to `/config`. It keeps 
 
 When Plex is unreachable at start, the app keeps retrying instead of exiting, so the container does not restart in a loop while Plex boots. Its healthcheck passes while it retries, so a tool that restarts unhealthy containers leaves it running. A setting Plex rejects stops the app first, so the container restarts and never turns healthy. The container turns unhealthy when the Plex listener or the deep scan stops, never because Plex is unreachable. [Knowing the app is alive](docs/monitoring.md#knowing-the-app-is-alive) has the limits.
 
-- The container restarts in a loop with `cannot establish initial plex connection`. Plex rejected the token, refused the request as too many (status 429), or answered a server error that repeats (such as 501), the address reaches another server, or an `https://` connection failed TLS (a certificate the app cannot verify, or a server that does not answer TLS there). Check `.env`, or set `PLEX_CA_CERT_PATH` for your own certificate.
+- The container restarts in a loop with `cannot establish initial plex connection`. Plex rejected the token, refused the request as too many (status 429), or answered a server error that repeats (such as 501), the address reaches another server or redirects to one, or an `https://` connection failed TLS (a certificate the app cannot verify, or a server that does not answer TLS there). Check `.env`, or set `PLEX_CA_CERT_PATH` for your own certificate.
 - The log says `required environment variable is missing or unreadable`. Its `error` field names the setting, says what is wrong and ends with the fix, such as `point PLEX_TOKEN_FILE at a file holding the secret`. When `.env` sets a variable the error calls missing, list it under the service's `environment:` in `compose.yaml`. Then run `docker compose up -d`, or `docker compose up -d --force-recreate` after changing only a secret file, as [Keeping the token and address in files](docs/configuration.md#keeping-the-token-and-address-in-files) says.
 - The container exits with `cannot start the ops listener`. When the error says `cannot listen on METRICS_LISTEN_ADDR`, set `METRICS_LISTEN_ADDR` to a free port, such as `:9471`.
 - A scrape or a health probe gets `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.

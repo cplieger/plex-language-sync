@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/apptest/alertrules"
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/slogx/capture"

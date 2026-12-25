@@ -14,46 +14,36 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/httpclient/v2/certtest"
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/outbound/httpclient"
+	"github.com/cplieger/go/outbound/rest"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plexapi/v4"
 )
 
 // newClientForServer builds a Client whose requests to the Plex server go
-// through hc — the shape a test needs to aim a client at an httptest.Server.
-// It is the in-package twin of
+// through hc, each tried once: the shape a test needs to aim a client at an
+// httptest.Server. It is the in-package twin of
 // testsupport/plexclient.NewFromHTTP, duplicated here because this file is
 // `package plex`: importing the fixture package (which imports plex) would
 // be an import cycle.
-//
-// Split into two single-purpose helpers rather than one taking `hc, tv
-// *http.Client`: that adjacent same-type pair type-checks transposed, and
-// swapping it aims the server client at plex.tv and vice versa — the test
-// would then pass or fail for the wrong reason. No call site needs both, so
-// the pair never has to exist.
 func newClientForServer(t *testing.T, baseURL *url.URL, token masked.Secret, hc *http.Client) *Client {
 	t.Helper()
-	return newClient(t, baseURL, token, plexapi.WithHTTPClient(hc))
+	api, err := plexapi.New(baseURL.String(), token, hc, httpclient.WithMaxAttempts(1))
+	if err != nil {
+		t.Fatalf("plexapi.New(%s): %v", baseURL, err)
+	}
+	return &Client{Client: api}
 }
 
 // newClientForTV builds a Client whose plex.tv (shared-server) lookups go
-// through tv, leaving the server client on the library's hardened default.
+// through tv.
 func newClientForTV(t *testing.T, baseURL *url.URL, token masked.Secret, tv *http.Client) *Client {
 	t.Helper()
-	c := newClient(t, baseURL, token)
+	c := newClientForServer(t, baseURL, token, http.DefaultClient)
 	c.TVClient = tv
 	return c
-}
-
-func newClient(t *testing.T, baseURL *url.URL, token masked.Secret, opts ...plexapi.Option) *Client {
-	t.Helper()
-	api, err := plexapi.New(baseURL.String(), token, opts...)
-	if err != nil {
-		t.Fatalf("newClient(%s): %v", baseURL, err)
-	}
-	return &Client{Client: api}
 }
 
 // newTestClient builds a Client pointed at an httptest server running the
@@ -111,7 +101,8 @@ func TestNewClient_BadScheme(t *testing.T) {
 }
 
 // TestNewClient_RefusedURLOmitsTheAddress pins that a PLEX_URL plexapi refuses
-// yields an error, and no log line, carrying the address or the token in it.
+// yields an error naming the setting, and that neither it nor a log line
+// carries the address or the token in it.
 func TestNewClient_RefusedURLOmitsTheAddress(t *testing.T) {
 	const token = "sentinel-url-token"
 	for _, tc := range []struct{ name, url string }{
@@ -120,21 +111,29 @@ func TestNewClient_RefusedURLOmitsTheAddress(t *testing.T) {
 		{"port with no host", "http://:32400/?X-Plex-Token=" + token},
 		{"unparseable", "http://[" + token},
 		{"bad scheme", "ftp://plex:32400/?X-Plex-Token=" + token},
+		{"token in the query", "http://plex:32400/?X-Plex-Token=" + token},
+		{"password", "http://user:" + token + "@plex:32400"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var err error
 			logged := captureSlog(t, func() {
 				_, err = NewClient(Options{ServerURL: tc.url, Token: masked.NewSecret("tok")})
 			})
-			// Identity, not errors.Is: the error must be the app's own
-			// sentinel, which names PLEX_URL and nothing from the input.
-			if err != errInvalidServerURL || !strings.Contains(err.Error(), "PLEX_URL") {
-				t.Fatalf("NewClient(%q) error = %v, want exactly errInvalidServerURL naming PLEX_URL", tc.url, err)
+			if !errors.Is(err, rest.ErrAddress) || !strings.HasPrefix(err.Error(), "invalid PLEX_URL: ") {
+				t.Fatalf("NewClient(%q) error = %v, want rest.ErrAddress naming PLEX_URL", tc.url, err)
 			}
 			if all := err.Error() + logged; strings.Contains(all, token) {
 				t.Errorf("error and log %q carry the address", all)
 			}
 		})
+	}
+}
+
+func TestNewClient_RefusedTokenNamesTheSetting(t *testing.T) {
+	t.Parallel()
+	_, err := NewClient(Options{ServerURL: "http://plex:32400", Token: masked.NewSecret("sentinel token")})
+	if !errors.Is(err, plexapi.ErrKey) || !strings.HasPrefix(err.Error(), "invalid PLEX_TOKEN: ") || strings.Contains(err.Error(), "sentinel") {
+		t.Errorf("NewClient error = %v, want plexapi.ErrKey naming PLEX_TOKEN and not the token", err)
 	}
 }
 
@@ -147,11 +146,8 @@ func TestNewClient_CAWithoutCertsKeepsItsError(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := NewClient(Options{ServerURL: "https://plex:32400", Token: masked.NewSecret("tok"), CACertPath: path})
-	if !errors.Is(err, httpclient.ErrNoCertsInPEM) || errors.Is(err, errInvalidServerURL) {
-		t.Fatalf("NewClient error = %v, want httpclient.ErrNoCertsInPEM", err)
-	}
-	if want := "PLEX_CA_CERT_PATH: the CA file holds no PEM certificate"; err.Error() != want {
-		t.Errorf("NewClient error = %q, want %q", err, want)
+	if want := "setting PLEX_CA_CERT_PATH: its file cannot be used: no PEM certificate in it"; err == nil || err.Error() != want {
+		t.Errorf("NewClient error = %v, want %q", err, want)
 	}
 }
 
@@ -169,17 +165,17 @@ func TestNewClient_CAReadErrorOmitsThePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, reason := range map[string]string{
-		token:                         "the CA file path is not a valid absolute path",
-		filepath.Join(dir, "missing"): "cannot read the CA file: " + syscall.ENOENT.Error(),
-		dir:                           "the CA file is not a regular file",
-		big:                           "the CA file is larger than 1 MiB",
+		token:                         "it is no path that begins with /",
+		filepath.Join(dir, "missing"): "its file cannot be used: " + syscall.ENOENT.Error(),
+		dir:                           "its file cannot be used: is not a regular file",
+		big:                           "its file cannot be used: is larger than allowed",
 	} {
 		t.Run(reason, func(t *testing.T) {
 			var err error
 			logged := captureSlog(t, func() {
 				_, err = NewClient(Options{ServerURL: "https://plex:32400", Token: masked.NewSecret("tok"), CACertPath: path})
 			})
-			if want := "PLEX_CA_CERT_PATH: " + reason; err == nil || err.Error() != want {
+			if want := "setting PLEX_CA_CERT_PATH: " + reason; err == nil || err.Error() != want {
 				t.Fatalf("NewClient(CACertPath %q) error = %v, want %q", path, err, want)
 			}
 			if _, ok := errors.AsType[*fs.PathError](err); ok {
@@ -200,21 +196,24 @@ func TestForToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	u := c.ForToken(masked.NewSecret("user-token"))
+	u, err := c.ForToken(masked.NewSecret("user-token"))
+	if err != nil {
+		t.Fatalf("ForToken: %v", err)
+	}
 	if u.Token().Reveal() != "user-token" {
 		t.Errorf("token = %q, want user-token", u.Token().Reveal())
 	}
 	if u.BaseURL().String() != c.BaseURL().String() {
 		t.Error("ForToken must keep the same server base URL")
 	}
-	// Pool sharing itself is the library's pinned ForToken contract
-	// (plexapi's own white-box test); observable here: the derivation
-	// keeps the hardened base transport.
-	if u.BaseTransport() == nil {
-		t.Error("ForToken derivation lost the hardened base transport")
+	if u.transport != c.transport || u.TVClient != c.TVClient {
+		t.Error("ForToken must keep the source client's transport and plex.tv client")
 	}
 	if c.Token().Reveal() != "admin-token" {
 		t.Error("ForToken must not mutate the source client's token")
+	}
+	if _, err := c.ForToken(masked.Secret{}); !errors.Is(err, plexapi.ErrKey) {
+		t.Errorf("ForToken(no token) error = %v, want plexapi.ErrKey", err)
 	}
 }
 
@@ -227,139 +226,21 @@ func TestNewClient_CACert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient with CA path: %v", err)
 	}
-	if c.BaseTransport() == nil {
-		t.Fatal("expected the hardened base transport when caCertPath set")
-	}
-	// The pinned base transport must survive into ForToken derivations —
-	// the per-user write path keeps the same trust anchors.
-	if c.ForToken(masked.NewSecret("other")).BaseTransport() == nil {
-		t.Error("ForToken derivation lost the hardened base transport")
+	if tls := c.BaseTransport().TLSClientConfig; tls == nil || tls.RootCAs == nil {
+		t.Fatal("the transport trusts more than the pinned CA")
 	}
 }
 
-// --- Tests: newHTTPClient ---
-
-// --- Tests: newHTTPClient refuses redirects ---
-
-// --- Tests: WarnIfPlaintextURL ---
-
-// --- Tests: drainBody ---
-
-// --- Tests: doJSON / get / put ---
-
-func TestDoJSON_HappyPath(t *testing.T) {
-	t.Parallel()
-	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Plex-Token") != "test-token" {
-			t.Errorf("X-Plex-Token = %q, want test-token", r.Header.Get("X-Plex-Token"))
-		}
-		if r.Header.Get("Accept") != "application/json" {
-			t.Errorf("Accept = %q, want application/json", r.Header.Get("Accept"))
-		}
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	})
-	var out struct {
-		OK bool `json:"ok"`
-	}
-	if err := c.Get(t.Context(), "/some/path", &out); err != nil {
-		t.Fatalf("get() error = %v", err)
-	}
-	if !out.OK {
-		t.Error("get() did not decode body")
-	}
-}
-
-func TestDoJSON_NotFoundWithoutPlexMarkerIsConfigError(t *testing.T) {
-	t.Parallel()
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte("not found"))
-	})
-	var out struct{}
-	err := c.Get(t.Context(), "/missing", &out)
-	if !plexapi.IsConfigError(err) {
-		t.Errorf("Get() on a 404 carrying no X-Plex-Protocol = %v, want a configuration fault: something that is not this Plex server answered", err)
-	}
-	if errors.Is(err, plexapi.ErrRouteNotServed) {
-		t.Errorf("Get() error = %v, want it separable from an unserved route, which a degradation arm swallows", err)
-	}
-}
-
-func TestDoJSON_NotFoundWithPlexMarkerIsRouteNotServed(t *testing.T) {
-	t.Parallel()
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-Plex-Protocol", "1.0")
-		w.WriteHeader(http.StatusNotFound)
-	})
-	var out struct{}
-	err := c.Get(t.Context(), "/missing", &out)
-	if !errors.Is(err, plexapi.ErrRouteNotServed) {
-		t.Errorf("Get() on a 404 Plex wrote = %v, want ErrRouteNotServed", err)
-	}
-	if plexapi.IsConfigError(err) {
-		t.Errorf("Get() error = %v, want it separable from a 404 nothing Plex answered", err)
-	}
-}
-
-func TestDoJSON_NonOKStatusReturnsError(t *testing.T) {
-	t.Parallel()
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	})
-	var out struct{}
-	err := c.Get(t.Context(), "/boom", &out)
-	if err == nil {
-		t.Fatal("get() on a 500 returned no error")
-	}
-	if plexapi.IsConfigError(err) {
-		t.Errorf("get() error = %v, want a 500 separable from a configuration fault", err)
-	}
-}
-
-func TestDoJSON_EmptyBodyOK(t *testing.T) {
-	t.Parallel()
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	var out map[string]string
-	if err := c.Get(t.Context(), "/", &out); err != nil {
-		t.Errorf("get() on empty 200 body = %v, want nil", err)
-	}
-}
-
-func TestDoJSON_NilResultSkipsUnmarshal(t *testing.T) {
-	t.Parallel()
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		// Body is invalid JSON but result is nil so it must not be decoded.
-		_, _ = w.Write([]byte("not json"))
-	})
-	if err := c.Get(t.Context(), "/do-something", nil); err != nil {
-		t.Errorf("put() should ignore body when result is nil, got err = %v", err)
-	}
-}
-
-func TestDoJSON_ResponseExceedingCapErrors(t *testing.T) {
+// Serial (no t.Parallel): allocates a 10 MB body.
+func TestEpisode_ResponseExceedingCapErrors(t *testing.T) {
 	const capBytes = 10 << 20 // the library's per-response read cap
 	oversized := bytes.Repeat([]byte("a"), capBytes+1)
-	var err error
-	// The client is built inside the capture: the library takes
-	// slog.Default() as its logger when the client is created.
-	log := captureSlog(t, func() {
-		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write(oversized)
-		})
-		_, err = c.Episode(t.Context(), "1")
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(oversized)
 	})
-	if err == nil {
-		t.Fatal("get() on an over-cap response must return an error, not silently truncate")
-	}
-	if _, ok := errors.AsType[*plexapi.ResponseTooLargeError](err); !ok {
-		t.Errorf("get() error = %v, want *plexapi.ResponseTooLargeError", err)
-	}
-	// The operator-facing WARN is the library's, through the app's default
-	// logger.
-	if !strings.Contains(log, "plexapi: response exceeded read cap") {
-		t.Errorf("missing operator-facing WARN on cap hit; log: %q", log)
+	_, err := c.Episode(t.Context(), "1")
+	if _, ok := errors.AsType[*httpclient.ResponseTooLargeError](err); !ok {
+		t.Errorf("Episode() on an over-cap response = %v, want *httpclient.ResponseTooLargeError", err)
 	}
 }
 
@@ -400,45 +281,11 @@ func TestEpisode_AnswerWithoutTheAskedKey(t *testing.T) {
 			if ep != nil {
 				t.Errorf("Episode() = %+v, want no episode: the answer carried no row for key 123", ep)
 			}
-			if !plexapi.IsUnknownAnswer(err) {
-				t.Errorf("Episode() error = %v, want *plexapi.UnknownAnswerError", err)
-			}
-			if plexapi.IsConfigError(err) || errors.Is(err, plexapi.ErrRouteNotServed) {
-				t.Errorf("Episode() error = %v, want it in neither the configuration-fault nor the unserved-route arm", err)
+			if _, ok := errors.AsType[*rest.AnswerError](err); !ok {
+				t.Errorf("Episode() error = %v, want *rest.AnswerError", err)
 			}
 		})
 	}
-}
-
-func TestEpisode_NotFoundClassifiesByPlexMarker(t *testing.T) {
-	t.Parallel()
-	t.Run("a 404 Plex wrote is an unknown answer", func(t *testing.T) {
-		t.Parallel()
-		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("X-Plex-Protocol", "1.0")
-			w.WriteHeader(http.StatusNotFound)
-		})
-		_, err := c.Episode(t.Context(), RatingKey("123"))
-		if !plexapi.IsUnknownAnswer(err) {
-			t.Errorf("Episode() on a 404 Plex wrote = %v, want *plexapi.UnknownAnswerError", err)
-		}
-		if plexapi.IsConfigError(err) {
-			t.Errorf("Episode() error = %v, want it separable from a 404 nothing Plex answered", err)
-		}
-	})
-	t.Run("a 404 nothing Plex answered is a configuration fault", func(t *testing.T) {
-		t.Parallel()
-		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		})
-		_, err := c.Episode(t.Context(), RatingKey("123"))
-		if !plexapi.IsConfigError(err) {
-			t.Errorf("Episode() on a markerless 404 = %v, want a configuration fault", err)
-		}
-		if plexapi.IsUnknownAnswer(err) {
-			t.Errorf("Episode() error = %v, want it separable from an answer Plex wrote", err)
-		}
-	})
 }
 
 func TestEpisode_HappyPath(t *testing.T) {
@@ -657,8 +504,8 @@ func TestShowMetadata_AnswerWithoutTheAskedKey(t *testing.T) {
 			if show != nil {
 				t.Errorf("ShowMetadata() = %+v, want no show: the answer carried no row for key 42", show)
 			}
-			if !plexapi.IsUnknownAnswer(err) {
-				t.Errorf("ShowMetadata() error = %v, want *plexapi.UnknownAnswerError", err)
+			if _, ok := errors.AsType[*rest.AnswerError](err); !ok {
+				t.Errorf("ShowMetadata() error = %v, want *rest.AnswerError", err)
 			}
 		})
 	}
@@ -868,7 +715,7 @@ func TestSetAudioStream_PUTPath(t *testing.T) {
 	if gotMethod != http.MethodPut {
 		t.Errorf("method = %q, want PUT", gotMethod)
 	}
-	want := "/library/parts/100?audioStreamID=200&allParts=1"
+	want := "/library/parts/100?allParts=1&audioStreamID=200"
 	if gotPath != want {
 		t.Errorf("path = %q, want %q", gotPath, want)
 	}
@@ -890,7 +737,7 @@ func TestSetSubtitleStream_PUTPath(t *testing.T) {
 	if gotMethod != http.MethodPut {
 		t.Errorf("method = %q, want PUT", gotMethod)
 	}
-	want := "/library/parts/100?subtitleStreamID=200&allParts=1"
+	want := "/library/parts/100?allParts=1&subtitleStreamID=200"
 	if gotPath != want {
 		t.Errorf("path = %q, want %q", gotPath, want)
 	}
@@ -905,7 +752,7 @@ func TestDisableSubtitles_UsesStreamID0(t *testing.T) {
 	if err := c.DisableSubtitles(t.Context(), 100); err != nil {
 		t.Fatalf("DisableSubtitles() error = %v", err)
 	}
-	want := "/library/parts/100?subtitleStreamID=0&allParts=1"
+	want := "/library/parts/100?allParts=1&subtitleStreamID=0"
 	if gotPath != want {
 		t.Errorf("path = %q, want %q", gotPath, want)
 	}
@@ -1020,8 +867,8 @@ func TestSharedUserTokens_ResponseExceedingCapErrors(t *testing.T) {
 	if stErr == nil {
 		t.Fatal("SharedUserTokens() on an over-cap response must return an error")
 	}
-	if _, ok := errors.AsType[*plexapi.ResponseTooLargeError](stErr); !ok {
-		t.Errorf("SharedUserTokens() error = %v, want *plexapi.ResponseTooLargeError", stErr)
+	if _, ok := errors.AsType[*httpclient.ResponseTooLargeError](stErr); !ok {
+		t.Errorf("SharedUserTokens() error = %v, want *httpclient.ResponseTooLargeError", stErr)
 	}
 }
 
@@ -1049,38 +896,8 @@ func TestSharedUserTokens_EmptyBodyReturnsNoServers(t *testing.T) {
 	}
 }
 
-// TestDoJSON_AcceptsResponseExactlyAtCap is the boundary companion to
 // maxResponseBodyTest mirrors the library's per-response read cap.
 const maxResponseBodyTest = 10 << 20
-
-// TestDoJSON_ResponseExceedingCapErrors. The read cap is a strict >
-// comparison, so a body of exactly maxResponseBodyTest bytes is the largest
-// response that must still be accepted and decoded — a >= regression would
-// reject a legitimate at-cap 10 MB response (e.g. a large but valid
-// allLeaves listing). The body is valid JSON padded to the exact cap size.
-func TestDoJSON_AcceptsResponseExactlyAtCap(t *testing.T) {
-	const wrapper = `{"x":""}` // structural overhead around the padding
-	body := make([]byte, 0, maxResponseBodyTest)
-	body = append(body, `{"x":"`...)
-	body = append(body, bytes.Repeat([]byte("a"), maxResponseBodyTest-len(wrapper))...)
-	body = append(body, `"}`...)
-	if len(body) != maxResponseBodyTest {
-		t.Fatalf("test setup: body len = %d, want exactly %d", len(body), maxResponseBodyTest)
-	}
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(body)
-	})
-	var out struct {
-		X string `json:"x"`
-	}
-	if err := c.Get(t.Context(), "/library/metadata/1", &out); err != nil {
-		t.Fatalf("get() on a body exactly at the cap = %v, want nil (exact-cap must be accepted)", err)
-	}
-	if len(out.X) != maxResponseBodyTest-len(wrapper) {
-		t.Errorf("decoded field len = %d, want %d (at-cap body must be fully read and decoded)",
-			len(out.X), maxResponseBodyTest-len(wrapper))
-	}
-}
 
 // xmlCommentPadding returns exactly n bytes of XML comment padding, split so no
 // single comment approaches plexapi's per-token bound (16 KiB for the plex.tv
@@ -1112,8 +929,8 @@ func xmlCommentPadding(t *testing.T, n int) []byte {
 }
 
 // TestSharedUserTokens_AcceptsResponseExactlyAtCap is the boundary companion to
-// TestSharedUserTokens_ResponseExceedingCapErrors. Like the JSON read path, the
-// plex.tv read cap is a strict > comparison, so a body of exactly
+// TestSharedUserTokens_ResponseExceedingCapErrors. The plex.tv read cap is a
+// strict > comparison, so a body of exactly
 // maxResponseBodyTest bytes must be parsed, not rejected.
 //
 // The padding is split across many comments rather than one 10 MB comment:

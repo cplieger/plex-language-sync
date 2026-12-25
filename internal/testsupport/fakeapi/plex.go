@@ -2,11 +2,11 @@ package fakeapi
 
 import (
 	"context"
-	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
 
+	"github.com/cplieger/go/outbound/rest"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plexapi/v4"
@@ -71,21 +71,16 @@ func (f *Plex) Episode(_ context.Context, key plex.RatingKey) (*streams.Episode,
 	defer f.mu.Unlock()
 	ep, ok := f.EpisodeByKey[key.String()]
 	if !ok {
-		return nil, unknownAnswer(key)
+		return nil, unknownAnswer()
 	}
 	return ep, nil
 }
 
 // unknownAnswer is what the real client returns when a by-key answer does
-// not hold the asked key: the library's *UnknownAnswerError with code 200,
-// which says this server did not answer for the key and nothing about
-// whether the item exists.
-func unknownAnswer(key plex.RatingKey) error {
-	return &plexapi.UnknownAnswerError{
-		Method: http.MethodGet,
-		Path:   "/library/metadata/" + key.String(),
-		Code:   http.StatusOK,
-	}
+// not hold the asked key: a *rest.AnswerError, which says this server did not
+// answer for the key and nothing about whether the item exists.
+func unknownAnswer() error {
+	return rest.NewAnswerError("/MediaContainer/Metadata", "it does not hold the item asked for")
 }
 
 // ShowEpisodes returns all episodes stored under showRatingKey in ShowEpisodesByShow.
@@ -116,7 +111,7 @@ func (f *Plex) ShowMetadata(_ context.Context, key plex.RatingKey) (*plex.Show, 
 	defer f.mu.Unlock()
 	show, ok := f.ShowMetadataByKey[key.String()]
 	if !ok {
-		return nil, unknownAnswer(key)
+		return nil, unknownAnswer()
 	}
 	return show, nil
 }
