@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/coder/websocket v1.8.17
 	github.com/cplieger/go/apptest v1.0.0-dev.24
-	github.com/cplieger/go/core v1.0.0-dev.2
+	github.com/cplieger/go/core v1.0.0-dev.3
 	github.com/cplieger/go/envx/v3 v3.0.0-dev.22
 	github.com/cplieger/go/filesafe v1.3.0-dev.18
 	github.com/cplieger/go/health/v2 v2.1.0-dev.15
@@ -14,7 +14,7 @@ require (
 	github.com/cplieger/go/jsonx/v2 v2.0.0-dev.2
 	github.com/cplieger/go/keylock v1.2.0-dev.2
 	github.com/cplieger/go/measure/v3 v3.0.0-dev.6
-	github.com/cplieger/go/outbound v1.0.0-dev.5
+	github.com/cplieger/go/outbound v1.0.0-dev.6
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.27
 	github.com/cplieger/go/slogx v1.2.0-dev.6
 	github.com/cplieger/go/textsafe v1.2.0-dev.3
