@@ -9,7 +9,7 @@ require (
 	github.com/cplieger/go/envx/v3 v3.0.0-dev.23
 	github.com/cplieger/go/filesafe v1.3.0-dev.19
 	github.com/cplieger/go/health/v2 v2.1.0-dev.15
-	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.31
+	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.32
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.66
 	github.com/cplieger/go/jsonx/v2 v2.0.0-dev.2
 	github.com/cplieger/go/keylock v1.2.0-dev.3
@@ -19,7 +19,7 @@ require (
 	github.com/cplieger/go/slogx v1.2.0-dev.6
 	github.com/cplieger/go/textsafe v1.2.0-dev.3
 	github.com/cplieger/langtag/v3 v3.3.0-dev.12
-	github.com/cplieger/plexapi/v4 v4.0.0-dev.49
+	github.com/cplieger/plexapi/v4 v4.0.0-dev.52
 	golang.org/x/sync v0.25.0
 	pgregory.net/rapid v1.3.0
 )
@@ -33,6 +33,7 @@ require (
 	github.com/cplieger/go/proxyrule v1.0.0-dev.1 // indirect
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.20 // indirect
 	github.com/cplieger/go/urlform v1.3.0-dev.2 // indirect
+	github.com/cplieger/go/xmlx v1.2.0-dev.1 // indirect
 	github.com/valyala/fastrand v1.1.0 // indirect
 	github.com/valyala/histogram v1.2.0 // indirect
 	go.yaml.in/yaml/v4 v4.0.0 // indirect
