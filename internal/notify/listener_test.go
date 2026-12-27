@@ -23,8 +23,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/cplieger/go/core/masked"
-	"github.com/cplieger/go/outbound/httpclient"
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"pgregory.net/rapid"
@@ -178,14 +177,28 @@ func TestNotificationRoundTripJSON(t *testing.T) {
 // fakePlexClient is a minimal PlexClient for Listener tests; the dial tests
 // point it at an httptest server.
 type fakePlexClient struct {
-	base  *url.URL
-	token masked.Secret
+	base   *url.URL
+	client *http.Client
+	token  masked.Secret
 }
 
 func (f *fakePlexClient) BaseURL() *url.URL    { return f.base }
 func (f *fakePlexClient) Token() masked.Secret { return f.token }
 
-func (*fakePlexClient) BaseTransport() *http.Transport { return httpclient.Transport() }
+// RedirectPolicy mirrors the production accessor: the policy off the
+// fake's own client when one was supplied, nil otherwise (net/http's
+// default follow behavior — what an unset CheckRedirect meant before).
+func (f *fakePlexClient) RedirectPolicy() func(*http.Request, []*http.Request) error {
+	if f.client != nil {
+		return f.client.CheckRedirect
+	}
+	return nil
+}
+
+// BaseTransport returns nil: the fake owns its http.Client (like any
+// WithHTTPClient-built plexapi client), so dialClient exercises its
+// direct httpclient.Transport fallback path.
+func (*fakePlexClient) BaseTransport() *http.Transport { return nil }
 
 // TestNewListener_UsesProvidedConfig confirms the Config shrinkage
 // tests can pass without mutating globals, and that a Config naming no
@@ -284,7 +297,7 @@ func TestConnectAndListen_SlowDialNotStable(t *testing.T) {
 	// uptime: the fixed code measures from handshake and stays under it;
 	// the buggy code measured from dial start and would exceed it.
 	cfg.StableThreshold = dialDelay / 2
-	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -463,7 +476,7 @@ func TestConnectAndListen_DispatchesReceivedMessage(t *testing.T) {
 
 	base, _ := url.Parse(srv.URL)
 	cfg := DefaultConfig()
-	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -666,7 +679,7 @@ func TestListen_ReportsConnectionState(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	cfg := DefaultConfig()
 	cfg.MinBackoff, cfg.MaxBackoff = time.Millisecond, time.Millisecond
-	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	drops := 0
@@ -712,7 +725,7 @@ func TestListen_ReconnectLogsHowLongTheConnectionWasDown(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	cfg := DefaultConfig()
 	cfg.MinBackoff, cfg.MaxBackoff = time.Millisecond, time.Millisecond
-	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t")}, cfg)
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("t"), client: srv.Client()}, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	drops := 0
@@ -840,7 +853,7 @@ func TestConnectAndListen_DialErrorDropsPeerText(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			base, _ := url.Parse(srv.URL)
-			l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret(token)}, DefaultConfig())
+			l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret(token), client: srv.Client()}, DefaultConfig())
 
 			connected, _, err := l.connectAndListen(t.Context(), &fakeHandler{}, time.Time{})
 			if connected || err == nil {
