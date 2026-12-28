@@ -202,11 +202,11 @@ func (l *seedLib) selectFor(user string, ep *streams.Episode, selected ...int) {
 // viewFor is the user finishing ep at at, a play the app did not see.
 func (l *seedLib) viewFor(user string, ep *streams.Episode, at int64) {
 	f := l.reader(user)
-	f.EpisodeByKey[ep.RatingKey].LastViewedAt = streams.FlexInt(at)
+	f.EpisodeByKey[ep.RatingKey].LastViewedAt = plexapi.FlexInt(at)
 	for _, list := range []([]streams.Episode){f.ShowEpisodesByShow[ep.GrandparentRatingKey], f.SeasonEpisodesByKey[ep.ParentRatingKey]} {
 		for i := range list {
 			if list[i].RatingKey == ep.RatingKey {
-				list[i].LastViewedAt = streams.FlexInt(at)
+				list[i].LastViewedAt = plexapi.FlexInt(at)
 			}
 		}
 	}

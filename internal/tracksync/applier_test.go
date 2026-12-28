@@ -43,7 +43,7 @@ func applyTarget(key string, part int, viewed int64, selected ...int) streams.Ep
 	return streams.Episode{
 		RatingKey: key, GrandparentRatingKey: "1001", ParentIndex: 1,
 		Media:        []streams.Media{{Part: []streams.Part{{ID: part, Stream: list}}}},
-		LastViewedAt: streams.FlexInt(viewed),
+		LastViewedAt: plexapi.FlexInt(viewed),
 	}
 }
 
@@ -181,7 +181,7 @@ func TestApplyUnknownSubtitleIgnoresViews(t *testing.T) {
 			t.Parallel()
 			user := applyTarget("2001", 5001, 600, jpnAudioID, freSubID)
 			listed := user
-			listed.LastViewedAt = streams.FlexInt(tc.listedView)
+			listed.LastViewedAt = plexapi.FlexInt(tc.listedView)
 			a, plx, c := applyFixture(t, user)
 			c.RecordApplied("alice", "2001", unknown)
 

@@ -269,7 +269,7 @@ func (l *observeLib) store(ep streams.Episode) {
 // a play the app did not observe.
 func (l *observeLib) view(ep streams.Episode, at int64, selected ...int) {
 	p := played(ep, selected...)
-	p.LastViewedAt = streams.FlexInt(at)
+	p.LastViewedAt = plexapi.FlexInt(at)
 	l.store(*p)
 }
 

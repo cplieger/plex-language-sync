@@ -3,16 +3,15 @@ package streams
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/cplieger/plexapi/v4"
 )
 
 // TestEpisode_JSONDecodeContract decodes a representative Plex
 // /library/metadata payload straight into the wire structs and pins the
 // contract the rest of the package relies on: the inviolate JSON struct
-// tags, the polymorphic Media->Part->Stream nesting, and FlexInt decoding
-// both wire shapes (bare 5, quoted "2") in situ. The existing FlexInt
-// tests use a standalone wrap struct, so no test currently proves the tags
-// on Episode/Media/Part/Stream map the real Plex field names or that
-// FlexInt works when embedded in Episode.
+// tags, the polymorphic Media->Part->Stream nesting, and numbers in both wire
+// shapes (bare 5, quoted "2").
 //
 // One stream id arrives QUOTED. That is /status/sessions' shape for
 // Media/Part/Stream ids, and it is what Stream embedding plexapi.Stream
@@ -56,10 +55,10 @@ func TestEpisode_JSONDecodeContract(t *testing.T) {
 		t.Errorf("GrandparentTitle = %q, want %q", ep.GrandparentTitle.Raw(), "Breaking Bad")
 	}
 	if got := ep.Num(); got != 5 {
-		t.Errorf("Num() = %d, want 5 (bare-number FlexInt in situ)", got)
+		t.Errorf("Num() = %d, want 5 (a bare number)", got)
 	}
 	if got := ep.SeasonNum(); got != 2 {
-		t.Errorf("SeasonNum() = %d, want 2 (quoted-string FlexInt in situ)", got)
+		t.Errorf("SeasonNum() = %d, want 2 (a quoted number)", got)
 	}
 	if got := FirstPartID(&ep); got != 42 {
 		t.Errorf("FirstPartID() = %d, want 42 (Media[0].Part[0].id)", got)
@@ -71,7 +70,7 @@ func TestEpisode_JSONDecodeContract(t *testing.T) {
 		t.Errorf("Selected() audio = %v, want stream ID=3 (quoted id \"3\" on the wire)", audio)
 	}
 	if got := ID(audio); got != 3 {
-		t.Errorf("ID(Selected().Audio) = %d, want 3: the persisted dedup key narrows the wire FlexInt back to int", got)
+		t.Errorf("ID(Selected().Audio) = %d, want 3: the persisted dedup key narrows the wire plexapi.FlexInt back to int", got)
 	}
 	if sub == nil || sub.ID != 4 {
 		t.Errorf("Selected() subtitle = %v, want stream ID=4", sub)
@@ -138,7 +137,7 @@ func TestDecodeLastViewedAt(t *testing.T) {
 	if err := json.Unmarshal([]byte(payload), &eps); err != nil {
 		t.Fatalf("json.Unmarshal([]Episode) err = %v, want nil", err)
 	}
-	want := map[string]FlexInt{"1001": 1767225600, "1002": 1767312000, "1003": 0}
+	want := map[string]plexapi.FlexInt{"1001": 1767225600, "1002": 1767312000, "1003": 0}
 	if len(eps) != len(want) {
 		t.Fatalf("decoded %d episodes, want %d", len(eps), len(want))
 	}
