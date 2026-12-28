@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,8 +19,7 @@ import (
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/go/sqlitestore"
-	"github.com/cplieger/go/sqlitestore/backup"
+	"github.com/cplieger/go/sqlitestore/storecmd"
 	"github.com/cplieger/plex-language-sync/internal/deepscan"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/plex"
@@ -42,7 +41,7 @@ func TestLogQLRules(t *testing.T) {
 		mgr.InitialRefresh(t.Context(), sharedUsersTV(t, false), "machine-id")
 		stallResolution()
 		storeFault(nil)(errors.New("the disk is full"), true)
-		failBackup(t)
+		makeBackup(t)
 	})
 	for _, line := range lines {
 		if alertrules.Matches(t, "alerts/logql.yaml", "PlexLanguageSyncErrorLog", line) && !strings.Contains(line, "level=ERROR") {
@@ -118,19 +117,19 @@ func renderLines(t *testing.T, run func()) []string {
 	return strings.Split(strings.TrimSpace(buf.String()), "\n")
 }
 
-// failBackup runs a nightly backup with a file where its folder goes.
-func failBackup(t *testing.T) {
+// makeBackup has the command make a backup of a new store, as a night does.
+func makeBackup(t *testing.T) {
 	t.Helper()
 	folder := t.TempDir()
-	if err := os.WriteFile(filepath.Join(folder, "backups"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	backups, err := backup.New(store.Backups(folder, "test", func() *sqlitestore.Set { return nil }))
+	st, err := store.Open(t.Context(), folder, "test", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := backups.Run(t.Context(), backup.Nightly, ""); err == nil {
-		t.Error("the backup did not fail")
+	if err := st.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if code := storecmd.Run(t.Context(), store.Backups(folder, "test", nil), []string{"backup"}, io.Discard, io.Discard); code != 0 {
+		t.Errorf("store backup = %d", code)
 	}
 }
 
