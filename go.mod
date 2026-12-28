@@ -31,7 +31,7 @@ require (
 	github.com/cplieger/go/jsonx/v2 v2.0.0-dev.3 // indirect
 	github.com/cplieger/go/pathinside v1.2.0-dev.4 // indirect
 	github.com/cplieger/go/proxyrule v1.0.0-dev.3 // indirect
-	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.24 // indirect
+	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.25 // indirect
 	github.com/cplieger/go/xmlx v1.2.0-dev.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
