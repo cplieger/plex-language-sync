@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -117,25 +118,46 @@ func TestNewClient_BadScheme(t *testing.T) {
 // yields an error, and no log line, carrying the address or the token in it.
 func TestNewClient_RefusedURLOmitsTheAddress(t *testing.T) {
 	const token = "sentinel-url-token"
-	for _, tc := range []struct{ name, url string }{
-		{"token as the address", token},
-		{"no host", "http://user:" + token + "@/?X-Plex-Token=" + token},
-		{"port with no host", "http://:32400/?X-Plex-Token=" + token},
-		{"unparseable", "http://[" + token},
-		{"bad scheme", "ftp://plex:32400/?X-Plex-Token=" + token},
+	for _, tc := range []struct{ name, url, says string }{
+		{"token as the address", token, "in full"},
+		{"login in the address", "http://user:" + token + "@plex:32400", "PLEX_TOKEN alone"},
+		{"query", "http://plex:32400/?X-Plex-Token=" + token, "a ? or a #"},
+		{"port with no host", "http://:32400/" + token, "host"},
+		{"unparseable", "http://[" + token, "in full"},
+		{"bad scheme", "ftp://plex:32400/" + token, "http://"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var err error
 			logged := captureSlog(t, func() {
 				_, err = NewClient(Options{ServerURL: tc.url, Token: masked.NewSecret("tok")})
 			})
-			// The app's own sentinel names PLEX_URL, and the reason beside it
-			// nothing from the input.
-			if !errors.Is(err, errInvalidServerURL) || !strings.Contains(err.Error(), "PLEX_URL") {
-				t.Fatalf("NewClient(%q) error = %v, want errInvalidServerURL naming PLEX_URL", tc.url, err)
+			if !errors.Is(err, errInvalidServerURL) {
+				t.Fatalf("NewClient(%q) error = %v, want errInvalidServerURL", tc.url, err)
+			}
+			if msg := err.Error(); !strings.Contains(msg, "PLEX_URL") || !strings.Contains(msg, tc.says) {
+				t.Errorf("NewClient(%q) error = %q, want PLEX_URL and %q in it", tc.url, msg, tc.says)
 			}
 			if all := err.Error() + logged; strings.Contains(all, token) {
 				t.Errorf("error and log %q carry the address", all)
+			}
+		})
+	}
+}
+
+// TestNewClient_RefusedTokenNamesItsSetting pins that a token no request can
+// carry is told as PLEX_TOKEN, not as the address, and never shown.
+func TestNewClient_RefusedTokenNamesItsSetting(t *testing.T) {
+	for _, token := range []string{"", "sentinel token", "sentinel\ntoken"} {
+		t.Run(fmt.Sprintf("%q", token), func(t *testing.T) {
+			var err error
+			logged := captureSlog(t, func() {
+				_, err = NewClient(Options{ServerURL: "http://plex:32400", Token: masked.NewSecret(token)})
+			})
+			if err == nil || !strings.Contains(err.Error(), "PLEX_TOKEN") || errors.Is(err, errInvalidServerURL) {
+				t.Fatalf("NewClient error = %v, want one that names PLEX_TOKEN alone", err)
+			}
+			if all := err.Error() + logged; strings.Contains(all, "sentinel") {
+				t.Errorf("error and log %q carry the token", all)
 			}
 		})
 	}

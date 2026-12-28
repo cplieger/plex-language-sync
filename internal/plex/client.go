@@ -69,6 +69,10 @@ func NewClient(opts Options) (*Client, error) {
 	api, err := plexapi.New(opts.ServerURL, opts.Token, apiOpts...)
 	if err != nil {
 		if bad, ok := errors.AsType[*httpclient.BaseURLError](err); ok {
+			// The library's sentence sends the login to a setting, and this app has none for it.
+			if bad.Reason == httpclient.BaseURLUserInfo {
+				return nil, fmt.Errorf("%w: take the user name and password out of the address, since the app signs in with PLEX_TOKEN alone, and write any other @ in it as %%40", errInvalidServerURL)
+			}
 			return nil, fmt.Errorf("%w: %w", errInvalidServerURL, bad)
 		}
 		return nil, fmt.Errorf("invalid PLEX_TOKEN: %w", err)

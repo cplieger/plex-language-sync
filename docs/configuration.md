@@ -66,6 +66,8 @@ Pick the case that matches your `PLEX_URL`:
 
 With `PLEX_CA_CERT_PATH` set, the app still checks the certificate, and trusts only that authority. A certificate it cannot verify stops the start with an error. A file the app cannot use stops the start with an error naming `PLEX_CA_CERT_PATH` and the reason, such as `PLEX_CA_CERT_PATH: cannot read the CA file: no such file or directory`, but not the path, so check the mount against the path you set. The path must be absolute, and the file a regular file of at most 1 MiB holding at least one PEM certificate. The start-up log shows this setting only as `configured` or `unset`.
 
+Give the address alone: a user name and password, a `?` or a `#` in it stops the start with an error. The app signs in with `PLEX_TOKEN` alone.
+
 A plain `http://` address to another machine works, but the app logs a warning at start, because your Plex token then crosses the network unencrypted.
 
 ## Sending through a proxy
