@@ -41,8 +41,8 @@ func obsEp(season, index int, list []streams.Stream, selected ...int) streams.Ep
 		GrandparentRatingKey: obsShow,
 		ParentRatingKey:      fmt.Sprintf("30%d", season),
 		GrandparentTitle:     textsafe.NewUntrusted("Example Show"),
-		ParentIndex:          streams.FlexInt(season),
-		Index:                streams.FlexInt(index),
+		ParentIndex:          plexapi.FlexInt(season),
+		Index:                plexapi.FlexInt(index),
 		Media:                []streams.Media{{Part: []streams.Part{{ID: 5000 + season*100 + index, Stream: list}}}},
 	}
 }

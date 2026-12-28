@@ -34,12 +34,12 @@ type Episode struct {
 	Type                 string             `json:"type"`
 	GrandparentRatingKey string             `json:"grandparentRatingKey"`
 	Media                []Media            `json:"Media"`
-	Index                FlexInt            `json:"index"`
-	ParentIndex          FlexInt            `json:"parentIndex"`
+	Index                plexapi.FlexInt    `json:"index"`
+	ParentIndex          plexapi.FlexInt    `json:"parentIndex"`
 	// LastViewedAt is the reading token's own last counted view (unix
 	// seconds), 0 when that user never finished the episode. It only
 	// withholds a write and never decides a choice.
-	LastViewedAt FlexInt `json:"lastViewedAt"`
+	LastViewedAt plexapi.FlexInt `json:"lastViewedAt"`
 }
 
 // SeasonNum returns the parsed season index, or 0 when ParentIndex is

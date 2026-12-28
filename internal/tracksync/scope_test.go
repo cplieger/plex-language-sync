@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/plex-language-sync/internal/streams"
+	"github.com/cplieger/plexapi/v4"
 )
 
 // scopeEp is an episode of show 1001 at (season, index), keyed "s<season>e<index>".
@@ -17,8 +18,8 @@ func showEp(show string, season, index int) streams.Episode {
 	return streams.Episode{
 		RatingKey:            "s" + strconv.Itoa(season) + "e" + strconv.Itoa(index),
 		GrandparentRatingKey: show,
-		ParentIndex:          streams.FlexInt(season),
-		Index:                streams.FlexInt(index),
+		ParentIndex:          plexapi.FlexInt(season),
+		Index:                plexapi.FlexInt(index),
 	}
 }
 

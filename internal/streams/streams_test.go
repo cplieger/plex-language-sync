@@ -44,12 +44,6 @@ func TestEpisodeMethods(t *testing.T) {
 }
 
 func TestEpisodeMethodsZero(t *testing.T) {
-	// Zero-valued FlexInt matches the semantics of the previous
-	// json.Number-backed fields when the JSON field was absent or
-	// null: SeasonNum and Num both return 0. Malformed
-	// on-wire inputs (e.g. "abc") now fail FlexInt.UnmarshalJSON
-	// at decode time rather than silently falling through to 0;
-	// that path is covered in flex_test.go.
 	ep := &Episode{}
 	if got := ep.SeasonNum(); got != 0 {
 		t.Errorf("seasonNum() = %d, want 0", got)

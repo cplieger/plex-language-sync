@@ -66,5 +66,5 @@ type HistoryItem struct {
 	RatingKey    string          `json:"ratingKey"`
 	Type         string          `json:"type"`
 	LibraryTitle string          `json:"librarySectionTitle"`
-	AccountID    streams.FlexInt `json:"accountID"`
+	AccountID    plexapi.FlexInt `json:"accountID"`
 }

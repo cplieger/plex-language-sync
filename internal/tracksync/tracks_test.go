@@ -136,8 +136,8 @@ func refWithSelectedAudio(lang, show, parent string, season, index int) *streams
 		GrandparentRatingKey: show,
 		ParentRatingKey:      parent,
 		GrandparentTitle:     textsafe.NewUntrusted("Show"),
-		ParentIndex:          streams.FlexInt(season),
-		Index:                streams.FlexInt(index),
+		ParentIndex:          plexapi.FlexInt(season),
+		Index:                plexapi.FlexInt(index),
 		Media: []streams.Media{{Part: []streams.Part{{ID: 100, Stream: []streams.Stream{
 			{ID: 11, StreamType: plexapi.StreamTypeAudio, LanguageCode: lang, Selected: true},
 		}}}}},
