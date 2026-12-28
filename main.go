@@ -312,12 +312,13 @@ func seedDeepScan(m *obs.Metrics, stamp *scheduler.Stamp, gap time.Duration, sta
 // empty METRICS_LISTEN_ADDR opens nothing.
 func listenOps(ctx context.Context, cfg *config, m *obs.Metrics, live *liveness) (*httpserver.Ops, error) {
 	return httpserver.ListenOps(ctx, httpserver.OpsConfig{
-		Metrics:    m.Handler(),
-		Healthz:    newHealthz(live),
-		Readyz:     live.readyz(),
-		Setting:    "METRICS_LISTEN_ADDR",
-		Addr:       cfg.metricsListenAddr,
-		HostPolicy: func() *httpserver.HostPolicy { return cfg.hostPolicy },
+		Metrics:      m.Handler(),
+		Healthz:      newHealthz(live),
+		Readyz:       live.readyz(),
+		Setting:      "METRICS_LISTEN_ADDR",
+		Addr:         cfg.metricsListenAddr,
+		HostsSetting: "ALLOWED_HOSTS",
+		Hosts:        cfg.allowedHosts,
 	})
 }
 

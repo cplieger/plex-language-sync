@@ -88,7 +88,7 @@ Settings are environment variables. The app reads them once at start, so run `do
 | `IGNORE_LIBRARIES` | Comma-separated library names to leave out | _(unset)_ |
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. `debug` shows why each event was skipped | `info` |
 | `METRICS_LISTEN_ADDR` | Address for Prometheus metrics at `/metrics`, a health check at `/healthz` and a readiness check at `/readyz`, such as `:9471`. Unset opens no port | _(unset)_ |
-| `ALLOWED_HOSTS` | Comma-separated names or IP addresses your scraper and health prober use in the URL, such as `plex-language-sync`. Unset, only requests from inside the container are answered | _(unset)_ |
+| `ALLOWED_HOSTS` | Comma-separated host names your scraper and health prober use in the URL, such as `plex-language-sync`. An IP address and `localhost` need no entry | _(unset)_ |
 
 Labels and library names match exactly, with case counted. Audio never switches to another language, and [How far a subtitle match may reach](docs/configuration.md#how-far-a-subtitle-match-may-reach) lists all six tiers.
 

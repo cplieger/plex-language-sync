@@ -27,9 +27,9 @@ The app reads its settings once at start, so recreate the container after a chan
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Proxy for requests to `http://` and `https://` addresses, and the hosts that skip it. [Sending through a proxy](#sending-through-a-proxy) | _(unset)_ |
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. `debug` shows why each event was skipped | `info` |
 | `METRICS_LISTEN_ADDR` | Address for Prometheus metrics at `/metrics`, a health check at `/healthz` and a readiness check at `/readyz`, such as `:9471`. Unset opens no port | _(unset)_ |
-| `ALLOWED_HOSTS` | Comma-separated names or IP addresses your scraper and health prober use in the URL, such as `plex-language-sync`. Unset, only requests from inside the container are answered | _(unset)_ |
+| `ALLOWED_HOSTS` | Comma-separated host names your scraper and health prober use in the URL, such as `plex-language-sync`. An IP address and `localhost` need no entry | _(unset)_ |
 
-A port after a name in `ALLOWED_HOSTS` needs no entry of its own. Any other `Host` gets `403`, except a request made inside the container to `localhost`, `127.0.0.1` or the container's own address. An entry that is not a bare name or IP address with an optional port is dropped, and the start log names its position.
+The port for metrics answers a request that calls it by an IP address or `localhost`. A name in the URL, such as `plex-language-sync` in `http://plex-language-sync:9471/metrics`, has to be listed in `ALLOWED_HOSTS`, and any other name gets `403`. This keeps a web page in your browser from reading the port through a name of its own. It is no login, so keep the port on your own network. A port after a name needs no entry of its own.
 
 ## What a wrong value does
 

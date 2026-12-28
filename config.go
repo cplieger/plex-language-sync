@@ -49,7 +49,7 @@ const (
 
 type config struct {
 	proxy             func(*http.Request) (*url.URL, error) // from HTTP_PROXY, HTTPS_PROXY, NO_PROXY; nil dials direct
-	hostPolicy        *httpserver.HostPolicy                // the ops listener's Host allowlist, from ALLOWED_HOSTS
+	allowedHosts      []string                              // the host names the ops listener answers, from ALLOWED_HOSTS
 	plexURL           string
 	plexToken         masked.Secret
 	updateLevel       string // "show" or "season"
@@ -79,7 +79,6 @@ func loadConfig() config {
 	plexURL := requireEnv(envx.K("PLEX_URL")).Reveal()
 	plexToken := requireEnv(envx.K("PLEX_TOKEN"))
 	proxy := loadProxy()
-	hostPolicy := loadHostPolicy()
 	rawLevel := envx.String(envx.K("LOG_LEVEL"))
 	logLevel, recognized := slogx.ParseLevel(rawLevel, slog.LevelInfo)
 	if !recognized {
@@ -90,7 +89,7 @@ func loadConfig() config {
 
 	cfg := config{
 		proxy:            proxy,
-		hostPolicy:       hostPolicy,
+		allowedHosts:     httpserver.SplitHostSetting(os.Getenv("ALLOWED_HOSTS")),
 		plexURL:          plexURL,
 		plexToken:        plexToken,
 		updateLevel:      cmp.Or(envx.String(envx.K("UPDATE_LEVEL")), defaultUpdateLevel),
@@ -230,21 +229,4 @@ func loadSchedulerInterval() (interval time.Duration, enabled bool) {
 // /metrics and /healthz listener; empty means no listener and no port.
 func loadMetricsListenAddr() string {
 	return httpserver.ListenAddr(os.Getenv("METRICS_LISTEN_ADDR"), "")
-}
-
-// loadHostPolicy parses ALLOWED_HOSTS with the ops listener's loopback
-// exemption. An entry no Host can match is dropped and logged by its one-based
-// position, never its text, which can hold a credential; the other entries
-// still apply, so a broken entry never stops the start.
-func loadHostPolicy() *httpserver.HostPolicy {
-	policy, refused := httpserver.ParseHostSetting("ALLOWED_HOSTS", httpserver.SplitHostSetting(os.Getenv("ALLOWED_HOSTS")), httpserver.WithLoopbackExempt(true))
-	if len(refused.Setting) > 0 {
-		positions := make([]int, len(refused.Setting))
-		for i, index := range refused.Setting {
-			positions[i] = index + 1
-		}
-		slog.Warn("ALLOWED_HOSTS entries dropped: give a bare host name or IP address, with no scheme, path or CIDR prefix",
-			"setting", "ALLOWED_HOSTS", "positions", positions)
-	}
-	return policy
 }
