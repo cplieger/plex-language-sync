@@ -2544,7 +2544,7 @@ func TestDeepAnalysisCore_AFailingStoreLeavesThePassIncomplete(t *testing.T) {
 	t.Parallel()
 	ep := streams.Episode{RatingKey: "100", GrandparentRatingKey: "42"}
 	plx := &fakeapi.Plex{
-		HistoryItems: []plex.HistoryItem{{RatingKey: "100", AccountID: 1}},
+		HistoryItems: []plex.HistoryItem{{RatingKey: "100", AccountID: 1, Type: plex.TypeEpisode}},
 		EpisodeByKey: map[string]*streams.Episode{"100": &ep},
 	}
 	st := testStamp(t)

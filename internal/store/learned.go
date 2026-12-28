@@ -58,23 +58,29 @@ func (l *Learned) HouseholdChoices(ctx context.Context, show string) ([]Choice, 
 }
 
 func (l *Learned) choices(ctx context.Context, query, show string, args ...any) (all []Choice, err error) {
-	err = l.store.read(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
-		all, err = sqlitestore.All(ctx, tx, func(rows *sql.Rows) (Choice, error) {
-			c := Choice{Show: show}
-			var pickedAt int64
-			var text []byte
-			if err := rows.Scan(&c.User, &c.Season, &pickedAt, &text); err != nil {
-				return c, err
-			}
-			if err := json.Unmarshal(text, &c.Intent); err != nil {
-				return c, fmt.Errorf("reading a stored choice: %w", err)
-			}
-			c.Intent.ObservedAt = pickedAt / 1000
-			return c, nil
-		}, query, args...)
+	err = l.store.read(ctx, func(ctx context.Context, tx *sqlitestore.Tx) (err error) {
+		all, err = sqlitestore.All(ctx, tx, scanChoice, query, args...)
 		return err
 	})
+	for i := range all {
+		all[i].Show = show
+	}
 	return all, err
+}
+
+func scanChoice(rows *sql.Rows) (c Choice, err error) {
+	var pickedAt int64
+	var text []byte
+	err = rows.Scan(&c.User, &c.Season, &pickedAt, &text)
+	if err != nil {
+		return c, err
+	}
+	err = json.Unmarshal(text, &c.Intent)
+	if err != nil {
+		return c, fmt.Errorf("reading a stored choice: %w", err)
+	}
+	c.Intent.ObservedAt = pickedAt / 1000
+	return c, nil
 }
 
 // SaveChoice keeps c in place of the choice its person had for the same show or
@@ -86,10 +92,10 @@ func (l *Learned) SaveChoice(ctx context.Context, c *Choice, profile *streams.La
 	if err != nil {
 		return false, err
 	}
-	err = l.store.save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
+	err = l.store.save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) (err error) {
 		const keep = `insert into choices(server, show, user, season, picked_at, choice) values(?, ?, ?, ?, ?, ?)
 			on conflict(server, show, user, season) do update set picked_at = excluded.picked_at, choice = excluded.choice`
-		if _, err := tx.ExecContext(ctx, keep, l.server, c.Show, c.User, c.Season, c.Intent.ObservedAt*1000, string(text)); err != nil {
+		if _, err = tx.ExecContext(ctx, keep, l.server, c.Show, c.User, c.Season, c.Intent.ObservedAt*1000, string(text)); err != nil {
 			return err
 		}
 		if profile == nil {
@@ -113,7 +119,8 @@ func (l *Learned) SaveChoice(ctx context.Context, c *Choice, profile *streams.La
 func (l *Learned) SubtitleFor(ctx context.Context, user, audio string) (subtitle string, known bool, err error) {
 	err = l.store.read(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
 		subtitle, known, err = sqlitestore.One(ctx, tx, func(rows *sql.Rows) (s string, err error) {
-			return s, rows.Scan(&s)
+			err = rows.Scan(&s)
+			return s, err
 		}, "select subtitle from profiles where server = ? and user = ? and audio = ?", l.server, user, streams.ProfileKey(audio))
 		return err
 	})

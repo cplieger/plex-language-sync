@@ -138,15 +138,9 @@ func run() int {
 
 	// The store needs no Plex answer, so it opens before the connect loop and
 	// /readyz never waits on Plex.
-	st, err := store.Open(ctx, dataDir, version, storeFault(metrics))
-	if err != nil {
-		live.drain()
-		if ctx.Err() != nil {
-			slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
-			return 0
-		}
-		slog.Error("store.open.refused", "error", err, "fix", store.Fix(err))
-		return 1
+	st, code := openStore(ctx, metrics, live.drain)
+	if st == nil {
+		return code
 	}
 	defer closeStore(st, live.drain)
 	removeOldTokens(dataDir)
@@ -254,15 +248,7 @@ func run() int {
 	// loop's phase after the startup connect.
 	// Nobody knows whether a save reached the disk: the app ends and starts anew,
 	// which writes the store's log again.
-	var lost atomic.Bool
-	go func() {
-		select {
-		case <-st.Stopped():
-			lost.Store(true)
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
+	lost := endWhenLost(ctx, st, cancel)
 
 	wsCfg := notify.DefaultConfig()
 	wsCfg.Loop = live.websocket
@@ -278,7 +264,6 @@ func run() int {
 	})
 
 	if lost.Load() {
-		slog.Error("the disk failed at the end of a save, starting again")
 		return 1
 	}
 	slog.Info("shutting down", "cause", context.Cause(ctx))
@@ -379,6 +364,37 @@ func storeFault(m *obs.Metrics) func(err error, save bool) {
 		}
 		slog.Warn("store.read.failed", "error", err)
 	}
+}
+
+// openStore opens the store in dataDir. A nil store ends the start with code.
+func openStore(ctx context.Context, m *obs.Metrics, drain func()) (st *store.Store, code int) {
+	st, err := store.Open(ctx, dataDir, version, storeFault(m))
+	if err == nil {
+		return st, 0
+	}
+	drain()
+	if ctx.Err() != nil {
+		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
+		return nil, 0
+	}
+	slog.Error("store.open.refused", "error", err, "fix", store.Fix(err))
+	return nil, 1
+}
+
+// endWhenLost calls end when nobody knows whether a save reached the disk, and
+// lost is true from then on.
+func endWhenLost(ctx context.Context, st *store.Store, end func()) (lost *atomic.Bool) {
+	lost = new(atomic.Bool)
+	go func() {
+		select {
+		case <-st.Stopped():
+			lost.Store(true)
+			slog.Error("the disk failed at the end of a save, starting again")
+			end()
+		case <-ctx.Done():
+		}
+	}()
+	return lost
 }
 
 // closeStore drains liveness, so Docker stops passing its probe, and closes the

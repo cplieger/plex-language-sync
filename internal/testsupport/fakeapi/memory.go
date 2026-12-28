@@ -1,3 +1,5 @@
+// Package fakeapi has a fake Plex client and a real store for the tests of the
+// packages that use both. Import it from _test.go files only.
 package fakeapi
 
 import (
@@ -25,8 +27,8 @@ func NewMemory(t testing.TB) *Memory {
 		t.Fatalf("store.Open: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := st.Close(context.Background()); err != nil {
-			t.Errorf("closing the store: %v", err)
+		if closeErr := st.Close(context.Background()); closeErr != nil {
+			t.Errorf("closing the store: %v", closeErr)
 		}
 	})
 	learned, err := st.Server(t.Context(), "server-1")

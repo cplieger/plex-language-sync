@@ -1,0 +1,234 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/cplieger/go/sqlitestore"
+	"github.com/cplieger/go/sqlitestore/storetest"
+	"github.com/cplieger/plex-language-sync/internal/streams"
+)
+
+func open(t *testing.T, folder string) *Store {
+	t.Helper()
+	s, err := Open(t.Context(), folder, "test", nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	return s
+}
+
+func shut(t *testing.T, s *Store) {
+	t.Helper()
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func server(t *testing.T, s *Store, machine string) *Learned {
+	t.Helper()
+	l, err := s.Server(t.Context(), machine)
+	if err != nil {
+		t.Fatalf("Server: %v", err)
+	}
+	return l
+}
+
+func pick(show string, season int, user, audio string, at int64) *Choice {
+	anchor := streams.Anchor{RatingKey: "2001", Season: 1, Index: 3, AudioID: 9001, SubtitleID: 9002}
+	return &Choice{
+		User: user, Show: show, Season: season,
+		Intent: *streams.NewIntent(streams.Pair{Audio: &streams.Stream{LanguageCode: audio}, Subtitle: &streams.Stream{LanguageCode: "eng"}}, anchor, at),
+	}
+}
+
+func save(t *testing.T, l *Learned, c *Choice, profile *streams.LanguageChoice) (learned bool) {
+	t.Helper()
+	learned, err := l.SaveChoice(t.Context(), c, profile)
+	if err != nil {
+		t.Fatalf("SaveChoice: %v", err)
+	}
+	return learned
+}
+
+func choices(t *testing.T, l *Learned, user, show string) []Choice {
+	t.Helper()
+	got, err := l.Choices(t.Context(), user, show)
+	if err != nil {
+		t.Fatalf("Choices: %v", err)
+	}
+	return got
+}
+
+func TestWhatWasLearnedIsThereAfterARestart(t *testing.T) {
+	folder := t.TempDir()
+	s := open(t, folder)
+	l := server(t, s, "plex-a")
+	show := pick("1001", WholeShow, "1", "jpn", 1700000000)
+	if !save(t, l, show, &streams.LanguageChoice{Audio: "jpn", Subtitle: "eng"}) {
+		t.Error("a new pairing of languages is not told as learned")
+	}
+	if save(t, l, pick("1001", 0, "1", "fra", 1700000005), &streams.LanguageChoice{Audio: "jpn", Subtitle: "eng"}) {
+		t.Error("the same pairing is told as learned again")
+	}
+	left := streams.Applied{
+		Basis: streams.Basis{From: "2", Version: 1700000000, Source: streams.SourceHousehold},
+		At:    1700000100, PartID: 5001, AudioID: 9001, SubtitleUnknown: true,
+	}
+	if err := l.SaveApplied(t.Context(), "1", "2001", &left); err != nil {
+		t.Fatal(err)
+	}
+	shut(t, s)
+
+	s = open(t, folder)
+	defer shut(t, s)
+	l = server(t, s, "plex-a")
+	got := choices(t, l, "1", "1001")
+	if len(got) != 2 || !reflect.DeepEqual(got[0], *show) || got[1].Season != 0 {
+		t.Errorf("choices = %+v, want %+v and the specials", got, *show)
+	}
+	if a, known, err := l.Applied(t.Context(), "1", "2001"); err != nil || !known || a != left {
+		t.Errorf("applied = %+v, %v, %v, want %+v", a, known, err, left)
+	}
+	if sub, known, err := l.SubtitleFor(t.Context(), "1", "ja"); err != nil || !known || sub != "eng" {
+		t.Errorf("subtitle for Japanese = %q, %v, %v, want eng under every code of the language", sub, known, err)
+	}
+	if _, known, err := l.SubtitleFor(t.Context(), "2", "jpn"); err != nil || known {
+		t.Errorf("another person knows the pairing: %v, %v", known, err)
+	}
+}
+
+func TestANewPickTakesThePlaceOfTheOld(t *testing.T) {
+	s := open(t, t.TempDir())
+	defer shut(t, s)
+	l := server(t, s, "plex-a")
+	save(t, l, pick("1001", WholeShow, "1", "jpn", 100), nil)
+	save(t, l, pick("1001", WholeShow, "1", "eng", 200), nil)
+	save(t, l, pick("1001", WholeShow, "2", "fra", 150), nil)
+	save(t, l, pick("10011", WholeShow, "1", "deu", 300), nil)
+	if got := choices(t, l, "1", "1001"); len(got) != 1 || got[0].Intent.Audio.LanguageCode != "eng" || got[0].Intent.ObservedAt != 200 {
+		t.Errorf("choices = %+v, want the English one of 200 alone", got)
+	}
+	all, err := l.HouseholdChoices(t.Context(), "1001")
+	if err != nil || len(all) != 2 {
+		t.Errorf("household = %+v, %v, want one choice of each person", all, err)
+	}
+}
+
+func TestAnotherPlexServerStartsEmptyAndTheOldOneIsKept(t *testing.T) {
+	s := open(t, t.TempDir())
+	defer shut(t, s)
+	a := server(t, s, "plex-a")
+	save(t, a, pick("1001", WholeShow, "1", "jpn", 100), nil)
+	b := server(t, s, "plex-b")
+	if got := choices(t, b, "1", "1001"); len(got) != 0 {
+		t.Errorf("the new server knows %+v, want nothing: its show 1001 is another one", got)
+	}
+	save(t, b, pick("1001", WholeShow, "1", "eng", 200), nil)
+	if got := choices(t, server(t, s, "plex-a"), "1", "1001"); len(got) != 1 || got[0].Intent.Audio.LanguageCode != "jpn" {
+		t.Errorf("the old server knows %+v, want its own choice", got)
+	}
+}
+
+// Only an empty folder is a first start. Everything else would throw away what a
+// household has taught the app.
+func TestAMissingFileIsNoFirstStart(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, folder string){
+		"the file is gone and its log is there": func(t *testing.T, folder string) {
+			live := filepath.Join(folder, liveFolder)
+			if err := os.WriteFile(filepath.Join(live, fileName+".db-wal"), []byte("log"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(live, fileName+".db")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the live folder is gone and backups are there": func(t *testing.T, folder string) {
+			if err := os.RemoveAll(filepath.Join(folder, liveFolder)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(folder, backupFolder, "2026-12-28"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			shut(t, open(t, folder))
+			change(t, folder)
+			s, err := Open(t.Context(), folder, "test", nil)
+			if err == nil {
+				shut(t, s)
+				t.Fatal("Open made a new store, want a refusal")
+			}
+			if !errors.Is(err, sqlitestore.ErrMissing) || Fix(err) == "" {
+				t.Errorf("Open = %v with the fix %q, want ErrMissing and what to do", err, Fix(err))
+			}
+		})
+	}
+}
+
+func TestAFailedSaveIsToldAndKeepsTheOld(t *testing.T) {
+	var saves, reads int
+	s, err := Open(t.Context(), t.TempDir(), "test", func(_ error, save bool) {
+		if save {
+			saves++
+		} else {
+			reads++
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shut(t, s)
+	l := server(t, s, "plex-a")
+	save(t, l, pick("1001", WholeShow, "1", "jpn", 100), nil)
+
+	stop := storetest.RefuseSaves(t, s.db, sqlitestore.ErrFull)
+	learned, err := l.SaveChoice(t.Context(), pick("1001", WholeShow, "1", "eng", 200), &streams.LanguageChoice{Audio: "eng"})
+	if !errors.Is(err, sqlitestore.ErrFull) || learned || saves != 1 {
+		t.Errorf("SaveChoice = %v, %v with %d told, want the full disk told once and nothing learned", learned, err, saves)
+	}
+	stop()
+	if got := choices(t, l, "1", "1001"); len(got) != 1 || got[0].Intent.Audio.LanguageCode != "jpn" {
+		t.Errorf("choices = %+v, want the old one", got)
+	}
+	if _, known, err := l.SubtitleFor(t.Context(), "1", "eng"); err != nil || known {
+		t.Errorf("half of the failed save is there: %v, %v", known, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := l.Choices(ctx, "1", "1001"); !errors.Is(err, context.Canceled) || reads != 0 {
+		t.Errorf("Choices of an ended context = %v with %d told, want the context's error and none", err, reads)
+	}
+}
+
+func TestTheAppStopsWhenNobodyKnowsHowASaveEnded(t *testing.T) {
+	s := open(t, t.TempDir())
+	defer func() { _ = s.Close(context.Background()) }()
+	l := server(t, s, "plex-a")
+	storetest.LoseTrack(t, s.db, storetest.Stored)
+	if _, err := l.SaveChoice(t.Context(), pick("1001", WholeShow, "1", "jpn", 100), nil); !errors.Is(err, sqlitestore.ErrUnknown) {
+		t.Errorf("SaveChoice = %v, want ErrUnknown", err)
+	}
+	select {
+	case <-s.Stopped():
+	default:
+		t.Error("Stopped is open, so the app would go on with a store that takes nothing")
+	}
+}
+
+func TestTablesAndQueries(t *testing.T) {
+	storetest.Rules(t, part)
+	db := storetest.DB(t, part)
+	storetest.Schema(t, db, "testdata/schema.sql")
+	storetest.Queries(t, db, ".")
+	storetest.NoScan(t, db, "choices", "select user, season, picked_at, choice from choices where server = ? and show = ? and user = ?")
+	storetest.NoScan(t, db, "choices", "select user, season, picked_at, choice from choices where server = ? and show = ?")
+	storetest.NoScan(t, db, "applied", "select part from applied where server = ? and user = ? and episode = ?")
+}
