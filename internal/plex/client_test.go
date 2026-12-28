@@ -241,9 +241,11 @@ func TestNewClient_CACert(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var token string
 			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				token = r.Header.Get("X-Plex-Token")
+				if r.Header.Get("X-Plex-Token") != "other" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
 				_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":"m1","version":"1"}}`))
 			}))
 			srv.Config.ErrorLog = log.New(io.Discard, "", 0)
@@ -257,9 +259,6 @@ func TestNewClient_CACert(t *testing.T) {
 			_, err = c.ForToken(masked.NewSecret("other")).Identity(t.Context())
 			if (err == nil) != tc.want {
 				t.Errorf("a request of the other user: error = %v, want one: %t", err, !tc.want)
-			}
-			if tc.want && token != "other" {
-				t.Errorf("the server saw the token %q, want the other user's", token)
 			}
 			if !tc.want && httpclient.CauseOf(err) != httpclient.CauseTLS {
 				t.Errorf("cause = %v, want TLS", httpclient.CauseOf(err))
