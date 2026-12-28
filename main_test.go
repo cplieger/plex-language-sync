@@ -2087,7 +2087,7 @@ func TestLoadConfigBoolSettings(t *testing.T) {
 // and the listen address as configured or unset, and the ignore lists as
 // counts, so a token or its file's path set in one of them is not printed.
 func TestLogConfigHidesFreeFormSettings(t *testing.T) {
-	const token, path = "sentinel-banner-token", "/run/secrets/sentinel-token-file"
+	const token, path = "sentinel-banner-token", "sentinel-token-file"
 	buf := captureLogs(t, slog.LevelInfo)
 	logConfig(&config{
 		plexToken: masked.NewSecret("x"), caCertPath: path, metricsListenAddr: token + ":9471",
@@ -2111,17 +2111,19 @@ func TestLogConfigHidesFreeFormSettings(t *testing.T) {
 	}
 }
 
-// TestLogConfigHidesPlexURL pins that the banner shows plex_url as configured,
-// for an address carrying an X-Plex-Token query and for a token given as the
-// address.
-func TestLogConfigHidesPlexURL(t *testing.T) {
+// What the app has understood is shown, of the address the server alone.
+func TestLogConfigShowsWhatItUnderstood(t *testing.T) {
 	const token = "sentinel-banner-token"
-	for _, u := range []string{"https://plex.example:32400/?X-Plex-Token=" + token, token} {
+	for _, tt := range []struct{ url, ca, want string }{
+		{"https://plex.example:32400/?X-Plex-Token=" + token, "/certs/ca.pem", "plex_url=https://plex.example:32400 "},
+		{"http://user:" + token + "@192.0.2.5:32400", "/certs/ca.pem", "plex_url=http://192.0.2.5:32400 "},
+		{token, "/certs/ca.pem", `plex_url="[url withheld]" `},
+	} {
 		buf := captureLogs(t, slog.LevelInfo)
-		logConfig(&config{plexURL: u, plexToken: masked.NewSecret("x")})
+		logConfig(&config{plexURL: tt.url, caCertPath: tt.ca, plexToken: masked.NewSecret("x")})
 		out := buf.String()
-		if strings.Contains(out, token) || !strings.Contains(out, "plex_url=configured") {
-			t.Errorf("logConfig(plexURL %q) = %q, want plex_url=configured and no token", u, out)
+		if strings.Contains(out, token) || !strings.Contains(out, tt.want) || !strings.Contains(out, "ca_cert_path="+tt.ca) {
+			t.Errorf("logConfig(plexURL %q) = %q, want %q, the path and no token", tt.url, out, tt.want)
 		}
 	}
 }

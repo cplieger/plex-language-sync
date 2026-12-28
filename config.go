@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
+	"github.com/cplieger/go/urlform"
 	"github.com/cplieger/langtag/v3"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 )
@@ -143,13 +145,13 @@ func loadSubtitleTier() langtag.Tier {
 	return tier
 }
 
-// logConfig emits the loaded configuration at INFO. A free-form setting it
-// shows is logged as configured or unset, or as a count for a list, because a
-// miswired Compose entry can put the token, or its file's path, in any of
-// them; plex_url can also carry an X-Plex-Token query.
+// logConfig emits the loaded configuration at INFO. It shows a setting once the
+// app has understood it as what it asks for, of plex_url the server alone, and
+// the free texts as a count: a miswired Compose entry can put the token, or its
+// file's path, in any of them.
 func logConfig(cfg *config) {
 	slog.Info("configuration loaded",
-		"plex_url", "configured",
+		"plex_url", urlform.LogOrigin(cfg.plexURL),
 		"plex_token", "configured",
 		"update_level", cfg.updateLevel,
 		"update_strategy", cfg.updateStrategy,
@@ -162,13 +164,16 @@ func logConfig(cfg *config) {
 		"ignore_labels", len(cfg.ignoreLabels),
 		"ignore_libraries", len(cfg.ignoreLibraries),
 		"log_level", cfg.logLevel.String(),
-		"ca_cert_path", configuredOrUnset(cfg.caCertPath),
-		"metrics_listen_addr", configuredOrUnset(cfg.metricsListenAddr))
+		"ca_cert_path", understood(cfg.caCertPath, filepath.IsAbs(cfg.caCertPath)),
+		"metrics_listen_addr", understood(cfg.metricsListenAddr, false)) // the listener tells it
 }
 
-func configuredOrUnset(v string) string {
-	if v == "" {
+func understood(v string, is bool) string {
+	switch {
+	case v == "":
 		return "unset"
+	case is:
+		return v
 	}
 	return "configured"
 }

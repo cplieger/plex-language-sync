@@ -43,7 +43,7 @@ The page also carries the Go runtime and process families (`go_*`, `process_*`) 
 
 The app writes `key=value` text lines to standard error, with times in UTC.
 
-- At start it logs `configuration loaded` with every setting except `ALLOWED_HOSTS` and the proxy variables, showing the server address, the token, `PLEX_CA_CERT_PATH` and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and each ignore list as its number of entries. Then come `connected to plex server` and `authenticated as admin user`.
+- At start it logs `configuration loaded` with every setting except `ALLOWED_HOSTS` and the proxy variables, showing of `PLEX_URL` only the server, the token and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and each ignore list as its number of entries. Then come `connected to plex server` and `authenticated as admin user`.
 - When someone besides the container user can reach the app's folder in `/config`, the start logs `sqlitestore.folder.reach_wide` once at WARN and goes on. `reach` says who.
 - Each play that sets or changes a choice logs `play event detected`, and each new or updated episode logs `library scan event detected`.
 - A subtitle matched past the `other-region` tier logs `track language substituted` with the codes and the `match_tier`. Closer matches log `track language matched` at DEBUG.
