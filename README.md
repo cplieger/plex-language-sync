@@ -39,7 +39,6 @@ services:
     image: ghcr.io/cplieger/plex-language-sync:v3
     container_name: plex-language-sync
     restart: unless-stopped
-    stop_grace_period: 20s  # time to save what it learned on stop. Docker's 10s default is too short
     # Run "sudo mkdir -p /opt/appdata/plex-language-sync && sudo chown 1000:1000 /opt/appdata/plex-language-sync"
     # before the first start, or nothing it learns is saved. If .env sets PUID and PGID, use those numbers.
     user: "${PUID:-1000}:${PGID:-1000}"
@@ -68,11 +67,11 @@ services:
 
 Run `docker logs plex-language-sync`. You should see `connected to plex server`. The first time you play an episode of a show, the log shows `play event detected`. If you see `cannot establish initial plex connection`, Plex rejected the token or the address reaches a different server.
 
-On Unraid, open the **Apps** tab, search for plex-language-sync and click **Install**. Enter your Plex URL and token. Under Settings, Docker, in the advanced view, set the Docker stop time-out to 20 seconds or more.
+On Unraid, open the **Apps** tab, search for plex-language-sync and click **Install**. Enter your Plex URL and token.
 
 ## Configuration reference
 
-Settings are environment variables. The app reads them once at start, so recreate the container after a change (with Compose, `docker compose up -d`; a plain restart keeps the old settings). After changing only the contents of a `PLEX_URL_FILE` or `PLEX_TOKEN_FILE` file, run `docker compose up -d --force-recreate plex-language-sync`, because Compose does not notice that change. An unrecognized value logs a warning and falls back to its default.
+Settings are environment variables. The app reads them once at start, so run `docker compose up -d` after a change. An unrecognized value logs a warning and falls back to its default. [Configuration](docs/configuration.md#every-setting) lists every setting, with those for a proxy and for a certificate of your own.
 
 | Variable | Description | Default |
 | --- | --- | --- |
@@ -83,17 +82,15 @@ Settings are environment variables. The app reads them once at start, so recreat
 | `TRIGGER_ON_PLAY` | Follow the tracks you choose while watching | `true` |
 | `TRIGGER_ON_SCAN` | Set tracks on episodes Plex adds or updates | `true` |
 | `LEARN_LANGUAGE_PROFILES` | Learn audio and subtitle pairs, and use them on new shows Plex adds | `true` |
-| `SUBTITLE_MATCH_TIER` | Subtitles reach `identical`, `same-language`, `other-region`, `other-script`, `intelligible` or `shared-literacy`. Default `other-region`: one language in two regional standards CLDR rates apart. `same-language` keeps your standard. [Tiers](https://github.com/cplieger/langtag#tiers) | `other-region` |
+| `SUBTITLE_MATCH_TIER` | How far a subtitle may be from the language you chose. `same-language` refuses another region, such as `pt-PT` for `pt-BR`. | `other-region` |
 | `DEEP_SCAN_INTERVAL` | How often a scan of recent history repairs missed episodes, such as `24h` or `12h`. `off` turns it off | `24h` |
 | `IGNORE_LABELS` | Comma-separated Plex labels that leave a show out. Setting it replaces the defaults | `PAL_IGNORE,PLS_IGNORE` |
 | `IGNORE_LIBRARIES` | Comma-separated library names to leave out | _(unset)_ |
-| `PLEX_CA_CERT_PATH` | Certificate authority file for an `https://` Plex address with a self-signed or private certificate | _(unset)_ |
-| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Proxy for requests to `http://` and `https://` addresses, such as `http://proxy.lan:3128`, and comma-separated hosts that skip it. They reach Plex, its listener and plex.tv; `localhost` and loopback addresses never use one. The lowercase forms win. A malformed `HTTP_PROXY` or `HTTPS_PROXY` stops the app at start. [Sending through a proxy](docs/configuration.md#sending-through-a-proxy) | _(unset)_ |
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. `debug` shows why each event was skipped | `info` |
 | `METRICS_LISTEN_ADDR` | Address for Prometheus metrics at `/metrics`, a health check at `/healthz` and a readiness check at `/readyz`, such as `:9471`. Unset opens no port | _(unset)_ |
-| `ALLOWED_HOSTS` | Comma-separated names or IP addresses that your scraper and health prober put in the URL, such as `plex-language-sync,192.0.2.10`. A port after the name needs no entry of its own. Any other `Host` gets `403`, except a request made inside the container to `localhost`, `127.0.0.1` or the container's own address. So unset, only those are answered, and a scraper or an outside prober is refused until its name or address is listed. An entry that is not a bare name or IP address with an optional port, such as one with a scheme, path, CIDR prefix or wildcard, is dropped: the start log names `ALLOWED_HOSTS` and the entry's position, and the other entries still apply | _(unset)_ |
+| `ALLOWED_HOSTS` | Comma-separated names or IP addresses your scraper and health prober use in the URL, such as `plex-language-sync`. Unset, only requests from inside the container are answered | _(unset)_ |
 
-Labels and library names match exactly, with case counted. Audio never switches to another language, whatever the tier. [Configuration](docs/configuration.md) explains the subtitle tier, https setup and the files kept in `/config`.
+Labels and library names match exactly, with case counted. Audio never switches to another language, and [How far a subtitle match may reach](docs/configuration.md#how-far-a-subtitle-match-may-reach) lists all six tiers.
 
 | Mount | Description |
 | --- | --- |
@@ -109,20 +106,16 @@ plex-language-sync never logs a Plex token or writes one to `/config`. It keeps 
 
 ## Troubleshooting
 
-When Plex is unreachable at start, the app keeps retrying instead of exiting, so the container does not restart in a loop while Plex boots. Its healthcheck passes while it retries, so a tool that restarts unhealthy containers leaves it running. A setting Plex rejects stops the app first, so the container restarts and never turns healthy. The container turns unhealthy when the Plex listener or the deep scan stops, never because Plex is unreachable. [Knowing the app is alive](docs/monitoring.md#knowing-the-app-is-alive) has the limits.
+When Plex is unreachable at start, the app keeps trying and the container stays healthy. A setting that Plex refuses stops the app, so the container restarts in a loop. [Knowing the app is alive](docs/monitoring.md#knowing-the-app-is-alive) says what the health check proves.
 
-- The container restarts in a loop with `cannot establish initial plex connection`. Plex rejected the token, refused the request as too many (status 429), or answered a server error that repeats (such as 501), the address redirects or reaches another server, or an `https://` connection failed TLS (a certificate the app cannot verify, or a server that does not answer TLS there). Check `.env`, or set `PLEX_CA_CERT_PATH` for your own certificate.
-- The log says `required environment variable is missing or unreadable`. Its `error` field names the setting, says what is wrong and ends with the fix, such as `point PLEX_TOKEN_FILE at a file holding the secret`. When `.env` sets a variable the error calls missing, list it under the service's `environment:` in `compose.yaml`. Then run `docker compose up -d`, or `docker compose up -d --force-recreate` after changing only a secret file, as [Keeping the token and address in files](docs/configuration.md#keeping-the-token-and-address-in-files) says.
-- The container exits with `cannot start the ops listener`. When the error says `cannot listen on METRICS_LISTEN_ADDR`, set `METRICS_LISTEN_ADDR` to a free port, such as `:9471`.
-- A scrape or a health probe gets `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
-- The log shows `ALLOWED_HOSTS entries dropped` with `positions`. Those entries, counted from 1, are not a bare name or IP address with an optional port (for example one with a scheme, path, CIDR prefix or wildcard), so no `Host` can match them. Write each as a bare name or address, such as `plex-language-sync` for `http://plex-language-sync:9471`.
-- The container exits with `invalid proxy setting`. The error names the variable whose value is refused and what is wrong, such as a missing `http://`, but not the value. When no single variable is at fault, it names every proxy variable you set. Write the proxy as `http://host:port` or `https://host:port`, with no path.
-- The log keeps saying `plex still unreachable; retrying`. Use Plex's network address, not `localhost`, and check that Plex is running.
-- A user you shared the server with is not followed, and the log says `failed to refresh shared user tokens`. The container cannot reach plex.tv. Give it a network with internet access. The app asks again every 5 minutes, and meanwhile follows the server's owner and the users it already knows.
-- The container restarts in a loop with `cache directory cannot be used`. The `error` field says why. `/config` may be missing, a link or a file, another user's, or not writable by the container user. Mount a folder at `/config` and give it and its files to the container user, for example with `sudo chown -R 1000:1000 /opt/appdata/plex-language-sync`, using your `PUID` and `PGID` if you set them. The app checks this at start, before it reads its deep-scan schedule or cache and before it connects to Plex.
-- The container restarts in a loop with `cache.file.refused`. The cache file named in `file` does not load, `error` says why, and `fix` says what to do. Give a file another user owns to the container user with the `chown` above. Move a link or a folder aside and put the regular file back in its place. For a damaged file, see [What is kept in `/config`](docs/configuration.md#what-is-kept-in-config).
-- The log says `cache save on shutdown failed`. Some of the last save before the container stopped did not reach `/config`, for example on a full disk, so part of what the app learned since its previous save may be missing after the restart. The `error` field says which file and why.
-- The log warns `cache.path.reach_wide` at start. Someone besides the container user can reach `/config`, a test file the start makes there, or a cache file named by `file`. That usually comes from an access list the folder passes on. With `grant=unproven`, the app could not tell who can. The app goes on, since who may read its data is your call. `profiles.json` holds your users' viewing habits, so keep others out of `/config` unless you mean to share it.
+- `cannot establish initial plex connection`. Plex refused the token, or the address leads to another server or fails TLS. Check `.env`.
+- `required environment variable is missing or unreadable`. The `error` field names the setting and the fix.
+- `store.open.refused`. The app cannot use `/config`. The usual cause is a folder of another user. Give it to the container user, as in step 1.
+- `plex still unreachable; retrying`. Use Plex's network address, not `localhost`, and check that Plex is running.
+- `failed to refresh shared user tokens`. The container cannot reach plex.tv, so a user you shared the server with is not followed. Give it a network with internet access.
+- A scrape or a health probe gets `403` with `host_not_allowed`. Add the `host` from the log to `ALLOWED_HOSTS`.
+
+[Troubleshooting](docs/troubleshooting.md) has every message, with more causes.
 
 ## Monitoring
 
@@ -131,8 +124,9 @@ plex-language-sync serves Prometheus metrics when you set `METRICS_LISTEN_ADDR`,
 ## Documentation
 
 - [How plex-language-sync works](docs/how-it-works.md) explains how tracks are matched and chosen, for anyone asking why a show did not follow.
-- [Configuration](docs/configuration.md) covers subtitle matching tiers, leaving shows out, https and the files in `/config`.
-- [Monitoring and alerts](docs/monitoring.md) covers the metrics, the Grafana dashboard, the log lines, both rule files and who tells you the app stopped.
+- [Configuration](docs/configuration.md) covers every setting, https and what is kept in `/config`.
+- [Troubleshooting](docs/troubleshooting.md) lists what the log says when something needs you, and what to do.
+- [Monitoring and alerts](docs/monitoring.md) covers the metrics, the dashboard, the log lines and the alert rules.
 - [Security](docs/hardening.md) covers token handling, a hardened compose setup and what the image contains.
 
 ## Credits

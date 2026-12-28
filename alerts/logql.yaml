@@ -50,8 +50,8 @@ groups:
           summary: "plex-language-sync emitting repeated ERROR logs"
           description: >
             plex-language-sync logged 3 or more ERROR lines in 15m. The cause
-            is a bad setting, an unusable /config, a cache file that does not
-            load, or a WebSocket that will not reconnect. Read the lines.
+            is a bad setting, a store in /config that does not open or save, or a
+            WebSocket that will not reconnect. Read the lines.
       - alert: PlexLanguageSyncResolutionStalled
         expr: |
           sum by (container) (count_over_time(
@@ -70,14 +70,14 @@ groups:
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: |
           sum by (container) (count_over_time(
-            {container="plex-language-sync"} |~ `cache save (on shutdown )?failed` [1h]
+            {container="plex-language-sync"} |= `cache save failed` [1h]
           )) > 0
         for: 0m
         labels:
           severity: warning
         annotations:
-          summary: "plex-language-sync could not save its cache"
+          summary: "plex-language-sync could not save a choice"
           description: >
-            A save of the cache to /config failed in the last hour, so learned
-            profiles may be lost on the next restart. Give the container user
-            write access to /config.
+            A save to /config failed in the last hour, so a choice is lost. Read
+            the `cache save failed` line. The disk may be full, or the container
+            user may not write to /config.

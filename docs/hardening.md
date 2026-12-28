@@ -23,8 +23,8 @@ A plain `http://` Plex address to another machine sends the token unencrypted, a
 - Plex responses are read up to 10 MB, and full library listings up to 40 MB. WebSocket messages are read up to 1 MB.
 - Plex item IDs must be numeric before they go into a request URL.
 - https connections use TLS 1.2 or newer, and certificate checks are always on.
-- `profiles.json` and `state.json` are each written to a temporary file and renamed, so a crash never leaves half of one.
-- `/config` must belong to the container user, or the start stops. When group or others can reach it, the app logs a warning and goes on.
+- What the app learns is one SQLite file, and a crash or a power cut leaves it whole.
+- Nobody else needs to read `/config`. When others can reach the app's folder in it, the app logs a warning and goes on.
 
 ## Hardened compose settings
 

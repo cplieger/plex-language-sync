@@ -1,12 +1,45 @@
 # Configuration
 
-This page explains the settings of plex-language-sync in more depth than the README table. It covers how subtitle languages are matched, how to leave shows out, how to connect to a Plex server with its own certificate, and what the app keeps in `/config`. Read it when the quick start works and you want to change how it behaves.
+This page lists every setting of plex-language-sync and explains the ones that need more than a table row. It covers how subtitle languages are matched, how to leave shows out, how to connect to a Plex server with its own certificate, and what the app keeps in `/config`. Read it when the quick start works and you want to change how the app behaves.
 
 ## Where settings live
 
-Every setting is an environment variable. With Compose it goes in the `environment:` list of `compose.yaml`, and a line with a name alone, such as `- PLEX_URL`, takes its value from `.env`, so a variable added only to `.env` never reaches the app. The app reads its settings once at start, so recreate the container after a change (with Compose, `docker compose up -d`; a plain restart keeps the old settings). There is no settings file and no web page. The [README's configuration reference](../README.md#configuration-reference) lists every variable with its default.
+Every setting is an environment variable. With Compose it goes in the `environment:` list of `compose.yaml`. A line with a name alone, such as `- PLEX_URL`, takes its value from `.env`, so a variable added only to `.env` never reaches the app.
 
-A misspelled value for `UPDATE_LEVEL`, `UPDATE_STRATEGY`, `SUBTITLE_MATCH_TIER`, `DEEP_SCAN_INTERVAL`, `LOG_LEVEL`, `TRIGGER_ON_PLAY`, `TRIGGER_ON_SCAN` or `LEARN_LANGUAGE_PROFILES` logs a warning and falls back to the default, so the app still starts. The warning names the setting and the values it accepts, or for `DEEP_SCAN_INTERVAL` the default it uses instead, never the value you set, in case a secret ended up in the wrong setting. A negative `DEEP_SCAN_INTERVAL` is treated the same way. Set `DEEP_SCAN_INTERVAL` to `off`, `disabled` or a zero duration such as `0` or `0s` to turn the deep scan off. `LOG_LEVEL` ignores case, accepts `warning` for `warn`, and accepts an offset such as `info+2`. With its `_FILE` variable unset, a missing or blank `PLEX_URL` or `PLEX_TOKEN` stops the start with an error that names the variable, whatever `LOG_LEVEL` says. Whitespace around either value, such as spaces or tabs, is removed, and the start then logs a warning that names the setting, never the value: remove that whitespace from `.env` or the file to clear it. A `PLEX_URL` that is not an `http://` or `https://` address with a host also stops the start, with an error that names `PLEX_URL` but not the address. That error is logged after `LOG_LEVEL` applies, so a level above `error` hides it and the container only exits.
+The app reads its settings once at start, so recreate the container after a change. With Compose that is `docker compose up -d`, and a plain restart keeps the old settings. The app has no settings file and no web page.
+
+## Every setting
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `PLEX_URL` | Address of your Plex server, with scheme and port, such as `http://192.0.2.10:32400`. `PLEX_URL_FILE` reads it from a file instead | required |
+| `PLEX_TOKEN` | Plex token of the server's owner. `PLEX_TOKEN_FILE` reads it from a file instead | required |
+| `UPDATE_LEVEL` | `show` changes the whole show, `season` only the current season | `show` |
+| `UPDATE_STRATEGY` | `all` changes every episode in scope, `next` only the episodes after the one played | `all` |
+| `TRIGGER_ON_PLAY` | Follow the tracks you choose while watching | `true` |
+| `TRIGGER_ON_SCAN` | Set tracks on episodes Plex adds or updates | `true` |
+| `LEARN_LANGUAGE_PROFILES` | Learn audio and subtitle pairs, and use them on new shows Plex adds | `true` |
+| `SUBTITLE_MATCH_TIER` | How far a subtitle may be from the language you chose. `same-language` refuses another region, such as `pt-PT` for `pt-BR`. | `other-region` |
+| `DEEP_SCAN_INTERVAL` | How often a scan of recent history repairs missed episodes, such as `24h` or `12h`. `off` turns it off | `24h` |
+| `IGNORE_LABELS` | Comma-separated Plex labels that leave a show out. Setting it replaces the defaults | `PAL_IGNORE,PLS_IGNORE` |
+| `IGNORE_LIBRARIES` | Comma-separated library names to leave out | _(unset)_ |
+| `PLEX_CA_CERT_PATH` | Certificate authority file for an `https://` Plex address with a self-signed or private certificate | _(unset)_ |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Proxy for requests to `http://` and `https://` addresses, and the hosts that skip it. [Sending through a proxy](#sending-through-a-proxy) | _(unset)_ |
+| `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. `debug` shows why each event was skipped | `info` |
+| `METRICS_LISTEN_ADDR` | Address for Prometheus metrics at `/metrics`, a health check at `/healthz` and a readiness check at `/readyz`, such as `:9471`. Unset opens no port | _(unset)_ |
+| `ALLOWED_HOSTS` | Comma-separated names or IP addresses your scraper and health prober use in the URL, such as `plex-language-sync`. Unset, only requests from inside the container are answered | _(unset)_ |
+
+A port after a name in `ALLOWED_HOSTS` needs no entry of its own. Any other `Host` gets `403`, except a request made inside the container to `localhost`, `127.0.0.1` or the container's own address. An entry that is not a bare name or IP address with an optional port is dropped, and the start log names its position.
+
+## What a wrong value does
+
+A misspelled value for `UPDATE_LEVEL`, `UPDATE_STRATEGY`, `SUBTITLE_MATCH_TIER`, `DEEP_SCAN_INTERVAL`, `LOG_LEVEL` or one of the three on-off settings logs a warning and falls back to the default, so the app still starts. The warning names the setting and what it accepts or uses instead. It never shows the value you set, in case a secret ended up in the wrong setting.
+
+- `DEEP_SCAN_INTERVAL` takes `off`, `disabled` or a zero duration such as `0s` to turn the deep scan off. A negative duration counts as misspelled.
+- `LOG_LEVEL` ignores case, and takes `warning` for `warn` and an offset such as `info+2`.
+- `PLEX_URL` and `PLEX_TOKEN` have no default. When one is missing or blank and its `_FILE` variable is unset, the start stops with an error that names it, whatever `LOG_LEVEL` says.
+- A `PLEX_URL` that is not an `http://` or `https://` address with a host also stops the start. The error names `PLEX_URL` but not the address, and a `LOG_LEVEL` above `error` hides it.
+- Spaces or tabs around either value are removed, and the start logs a warning that names the setting. Remove them from `.env` or the file to clear it.
 
 ## Keeping the token and address in files
 
@@ -78,24 +111,17 @@ The app reads these once at start. A proxy needs a scheme, `http://` or `https:/
 
 ## What is kept in `/config`
 
-| File | Holds |
+| Name | Holds |
 | --- | --- |
-| `profiles.json` | The language habits learned per user, and each user's choice per show or season. This is the state you would lose. |
-| `state.json` | Recently handled events, so one event is not handled twice, and the tracks the app last set for each user. If it is lost, the app rebuilds it as it sets tracks again, and the next pass may set your choice again on an episode you changed on its page. |
+| `sqlite-live/` | The SQLite file `learned.db`: each user's choice for a show or season, their language habits, and the tracks the app last set on each episode |
 | `.plex-language-sync-last-run` | When the last deep scan finished, so a restart keeps the daily schedule |
 
-`profiles.json` and `state.json` are each written to a temporary file first and then renamed, so a crash never leaves half of one. The app asks for 0600 on each of them and keeps the access entries the folder passes on. `/config` must be an existing folder that belongs to the container user. A missing mount, a link, a file or another user's folder stops the start with `cache directory cannot be used`, and so does a folder the container user cannot write to.
+A choice is on the disk before the app goes on, so a stop, a crash or a power cut loses nothing it has recorded. What it learned belongs to the Plex server it was learned on. When `PLEX_URL` leads to another server, the app starts empty there, and finds everything again when you return to the first one.
 
-Each cache file in it must load: a regular file of the container user, not a link, at most 50 MiB, and holding what its name says. One that does not stops the start with `cache.file.refused`, and the app leaves the file as it is. The line names the file in `file`, the reason in `error` and what to do in `fix`. A damaged file comes from a disk fault or a restore of the wrong file. Restore a damaged `profiles.json`, which holds what the app learned, from a backup, or move it out of `/config` to learn again. Delete a damaged `state.json`: the app rebuilds it. Move a damaged `cache.json` out of `/config`, or restore it from a backup. After a restore made as another user, give the files to the container user with `chown -R`, using its user and group ids. Move a named link or folder aside and restore the regular file in its place.
+`/config` has to be a folder on a local disk that the container user may write to. A folder on a network share (NFS or SMB) stops the start, because SQLite needs locks that such a share does not keep.
 
-At start the app checks the folder, writes one test file there, then reads each cache file. For each that someone besides the container user can reach, or whose reach it could not tell, it logs a `cache.path.reach_wide` warning and goes on. It looks at start only, so a change to an access list shows at the next start.
+Leave `sqlite-live` alone while the container runs: a copy of a running app's file does not open. To back it up by hand, stop the container, copy the whole folder and start the container again. To restore it, stop the container and put the whole folder back. After a restore made as another user, give the files to the container user with `chown -R`.
 
-A single `cache.json` from an older layout is split into these files on the first start. A split file that is missing takes its contents from a `cache.json` that loads. The app removes `cache.json` once it knows the split files are on disk. Until then it keeps it, logs `cache.legacy.kept` with the `reason`, and tries again at the next start.
+A file that does not open stops the start with `store.open.refused`, and the app leaves it as it is. The line names the reason in `error` and what to do in `fix`. Put the folder back as it was, or move it out of `/config` to learn the languages again.
 
-Stop the container before you restore or edit a cache file. The app reads them only at start, and while it runs, each save replaces `profiles.json` and `state.json`.
-
-The shared users' Plex tokens are kept in memory only and fetched from plex.tv at each start. Earlier releases stored them in `tokens.json`, which the app deletes at start.
-
-## Stopping the container
-
-On stop, plex-language-sync gives its background work up to 10 seconds to finish, then saves the files above and exits. Docker's default stop timeout is also 10 seconds, which leaves no time for the save, so the shipped `compose.yaml` sets `stop_grace_period: 20s`. On Unraid, set the Docker stop time-out to 20 seconds or more. If a save is cut short, the learned habits and recorded choices come back as you watch.
+The shared users' Plex tokens are kept in memory only and fetched from plex.tv at each start.
