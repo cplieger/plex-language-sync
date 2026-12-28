@@ -36,7 +36,7 @@ The image is on GitHub Container Registry and on Docker Hub as `cplieger/plex-la
 ```yaml
 services:
   plex-language-sync:
-    image: ghcr.io/cplieger/plex-language-sync:latest
+    image: ghcr.io/cplieger/plex-language-sync:v3
     container_name: plex-language-sync
     restart: unless-stopped
     stop_grace_period: 20s  # time to save what it learned on stop. Docker's 10s default is too short
