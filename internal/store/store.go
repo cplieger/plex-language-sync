@@ -151,7 +151,7 @@ func Fix(err error) string {
 	case errors.Is(err, sqlitestore.ErrCopied):
 		return "stop the container. If you moved the whole folder sqlite-live here while the app was stopped, run the command \"store confirm learned\". Otherwise take a backup back with \"store restore\""
 	case errors.Is(err, sqlitestore.ErrMissing), errors.Is(err, sqlitestore.ErrLogMissing), errors.Is(err, sqlitestore.ErrDamaged):
-		return "stop the container, then take a backup back with the command \"store restore\", or run \"store reset learned\" to learn the languages again"
+		return "stop the container and take a backup of the list \"store backups\" back with \"store restore NAME --without-today\", or run \"store reset learned\" to learn the languages again"
 	case errors.Is(err, sqlitestore.ErrLocked):
 		return "stop the other container that uses this /config"
 	case errors.Is(err, sqlitestore.ErrNetworkFolder):

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sync"
 
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/plex-language-sync/internal/streams"
@@ -14,12 +15,19 @@ import (
 type Learned struct {
 	store  *Store
 	server int64
+
+	mu sync.Mutex
+	// unsaved holds what the app left on episodes and could not save, as on a
+	// full disk, or the next play would read it as the user's pick.
+	unsaved map[mark]streams.Applied
 }
+
+type mark struct{ user, episode string }
 
 // Server returns what was learned on the server Plex names machine, nothing yet
 // for one the store does not know.
 func (s *Store) Server(ctx context.Context, machine string) (*Learned, error) {
-	l := &Learned{store: s}
+	l := &Learned{store: s, unsaved: map[mark]streams.Applied{}}
 	err := s.save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
 		const add = "insert into servers(machine) values(?) on conflict(machine) do nothing"
 		if _, err := tx.ExecContext(ctx, add, machine); err != nil {
@@ -129,6 +137,11 @@ func (l *Learned) SubtitleFor(ctx context.Context, user, audio string) (subtitle
 
 // Applied returns what the app last left on an episode for user.
 func (l *Learned) Applied(ctx context.Context, user, episode string) (a streams.Applied, known bool, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if a, known = l.unsaved[mark{user, episode}]; known {
+		return a, true, nil
+	}
 	err = l.store.read(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
 		a, known, err = sqlitestore.One(ctx, tx, scanApplied,
 			`select written_at, source, version, from_user, part, audio, subtitle, subtitle_unknown
@@ -144,15 +157,32 @@ func scanApplied(rows *sql.Rows) (a streams.Applied, err error) {
 	return a, err
 }
 
-// SaveApplied keeps what the app left on an episode for user.
+// SaveApplied keeps what the app left on an episode for user, and what earlier
+// saves could not keep.
 func (l *Learned) SaveApplied(ctx context.Context, user, episode string, a *streams.Applied) error {
-	return l.store.save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
-		_, err := tx.ExecContext(ctx, `insert into applied(server, user, episode, written_at, source, version, from_user, part, audio, subtitle, subtitle_unknown)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.unsaved[mark{user, episode}] = *a
+	err := l.store.save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
+		for m, a := range l.unsaved {
+			if err := saveApplied(ctx, tx, l.server, m, &a); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		clear(l.unsaved)
+	}
+	return err
+}
+
+func saveApplied(ctx context.Context, tx *sqlitestore.Tx, server int64, m mark, a *streams.Applied) error {
+	_, err := tx.ExecContext(ctx, `insert into applied(server, user, episode, written_at, source, version, from_user, part, audio, subtitle, subtitle_unknown)
 			values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			on conflict(server, user, episode) do update set written_at = excluded.written_at, source = excluded.source,
 				version = excluded.version, from_user = excluded.from_user, part = excluded.part, audio = excluded.audio,
 				subtitle = excluded.subtitle, subtitle_unknown = excluded.subtitle_unknown`,
-			l.server, user, episode, a.At*1000, a.Basis.Source, a.Basis.Version, a.Basis.From, a.PartID, a.AudioID, a.SubtitleID, a.SubtitleUnknown)
-		return err
-	})
+		server, m.user, m.episode, a.At*1000, a.Basis.Source, a.Basis.Version, a.Basis.From, a.PartID, a.AudioID, a.SubtitleID, a.SubtitleUnknown)
+	return err
 }

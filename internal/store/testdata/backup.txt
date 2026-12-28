@@ -1,0 +1,4 @@
+applied: server, user, episode, written_at, source, version, from_user, part, audio, subtitle, subtitle_unknown
+choices: server, show, user, season, picked_at, choice
+profiles: server, user, audio, subtitle
+servers: id, machine

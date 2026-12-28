@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/cplieger/go/sqlitestore"
@@ -175,32 +176,82 @@ func TestAMissingFileIsNoFirstStart(t *testing.T) {
 	}
 }
 
-// The way back a person has: the file is lost, the app refuses to start, and
-// the command takes the last night's backup back.
+// The way back a person has: the file is lost or damaged, the app refuses to
+// start, and the command that Fix names takes the last night's backup back.
 func TestABackupComesBackByTheCommand(t *testing.T) {
+	for name, lose := range map[string]func(live string) error{
+		"the folder is lost": os.RemoveAll,
+		"the file is damaged": func(live string) error {
+			return os.WriteFile(filepath.Join(live, fileName+".db"), []byte("no database"), 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			s := open(t, folder)
+			l := server(t, s, "plex")
+			choice := pick("show", 1, "ann", "jpn", 100)
+			save(t, l, choice, &streams.LanguageChoice{Audio: "jpn", Subtitle: "eng"})
+			left := streams.Applied{Basis: streams.Basis{Source: 1, Version: 2, From: "ann"}, PartID: 7, AudioID: 8, SubtitleID: 9, At: 100}
+			if err := l.SaveApplied(t.Context(), "ann", "2002", &left); err != nil {
+				t.Fatal(err)
+			}
+			made, err := s.backups.Run(t.Context(), backup.Nightly, "")
+			if err != nil || len(made) != 1 {
+				t.Fatalf("Run = %d backups, %v, want one", len(made), err)
+			}
+			shut(t, s)
+			if err := lose(filepath.Join(folder, liveFolder)); err != nil {
+				t.Fatal(err)
+			}
+			_, err = Open(t.Context(), folder, "test", nil)
+			if err == nil || !strings.Contains(Fix(err), "store restore NAME --without-today") {
+				t.Fatalf("Open = %v with the fix %q, want a refusal and the restore", err, Fix(err))
+			}
+
+			var out, wrong bytes.Buffer
+			if code := storecmd.Run(t.Context(), Backups(folder, "test", nil), []string{"restore", made[0].Name, "--without-today"}, &out, &wrong); code != 0 {
+				t.Fatalf("store restore = %d: %s%s", code, &out, &wrong)
+			}
+			s = open(t, folder)
+			defer shut(t, s)
+			l = server(t, s, "plex")
+			if got := choices(t, l, "ann", "show"); len(got) != 1 || !reflect.DeepEqual(got[0], *choice) {
+				t.Errorf("choices after the restore = %+v, want %+v", got, *choice)
+			}
+			if got, known, err := l.SubtitleFor(t.Context(), "ann", "jpn"); got != "eng" || !known || err != nil {
+				t.Errorf("habit after the restore = %q, %v, %v, want eng", got, known, err)
+			}
+			if got, known, err := l.Applied(t.Context(), "ann", "2002"); got != left || !known || err != nil {
+				t.Errorf("what the app left, after the restore = %+v, %v, %v, want %+v", got, known, err, left)
+			}
+		})
+	}
+}
+
+func TestWhatCouldNotBeSavedIsKnownAndSavedLater(t *testing.T) {
 	folder := t.TempDir()
 	s := open(t, folder)
-	save(t, server(t, s, "plex"), pick("show", 1, "ann", "jpn", 100), nil)
-	made, err := s.backups.Run(t.Context(), backup.Nightly, "")
-	if err != nil || len(made) != 1 {
-		t.Fatalf("Run = %d backups, %v, want one", len(made), err)
+	l := server(t, s, "plex")
+	first, second := streams.Applied{PartID: 1, AudioID: 2, At: 100}, streams.Applied{PartID: 3, AudioID: 4, At: 200}
+	stop := storetest.RefuseSaves(t, s.db, errors.New("the disk is full"))
+	if err := l.SaveApplied(t.Context(), "ann", "2001", &first); err == nil {
+		t.Fatal("the save did not fail")
 	}
-	shut(t, s)
-	if err := os.RemoveAll(filepath.Join(folder, liveFolder)); err != nil {
+	if got, known, err := l.Applied(t.Context(), "ann", "2001"); got != first || !known || err != nil {
+		t.Errorf("Applied = %+v, %v, %v, want what the app left", got, known, err)
+	}
+	stop()
+	if err := l.SaveApplied(t.Context(), "ann", "2002", &second); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(t.Context(), folder, "test", nil); !errors.Is(err, sqlitestore.ErrMissing) {
-		t.Fatalf("Open = %v, want ErrMissing: a lost store with backups is no first start", err)
-	}
-
-	var out, wrong bytes.Buffer
-	if code := storecmd.Run(t.Context(), Backups(folder, "test", nil), []string{"restore", made[0].Name}, &out, &wrong); code != 0 {
-		t.Fatalf("store restore = %d: %s%s", code, &out, &wrong)
-	}
+	shut(t, s)
 	s = open(t, folder)
 	defer shut(t, s)
-	if got := choices(t, server(t, s, "plex"), "ann", "show"); len(got) != 1 {
-		t.Errorf("%d choices after the restore, want the one that was saved", len(got))
+	l = server(t, s, "plex")
+	for episode, want := range map[string]streams.Applied{"2001": first, "2002": second} {
+		if got, known, err := l.Applied(t.Context(), "ann", episode); got != want || !known || err != nil {
+			t.Errorf("Applied(%s) after a restart = %+v, %v, %v, want %+v", episode, got, known, err, want)
+		}
 	}
 }
 
@@ -263,4 +314,16 @@ func TestTablesAndQueries(t *testing.T) {
 	storetest.NoScan(t, db, "choices", "select user, season, picked_at, choice from choices where server = ? and show = ? and user = ?")
 	storetest.NoScan(t, db, "choices", "select user, season, picked_at, choice from choices where server = ? and show = ?")
 	storetest.NoScan(t, db, "applied", "select part from applied where server = ? and user = ? and episode = ?")
+
+	err := db.Save(t.Context(), func(ctx context.Context, tx *sqlitestore.Tx) error {
+		_, err := tx.ExecContext(ctx, `insert into servers(machine) values('plex');
+			insert into choices values(1, '1001', 'ann', 1, 100000, '{}');
+			insert into profiles values(1, 'ann', 'jpn', 'eng');
+			insert into applied values(1, 'ann', '2001', 100000, 1, 2, 'bob', 7, 8, 9, 0)`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storetest.Backup(t, db, "testdata/backup.txt")
 }

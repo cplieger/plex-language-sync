@@ -616,6 +616,7 @@ func (s *Scheduler) processRecentlyAddedEpisode(ctx context.Context, ep *streams
 
 	if err := s.sync.SeedEpisode(ctx, full, "scheduler"); err != nil {
 		s.broken.Store(true)
+		s.seeded.Forget(ep.RatingKey)
 	}
 	return true
 }

@@ -21,6 +21,10 @@ func TestKeysCountForFiveMinutes(t *testing.T) {
 		if k.Seen("1") || !k.Mark("1") {
 			t.Error("the key is known after the window: a second look must not have made it longer")
 		}
+		k.Forget("1")
+		if !k.Mark("1") {
+			t.Error("a forgotten key is known")
+		}
 	})
 }
 

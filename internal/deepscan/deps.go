@@ -36,6 +36,8 @@ type userClientFunc func(userID string) EpisodeReader
 // for a key that was marked lately.
 type runLedger interface {
 	Mark(key string) bool
+	// Forget lets an episode be seeded again after a failure.
+	Forget(key string)
 }
 
 // skipChecker is the ignore decision. Two methods: the library-only check for

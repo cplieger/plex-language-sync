@@ -32,6 +32,13 @@ func (k *Keys) seen(key string) bool {
 	return ok && time.Since(at) < window
 }
 
+// Forget lets key be handled again, after it could not be handled to its end.
+func (k *Keys) Forget(key string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.at, key)
+}
+
 // Mark marks key as handled now, and reports false when it was already. Of two
 // callers at once one gets true.
 func (k *Keys) Mark(key string) bool {

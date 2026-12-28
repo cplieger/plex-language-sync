@@ -68,7 +68,10 @@ var version = "dev"
 // shutdownWaitBudget bounds how long run() waits for the background loops
 // (user-token refresh and scheduler) before it closes the store. A save that
 // runs then is waited for apart, and every earlier one is on the disk.
-const shutdownWaitBudget = 10 * time.Second
+const shutdownWaitBudget = 6 * time.Second
+
+// storeCloseBudget follows it. Docker kills the container after 10 seconds.
+const storeCloseBudget = 3 * time.Second
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -416,7 +419,7 @@ func endWhenLost(ctx context.Context, st *store.Store, end func()) (lost *atomic
 // store.
 func closeStore(st *store.Store, drain func()) {
 	drain()
-	ctx, cancel := context.WithTimeout(context.Background(), shutdownWaitBudget)
+	ctx, cancel := context.WithTimeout(context.Background(), storeCloseBudget)
 	defer cancel()
 	if err := st.Close(ctx); err != nil {
 		slog.Warn("store.close.failed", "error", err)
@@ -911,6 +914,7 @@ func (n *notifyAdapter) handleTimeline(ctx context.Context, entries []notify.Tim
 
 		if err := n.syncer.SeedEpisode(ctx, episode, action); err != nil {
 			slog.Debug("timeline: stopped before every user was seeded", "episode", episode.ShortName(), "error", err)
+			n.announced.Forget(entry.ItemID)
 		}
 	}
 }
