@@ -7,6 +7,7 @@ package plex
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 
@@ -54,12 +55,11 @@ type Options struct {
 	CACertPath string
 }
 
-// errInvalidServerURL replaces plexapi.New's address errors so the operator
-// sees which setting to fix: the library's errors do not name PLEX_URL.
-var errInvalidServerURL = errors.New("invalid PLEX_URL: plexapi rejected the address")
+// errInvalidServerURL names the setting of an address plexapi.New refused.
+var errInvalidServerURL = errors.New("invalid PLEX_URL")
 
-// NewClient validates opts.ServerURL and returns a Client. A refused address
-// returns errInvalidServerURL, which never carries the address.
+// NewClient validates opts.ServerURL and returns a Client. A refused address is
+// an errInvalidServerURL with the reason, and never carries the address.
 func NewClient(opts Options) (*Client, error) {
 	apiOpts, err := caOptions(opts.CACertPath)
 	if err != nil {
@@ -68,10 +68,14 @@ func NewClient(opts Options) (*Client, error) {
 	apiOpts = append(apiOpts, plexapi.WithProxy(opts.Proxy))
 	api, err := plexapi.New(opts.ServerURL, opts.Token, apiOpts...)
 	if err != nil {
-		// plexapi has no sentinel for an address refusal. Its one other
-		// failure here, a CA PEM holding no certificate, cannot reach this
-		// line: caOptions passes only bytes ReadCAFile found a certificate in.
-		return nil, errInvalidServerURL
+		if bad, ok := errors.AsType[*httpclient.BaseURLError](err); ok {
+			// The library's sentence sends the login to a setting, and this app has none for it.
+			if bad.Reason == httpclient.BaseURLUserInfo {
+				return nil, fmt.Errorf("%w: take the user name and password out of the address, since the app signs in with PLEX_TOKEN alone, and write any other @ in it as %%40", errInvalidServerURL)
+			}
+			return nil, fmt.Errorf("%w: %w", errInvalidServerURL, bad)
+		}
+		return nil, fmt.Errorf("invalid PLEX_TOKEN: %w", err)
 	}
 	return &Client{Client: api, TVClient: opts.TVClient, proxy: opts.Proxy}, nil
 }
