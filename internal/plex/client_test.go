@@ -2,8 +2,11 @@ package plex
 
 import (
 	"bytes"
+	"crypto/tls"
 	"errors"
+	"io"
 	"io/fs"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -126,10 +129,10 @@ func TestNewClient_RefusedURLOmitsTheAddress(t *testing.T) {
 			logged := captureSlog(t, func() {
 				_, err = NewClient(Options{ServerURL: tc.url, Token: masked.NewSecret("tok")})
 			})
-			// Identity, not errors.Is: the error must be the app's own
-			// sentinel, which names PLEX_URL and nothing from the input.
-			if err != errInvalidServerURL || !strings.Contains(err.Error(), "PLEX_URL") {
-				t.Fatalf("NewClient(%q) error = %v, want exactly errInvalidServerURL naming PLEX_URL", tc.url, err)
+			// The app's own sentinel names PLEX_URL, and the reason beside it
+			// nothing from the input.
+			if !errors.Is(err, errInvalidServerURL) || !strings.Contains(err.Error(), "PLEX_URL") {
+				t.Fatalf("NewClient(%q) error = %v, want errInvalidServerURL naming PLEX_URL", tc.url, err)
 			}
 			if all := err.Error() + logged; strings.Contains(all, token) {
 				t.Errorf("error and log %q carry the address", all)
@@ -220,20 +223,48 @@ func TestForToken(t *testing.T) {
 
 // --- Tests: NewClient CA pinning ---
 
+// The per-user write path keeps the trust anchor of PLEX_CA_CERT_PATH: a server
+// with a certificate of that CA is reached, one of another CA is not.
 func TestNewClient_CACert(t *testing.T) {
 	t.Parallel()
-	caPath := certtest.WriteSelfSignedCA(t)
-	c, err := NewClient(Options{ServerURL: "https://plex:32400", Token: masked.NewSecret("test-token"), CACertPath: caPath})
-	if err != nil {
-		t.Fatalf("NewClient with CA path: %v", err)
+	ca := certtest.NewCA(t)
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caPath, ca.PEM(), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if c.BaseTransport() == nil {
-		t.Fatal("expected the hardened base transport when caCertPath set")
-	}
-	// The pinned base transport must survive into ForToken derivations —
-	// the per-user write path keeps the same trust anchors.
-	if c.ForToken(masked.NewSecret("other")).BaseTransport() == nil {
-		t.Error("ForToken derivation lost the hardened base transport")
+	for name, tc := range map[string]struct {
+		signer *certtest.CA
+		want   bool
+	}{
+		"signed by the CA":  {ca, true},
+		"signed by another": {certtest.NewCA(t), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var token string
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				token = r.Header.Get("X-Plex-Token")
+				_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":"m1","version":"1"}}`))
+			}))
+			srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+			srv.TLS = &tls.Config{Certificates: []tls.Certificate{tc.signer.Issue(t, nil).TLSCertificate()}}
+			srv.StartTLS()
+			defer srv.Close()
+			c, err := NewClient(Options{ServerURL: srv.URL, Token: masked.NewSecret("admin"), CACertPath: caPath})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.ForToken(masked.NewSecret("other")).Identity(t.Context())
+			if (err == nil) != tc.want {
+				t.Errorf("a request of the other user: error = %v, want one: %t", err, !tc.want)
+			}
+			if tc.want && token != "other" {
+				t.Errorf("the server saw the token %q, want the other user's", token)
+			}
+			if !tc.want && httpclient.CauseOf(err) != httpclient.CauseTLS {
+				t.Errorf("cause = %v, want TLS", httpclient.CauseOf(err))
+			}
+		})
 	}
 }
 
