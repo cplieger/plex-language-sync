@@ -31,6 +31,7 @@ No label carries a user name, a show or a token, because every label takes its v
 | `plex_language_sync_play_events_total` | counter | `outcome`: `attributed`, `skipped` | Play events handled, attributed to a user or skipped because no user could be found |
 | `plex_language_sync_track_updates_total` | counter | `kind`: `audio`, `subtitle`. `result`: `set`, `failed` | Track selections written to Plex, one per request |
 | `plex_language_sync_cache_save_failures_total` | counter | none | Failed saves of what the app learned to `/config` |
+| `plex_language_sync_backup_late` | gauge | none | 1 while a nightly backup of `/config` is two hours late, else 0 |
 | `plex_language_sync_shared_users` | gauge | none | Shared Plex users the app follows, besides the admin |
 | `plex_language_sync_token_refresh_last_success_timestamp_seconds` | gauge | none | Unix time plex.tv last returned the shared users' tokens. 0 before the first success since the start |
 | `plex_language_sync_token_refresh_deadline_timestamp_seconds` | gauge | none | Unix time by which the next successful token refresh is due: the last success, or else the start, plus two 12-hour refresh intervals. Only a success moves it. 0 until the first refresh starts |
@@ -54,9 +55,9 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 - The app asks plex.tv for the shared users' tokens once at start, then 12 hours after each success and 5 minutes after each failure. Until the first success it follows only the server's owner. A success logs `shared user tokens refreshed`, and a failure logs `failed to refresh shared user tokens` at WARN. The first success after failures logs `shared user token refresh recovered`, with how long refreshes failed as `duration`.
 - `LOG_LEVEL=debug` adds the reason each event was skipped and the detail of each track match.
 
-ERROR lines are kept for failures that need you. Two kinds stop the start: a bad setting, and a store in `/config` that cannot be opened, logged as `store.open.refused` with the reason and the fix. Three come while the app runs: a WebSocket connection that keeps failing to reconnect, a save that failed, logged as `cache save failed` at most once a minute, and a disk that did not confirm a save, after which the app starts again.
+ERROR lines are kept for failures that need you. Two kinds stop the start: a bad setting, and a store in `/config` that cannot be opened, logged as `store.open.refused` with the reason and the fix. Four come while the app runs: a WebSocket connection that keeps failing to reconnect, a save that failed, logged as `cache save failed` at most once a minute, a nightly backup that failed, logged as `backup.failed` and tried again every hour, and a disk that did not confirm a save, after which the app starts again.
 
-The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed` and the `level=ERROR` lines. The deep scan and token refresh lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
+The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `backup.failed` and the `level=ERROR` lines. The deep scan and token refresh lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
 
 ## Alerting
 
@@ -72,6 +73,7 @@ Load [`alerts/promql.yaml`](../alerts/promql.yaml) into your Prometheus-compatib
 | `PlexLanguageSyncResolutionStalled` | both | no playback is being attributed to any user | warning |
 | `PlexLanguageSyncTokenRefreshStalled` | both | plex.tv has not returned the shared users' tokens in 24 hours | warning |
 | `PlexLanguageSyncCacheSaveFailed` | both | a save to `/config` failed in the last hour | warning |
+| `PlexLanguageSyncBackupLate` | both | no backup was made last night, or in `logql.yaml` it failed 3 times in 3 hours | warning |
 | `PlexLanguageSyncErrorLog` | `logql.yaml` | 3 or more ERROR lines in 15 minutes, such as a token Plex rejects or a WebSocket that will not reconnect | warning |
 
 Each rule's description in its file says what to check first when it fires. Notes on each rule:

@@ -114,14 +114,38 @@ The app reads these once at start. A proxy needs a scheme, `http://` or `https:/
 | Name | Holds |
 | --- | --- |
 | `sqlite-live/` | The SQLite file `learned.db`: each user's choice for a show or season, their language habits, and the tracks the app last set on each episode |
+| `backups/` | The newest 7 nightly backups of that file |
 | `.plex-language-sync-last-run` | When the last deep scan finished, so a restart keeps the daily schedule |
 
 A choice is on the disk before the app goes on, so a stop, a crash or a power cut loses nothing it has recorded. What it learned belongs to the Plex server it was learned on. When `PLEX_URL` leads to another server, the app starts empty there, and finds everything again when you return to the first one.
 
 `/config` has to be a folder on a local disk that the container user may write to. A folder on a network share (NFS or SMB) stops the start, because SQLite needs locks that such a share does not keep.
 
-Leave `sqlite-live` alone while the container runs: a copy of a running app's file does not open. To back it up by hand, stop the container, copy the whole folder and start the container again. To restore it, stop the container and put the whole folder back. After a restore made as another user, give the files to the container user with `chown -R`.
+### Backups
 
-A file that does not open stops the start with `store.open.refused`, and the app leaves it as it is. The line names the reason in `error` and what to do in `fix`. Put the folder back as it was, or move it out of `/config` to learn the languages again.
+Every night at 4:00 by the container's clock the app writes a backup into `backups/` and reads it back to check it. When nothing has changed, the new backup takes the place of the last one, so the 7 it keeps reach further back. Let your backup program save `backups/` and leave out `sqlite-live/`, because a copy of a running app's file does not open.
+
+To take a backup back:
+
+1. Stop the container and list the backups:
+
+   ```sh
+   docker compose stop plex-language-sync
+   docker compose run --rm plex-language-sync store backups
+   ```
+
+2. Restore one by its name from the list:
+
+   ```sh
+   docker compose run --rm plex-language-sync store restore NAME
+   ```
+
+3. Start the container with `docker compose up -d`.
+
+What a restore replaces stays for 30 days, and `store back` returns to it. A backup from another server goes into `backups/` first, owned by the container user.
+
+### When the file does not open
+
+A file that does not open stops the start with `store.open.refused`, and the app leaves it as it is. The line names the reason in `error` and what to do in `fix`. With the container stopped, `store check` reads the file and says what is wrong. To replace a damaged file with a backup, add `--without-today` to `store restore`. `store reset learned` puts an empty file in its place, and the app learns the languages again. `store help` lists every command.
 
 The shared users' Plex tokens are kept in memory only and fetched from plex.tv at each start.

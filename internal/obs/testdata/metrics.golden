@@ -46,3 +46,6 @@ plex_language_sync_token_refresh_last_success_timestamp_seconds 1800010800
 # HELP plex_language_sync_token_refresh_deadline_timestamp_seconds Unix time by which the next successful shared-user token refresh is due; 0 before the first refresh starts.
 # TYPE plex_language_sync_token_refresh_deadline_timestamp_seconds gauge
 plex_language_sync_token_refresh_deadline_timestamp_seconds 1800097200
+# HELP plex_language_sync_backup_late 1 while a nightly backup of /config is two hours late, else 0.
+# TYPE plex_language_sync_backup_late gauge
+plex_language_sync_backup_late 1

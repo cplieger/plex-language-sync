@@ -215,6 +215,20 @@ func (m *Metrics) CacheSaveFailed() {
 	}
 }
 
+// BackupLate adds whether a nightly backup is late, as late says when the page
+// is read.
+func (m *Metrics) BackupLate(late func() bool) {
+	d := measure.NewGaugeDesc("backup_late", "1 while a nightly backup of /config is two hours late, else 0.", measure.UnitNone, nil)
+	m.reg.MustRegister(measure.NewCollector(func(_ context.Context, e *measure.Emitter) error {
+		v := 0.0
+		if late() {
+			v = 1
+		}
+		e.Emit(d, v)
+		return nil
+	}, d))
+}
+
 // SharedUsers records how many shared users the app follows.
 func (m *Metrics) SharedUsers(n int) {
 	if m != nil {

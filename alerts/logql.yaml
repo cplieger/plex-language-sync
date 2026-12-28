@@ -67,6 +67,20 @@ groups:
             `sessions_unreadable`, check PLEX_TOKEN admin rights and the server.
             For `all_clients_absent`, session matching is failing. The alert
             holds 6h and does not track recovery.
+      - alert: PlexLanguageSyncBackupLate
+        expr: |
+          sum by (container) (count_over_time(
+            {container="plex-language-sync"} |= `msg=backup.failed` [3h]
+          )) >= 3
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "plex-language-sync has no backup of last night"
+          description: >
+            The nightly backup of what the app learned failed three times in
+            three hours. Read the `backup.failed` line. The disk of /config may
+            be full, or the container user may not write to /config/backups.
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: |
           sum by (container) (count_over_time(

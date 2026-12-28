@@ -94,7 +94,7 @@ Labels and library names match exactly, with case counted. Audio never switches 
 
 | Mount | Description |
 | --- | --- |
-| `/config` | What the app learns and the deep-scan schedule. Keep it across updates, and back it up. |
+| `/config` | What the app learns, a backup of it from each night, and the deep-scan schedule. Keep it across updates. |
 
 plex-language-sync opens no port unless you set `METRICS_LISTEN_ADDR`, which serves `/metrics`, `/healthz` and `/readyz` on that address.
 

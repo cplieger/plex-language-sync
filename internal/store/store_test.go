@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/cplieger/go/sqlitestore"
+	"github.com/cplieger/go/sqlitestore/backup"
+	"github.com/cplieger/go/sqlitestore/storecmd"
 	"github.com/cplieger/go/sqlitestore/storetest"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 )
@@ -169,6 +172,35 @@ func TestAMissingFileIsNoFirstStart(t *testing.T) {
 				t.Errorf("Open = %v with the fix %q, want ErrMissing and what to do", err, Fix(err))
 			}
 		})
+	}
+}
+
+// The way back a person has: the file is lost, the app refuses to start, and
+// the command takes the last night's backup back.
+func TestABackupComesBackByTheCommand(t *testing.T) {
+	folder := t.TempDir()
+	s := open(t, folder)
+	save(t, server(t, s, "plex"), pick("show", 1, "ann", "jpn", 100), nil)
+	made, err := s.backups.Run(t.Context(), backup.Nightly, "")
+	if err != nil || len(made) != 1 {
+		t.Fatalf("Run = %d backups, %v, want one", len(made), err)
+	}
+	shut(t, s)
+	if err := os.RemoveAll(filepath.Join(folder, liveFolder)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(t.Context(), folder, "test", nil); !errors.Is(err, sqlitestore.ErrMissing) {
+		t.Fatalf("Open = %v, want ErrMissing: a lost store with backups is no first start", err)
+	}
+
+	var out, wrong bytes.Buffer
+	if code := storecmd.Run(t.Context(), Backups(folder, "test", nil), []string{"restore", made[0].Name}, &out, &wrong); code != 0 {
+		t.Fatalf("store restore = %d: %s%s", code, &out, &wrong)
+	}
+	s = open(t, folder)
+	defer shut(t, s)
+	if got := choices(t, server(t, s, "plex"), "ann", "show"); len(got) != 1 {
+		t.Errorf("%d choices after the restore, want the one that was saved", len(got))
 	}
 }
 

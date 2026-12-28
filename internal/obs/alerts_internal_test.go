@@ -12,7 +12,11 @@ import (
 func TestPromQLRules(t *testing.T) {
 	t.Parallel()
 	alertrules.CheckPromQL(t, "../../alerts", alertrules.PromQL{
-		Build: func(testing.TB, alertrules.ConditionRead) *measure.Registry { return New("test").reg },
+		Build: func(testing.TB, alertrules.ConditionRead) *measure.Registry {
+			m := New("test")
+			m.BackupLate(func() bool { return false })
+			return m.reg
+		},
 		Released: map[string]string{
 			"PlexLanguageSyncDown":                "",
 			"PlexLanguageSyncDeepScanStalled":     "",
@@ -20,6 +24,7 @@ func TestPromQLRules(t *testing.T) {
 			"PlexLanguageSyncResolutionStalled":   "",
 			"PlexLanguageSyncTokenRefreshStalled": "",
 			"PlexLanguageSyncCacheSaveFailed":     "",
+			"PlexLanguageSyncBackupLate":          "",
 		},
 	})
 }

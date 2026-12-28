@@ -13,15 +13,19 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"time"
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/sqlitestore"
+	"github.com/cplieger/go/sqlitestore/backup"
 )
 
 const (
 	liveFolder   = "sqlite-live"
 	backupFolder = "backups"
 	fileName     = "learned"
+	backupHour   = 4 // by the container's clock
 )
 
 // tables is a published step from the app's first version with it on: a change
@@ -67,20 +71,34 @@ var part = sqlitestore.Part{Name: "app", Steps: []sqlitestore.Step{{SQL: tables}
 
 // Store is the open file.
 type Store struct {
-	set *sqlitestore.Set
-	db  *sqlitestore.DB
+	set     *sqlitestore.Set
+	db      *sqlitestore.DB
+	backups *backup.Backups
 	// failed hears of every read and save that failed for another reason than the
 	// end of its context.
 	failed func(err error, save bool)
 }
 
-// Open opens the store in folder, and makes it at a first start. version is the
-// app's own. failed may be nil.
-func Open(ctx context.Context, folder, version string, failed func(err error, save bool)) (*Store, error) {
-	c := sqlitestore.Config{
+func config(folder, version string) sqlitestore.Config {
+	return sqlitestore.Config{
 		Dir: filepath.Join(folder, liveFolder), Version: version,
 		Files: []sqlitestore.File{{Name: fileName, Parts: []sqlitestore.Part{part}}},
 	}
+}
+
+// Backups describes the backups of the store in folder, for the nights and for
+// the command "store". open may be nil for the command.
+func Backups(folder, version string, open func() *sqlitestore.Set) backup.Config {
+	return backup.Config{
+		Store: config(folder, version), Open: open,
+		App: "plex-language-sync", Dir: filepath.Join(folder, backupFolder),
+	}
+}
+
+// Open opens the store in folder, and makes it at a first start. version is the
+// app's own. failed may be nil.
+func Open(ctx context.Context, folder, version string, failed func(err error, save bool)) (*Store, error) {
+	c := config(folder, version)
 	set, err := sqlitestore.Open(ctx, c)
 	if errors.Is(err, sqlitestore.ErrMissing) && !errors.Is(err, sqlitestore.ErrLogAlone) {
 		first, readErr := firstStart(folder)
@@ -99,10 +117,14 @@ func Open(ctx context.Context, folder, version string, failed func(err error, sa
 	if err != nil {
 		return nil, errors.Join(err, set.Close(ctx))
 	}
+	backups, err := backup.New(Backups(folder, version, func() *sqlitestore.Set { return set }))
+	if err != nil {
+		return nil, errors.Join(err, set.Close(ctx))
+	}
 	if failed == nil {
 		failed = func(error, bool) {}
 	}
-	return &Store{set: set, db: db, failed: failed}, nil
+	return &Store{set: set, db: db, backups: backups, failed: failed}, nil
 }
 
 // firstStart reports whether folder never had a store. A store that is gone is
@@ -126,18 +148,30 @@ func firstStart(folder string) (bool, error) {
 // says it.
 func Fix(err error) string {
 	switch {
-	case errors.Is(err, sqlitestore.ErrMissing), errors.Is(err, sqlitestore.ErrLogMissing),
-		errors.Is(err, sqlitestore.ErrCopied), errors.Is(err, sqlitestore.ErrDamaged):
-		return "stop the container, then put the whole folder sqlite-live back as it was, or move it out of /config to learn the languages again"
+	case errors.Is(err, sqlitestore.ErrCopied):
+		return "stop the container. If you moved the whole folder sqlite-live here while the app was stopped, run the command \"store confirm learned\". Otherwise take a backup back with \"store restore\""
+	case errors.Is(err, sqlitestore.ErrMissing), errors.Is(err, sqlitestore.ErrLogMissing), errors.Is(err, sqlitestore.ErrDamaged):
+		return "stop the container, then take a backup back with the command \"store restore\", or run \"store reset learned\" to learn the languages again"
 	case errors.Is(err, sqlitestore.ErrLocked):
 		return "stop the other container that uses this /config"
 	case errors.Is(err, sqlitestore.ErrNetworkFolder):
 		return "put /config on a local disk"
 	case errors.Is(err, sqlitestore.ErrNewer):
-		return "start the newer version of the app again"
+		return "start the newer version of the app again, or run the command \"store back\" to return to what was there before the update"
 	default:
 		return ""
 	}
+}
+
+// Nights makes a backup every night until ctx ends. A failed one is logged and
+// tried again an hour later.
+func (s *Store) Nights(ctx context.Context) {
+	s.backups.Nights(ctx, func() int { return backupHour })
+}
+
+// BackupLate reports whether a nightly backup is two hours late.
+func (s *Store) BackupLate() bool {
+	return slices.Contains(s.backups.State(time.Now()).Conditions, backup.CondLate)
 }
 
 // Stopped is closed when nobody knows whether a save reached the disk. Nothing

@@ -33,6 +33,7 @@ import (
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/go/sqlitestore/storecmd"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/deepscan"
 	"github.com/cplieger/plex-language-sync/internal/ignore"
@@ -77,7 +78,18 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "health" {
 		runHealthProbe(healthMarkerPath)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "store" {
+		os.Exit(runStoreCommand(os.Args[2:]))
+	}
 	os.Exit(run())
+}
+
+// runStoreCommand checks, saves and restores the store while the app is
+// stopped.
+func runStoreCommand(args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return storecmd.Run(ctx, store.Backups(dataDir, version, nil), args, os.Stdout, os.Stderr)
 }
 
 func run() int {
@@ -146,6 +158,8 @@ func run() int {
 	removeOldTokens(dataDir)
 
 	live.ready()
+	metrics.BackupLate(st.BackupLate)
+	wg.Go(func() { st.Nights(ctx) })
 
 	// Establish the initial Plex connection and resolve the admin user. A
 	// transient failure (Plex down or unreachable at boot) marks the container
@@ -451,6 +465,9 @@ func waitForBackgroundLoops(wg *sync.WaitGroup, refreshDone, schedDone <-chan st
 		case <-schedDone:
 		default:
 			stuck = append(stuck, "scheduler")
+		}
+		if len(stuck) == 0 {
+			stuck = append(stuck, "nightly-backup")
 		}
 		slog.Warn("shutdown wait budget exceeded, closing the store anyway",
 			"budget", shutdownWaitBudget, "still_running", stuck)
