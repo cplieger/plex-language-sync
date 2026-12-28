@@ -54,14 +54,14 @@ func withoutParts(ep streams.Episode) streams.Episode {
 }
 
 // applyFixture serves each episode as the user's own read of it.
-func applyFixture(t *testing.T, eps ...streams.Episode) (*applier, *fakeapi.Plex, *fakeapi.Cache) {
+func applyFixture(t *testing.T, eps ...streams.Episode) (*applier, *fakeapi.Plex, *fakeapi.Memory) {
 	t.Helper()
 	plx := &fakeapi.Plex{EpisodeByKey: map[string]*streams.Episode{}}
 	for i := range eps {
 		ep := eps[i]
 		plx.EpisodeByKey[ep.RatingKey] = &ep
 	}
-	c := fakeapi.NewCache()
+	c := fakeapi.NewMemory(t)
 	a := newApplier(c, &fakeUsers{}, nil)
 	a.now = func() time.Time { return time.Unix(500, 0) }
 	return a, plx, c
@@ -601,6 +601,24 @@ func TestApplyFailedRequest(t *testing.T) {
 				t.Errorf("%q warnings = %d; want one per target:\n%s", tc.msg, got, logs)
 			}
 		})
+	}
+}
+
+// fullDisk is a store that saves no record.
+type fullDisk struct{ memory }
+
+func (fullDisk) SaveApplied(context.Context, string, string, *streams.Applied) error {
+	return errors.New("the disk is full")
+}
+
+func TestApplyGoesOnAfterAFailedSave(t *testing.T) {
+	t.Parallel()
+	first, second := applyTarget("2001", 5001, 0, engAudioID, engSubID), applyTarget("2002", 5002, 0, engAudioID, engSubID)
+	a, plx, _ := applyFixture(t, first, second)
+	a.store = fullDisk{a.store}
+	written, err := a.applyLocked(t.Context(), plx, "alice", intentPlan(first, second))
+	if err != nil || written != 2 {
+		t.Errorf("applyLocked = %d, %v; want 2, nil: half a show with the new language is worse than a record that waits", written, err)
 	}
 }
 

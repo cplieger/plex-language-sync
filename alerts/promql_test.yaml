@@ -237,7 +237,30 @@ tests:
         alertname: PlexLanguageSyncResolutionStalled
         exp_alerts: []
 
-  # One failed save fires the cache alert for an hour.
+  # A backup that is late for over an hour fires, and one that came resolves it.
+  - interval: 5m
+    input_series:
+      - series: plex_language_sync_backup_late{job="plex-language-sync",instance="a"}
+        values: 0x3 1x20 0x10
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: PlexLanguageSyncBackupLate
+        exp_alerts: []
+      - eval_time: 1h40m
+        alertname: PlexLanguageSyncBackupLate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+            exp_annotations:
+              summary: "plex-language-sync has no backup of last night"
+              description: "A nightly backup of what the app learned is two hours late. Read the `backup.failed` line. The disk of /config may be full, or the container user may not write to /config/backups.\n"
+      - eval_time: 2h20m
+        alertname: PlexLanguageSyncBackupLate
+        exp_alerts: []
+
+  # One failed save fires the save alert for an hour.
   - interval: 5m
     input_series:
       - series: plex_language_sync_cache_save_failures_total{job="plex-language-sync",instance="a"}
@@ -254,8 +277,8 @@ tests:
               job: plex-language-sync
               instance: a
             exp_annotations:
-              summary: "plex-language-sync could not save its cache"
-              description: "A save of the cache to /config failed in the last hour, so learned profiles may be lost on the next restart. Give the container user write access to /config.\n"
+              summary: "plex-language-sync could not save or read a choice"
+              description: "A save to /config or a read from it failed in the last hour, so a choice may be missing. Read the `cache save failed` or `cache read failed` line. The disk may be full or failing.\n"
       - eval_time: 2h30m
         alertname: PlexLanguageSyncCacheSaveFailed
         exp_alerts: []

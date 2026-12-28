@@ -22,6 +22,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/ignore"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plex-language-sync/internal/recent"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"
@@ -59,6 +60,7 @@ func stampTime(t *testing.T, st *scheduler.Stamp) time.Time {
 }
 
 type fakeSyncer struct {
+	err            error
 	reconcileCalls atomic.Int64
 	seedCalls      atomic.Int64
 	seedingOff     bool
@@ -66,11 +68,12 @@ type fakeSyncer struct {
 
 func (s *fakeSyncer) Reconcile(_ context.Context, _ string, _ *streams.Episode, _ string) error {
 	s.reconcileCalls.Add(1)
-	return nil
+	return s.err
 }
 
-func (s *fakeSyncer) SeedEpisode(_ context.Context, _ *streams.Episode, _ string) {
+func (s *fakeSyncer) SeedEpisode(_ context.Context, _ *streams.Episode, _ string) error {
 	s.seedCalls.Add(1)
+	return s.err
 }
 
 func (s *fakeSyncer) SeedsNewEpisodes() bool { return !s.seedingOff }
@@ -154,16 +157,15 @@ func TestProcessRecentHistory_CircuitBreakerAbortsAtThreshold(t *testing.T) {
 		HistoryItems: items,
 		EpisodeErr:   errors.New("fetch failed"),
 	}
-	c := fakeapi.NewCache()
+	c := new(recent.Keys)
 	syncer := &fakeSyncer{}
 	sched := New(
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      c,
+			Seeded:     c,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 
@@ -212,16 +214,15 @@ func TestProcessRecentHistory_SuccessResetsBreaker(t *testing.T) {
 		}
 	}
 	plx := &fakeapi.Plex{HistoryItems: items, EpisodeByKey: episodeByKey}
-	c := fakeapi.NewCache()
+	c := new(recent.Keys)
 	syncer := &fakeSyncer{}
 	sched := New(
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      c,
+			Seeded:     c,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	sched.workers = 1 // serial run -> deterministic breaker-reset semantics
@@ -253,10 +254,9 @@ func TestHistoryWorker_TrippedBreakerDrainsWithoutFetching(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 
@@ -295,17 +295,16 @@ func TestProcessRecentlyAddedEpisode_DedupSkipsProcessed(t *testing.T) {
 			"100": {RatingKey: "100", GrandparentRatingKey: "42"},
 		},
 	}
-	c := fakeapi.NewCache()
-	c.MarkProcessed("scheduler:100")
+	c := new(recent.Keys)
+	c.Mark("100")
 	syncer := &fakeSyncer{}
 	sched := New(
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      c,
+			Seeded:     c,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	ep := &streams.Episode{RatingKey: "100"}
@@ -331,16 +330,15 @@ func TestProcessRecentlyAddedEpisode_TransientFetchFailureRetries(t *testing.T) 
 			"100": {RatingKey: "100", GrandparentRatingKey: "42"},
 		},
 	}
-	c := fakeapi.NewCache()
+	c := new(recent.Keys)
 	syncer := &fakeSyncer{}
 	sched := New(
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      c,
+			Seeded:     c,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	ep := &streams.Episode{RatingKey: "100"}
@@ -366,16 +364,15 @@ func TestProcessRecentlyAddedEpisode_SkipsIgnoredShow(t *testing.T) {
 			"100": {RatingKey: "100", GrandparentRatingKey: "42"},
 		},
 	}
-	c := fakeapi.NewCache()
+	c := new(recent.Keys)
 	syncer := &fakeSyncer{}
 	sched := New(
 		Config{Enable: true, Ignore: &fakeIgnore{skipEpisode: true}},
 		&Deps{
 			Plex:       plx,
-			Cache:      c,
+			Seeded:     c,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	ep := &streams.Episode{RatingKey: "100", GrandparentRatingKey: "42"}
@@ -392,16 +389,15 @@ func TestProcessRecentlyAddedEpisode_HappyPathDelegates(t *testing.T) {
 			"100": {RatingKey: "100", GrandparentRatingKey: "42"},
 		},
 	}
-	c := fakeapi.NewCache()
+	c := new(recent.Keys)
 	syncer := &fakeSyncer{}
 	sched := New(
 		Config{Enable: true, Ignore: &fakeIgnore{skipEpisode: false}},
 		&Deps{
 			Plex:       plx,
-			Cache:      c,
+			Seeded:     c,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	ep := &streams.Episode{RatingKey: "100", GrandparentRatingKey: "42"}
@@ -432,16 +428,15 @@ func TestProcessRecentlyAdded_FansOutAcrossSections(t *testing.T) {
 			"201": {RatingKey: "201"},
 		},
 	}
-	c := fakeapi.NewCache()
+	c := new(recent.Keys)
 	syncer := &fakeSyncer{}
 	sched := New(
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      c,
+			Seeded:     c,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	sched.processRecentlyAdded(t.Context(), time.Now().Unix())
@@ -465,16 +460,15 @@ func TestProcessRecentlyAdded_HonorsIgnoreLibraries(t *testing.T) {
 			"201": {RatingKey: "201"},
 		},
 	}
-	c := fakeapi.NewCache()
+	c := new(recent.Keys)
 	syncer := &fakeSyncer{}
 	sched := New(
 		Config{Enable: true, Ignore: ignore.New(ignore.Config{Libraries: []string{"Kids"}})},
 		&Deps{
 			Plex:       plx,
-			Cache:      c,
+			Seeded:     c,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	sched.processRecentlyAdded(t.Context(), time.Now().Unix())
@@ -487,27 +481,22 @@ func TestProcessRecentlyAdded_HonorsIgnoreLibraries(t *testing.T) {
 // deepAnalysisCore — persistence (last-run stamp + cache flush)
 // ---------------------------------------------------------------------------
 
-// TestDeepAnalysisCore_SetsLastRunAndFlushesCache pins the deferred persistence in
-// deepAnalysisCore: it records the last-run stamp (the documented cold-restart
-// idempotency guard) and flushes the cache exactly once via saveCache. A nil
-// saveCache must be a no-op, not a panic.
-func TestDeepAnalysisCore_SetsLastRunAndFlushesCache(t *testing.T) {
+// TestDeepAnalysisCore_SetsLastRun: a complete pass records the last run.
+func TestDeepAnalysisCore_SetsLastRun(t *testing.T) {
 	t.Parallel()
 	plx := &fakeapi.Plex{}
 	st := testStamp(t)
 	if _, known := st.Last(); known {
 		t.Fatal("precondition: fresh stamp must report no recorded run")
 	}
-	var saveCalls atomic.Int64
 	sched := New(
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			Stamp:      st,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  func() error { saveCalls.Add(1); return nil },
 		},
 	)
 
@@ -516,23 +505,6 @@ func TestDeepAnalysisCore_SetsLastRunAndFlushesCache(t *testing.T) {
 	if _, known := st.Last(); !known {
 		t.Error("deepAnalysisCore did not record the last-run stamp")
 	}
-	if got := saveCalls.Load(); got != 1 {
-		t.Errorf("saveCache called %d times; want 1", got)
-	}
-
-	// A nil saveCache must not panic.
-	schedNilSave := New(
-		Config{Enable: true},
-		&Deps{
-			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
-			Stamp:      testStamp(t),
-			UserClient: func(_ string) EpisodeReader { return plx },
-			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
-		},
-	)
-	schedNilSave.deepAnalysisCore(t.Context())
 }
 
 // ---------------------------------------------------------------------------
@@ -540,7 +512,7 @@ func TestDeepAnalysisCore_SetsLastRunAndFlushesCache(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestRun_DisabledReturnsImmediately verifies the Enable=false short-circuit:
-// Run must return without touching Plex or the cache.
+// Run must return without touching Plex.
 func TestRun_DisabledReturnsImmediately(t *testing.T) {
 	t.Parallel()
 	plx := &fakeapi.Plex{}
@@ -548,11 +520,10 @@ func TestRun_DisabledReturnsImmediately(t *testing.T) {
 		Config{Enable: false},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			Stamp:      testStamp(t),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 	sched.Run(t.Context())
@@ -583,11 +554,10 @@ func TestRun_NonPositiveIntervalIsDisabled(t *testing.T) {
 				Config{Enable: true, Interval: tt.interval},
 				&Deps{
 					Plex:       plx,
-					Cache:      fakeapi.NewCache(),
+					Seeded:     new(recent.Keys),
 					Stamp:      testStamp(t),
 					UserClient: func(_ string) EpisodeReader { return plx },
 					Sync:       &fakeSyncer{},
-					SaveCache:  nil,
 				},
 			)
 			sched.Run(t.Context())
@@ -636,7 +606,7 @@ func runOnePass(t *testing.T, cfg Config, st *scheduler.Stamp, beats *countingBe
 	plx := &onePassPlex{Plex: &fakeapi.Plex{}, beats: beats, cancel: cancel}
 	deps := &Deps{
 		Plex:       plx,
-		Cache:      fakeapi.NewCache(),
+		Seeded:     new(recent.Keys),
 		Stamp:      st,
 		UserClient: func(_ string) EpisodeReader { return plx },
 		Sync:       &fakeSyncer{},
@@ -718,7 +688,7 @@ func TestRun_BeatsItsLivenessAroundEachPass(t *testing.T) {
 		plx := &fakeapi.Plex{}
 		sched := New(Config{Enable: false, Interval: 24 * time.Hour}, &Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			Stamp:      testStamp(t),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
@@ -778,10 +748,9 @@ func TestProcessRecentHistory_HistoryFetchErrorWarnsAndAborts(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx.Plex },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	out := captureSlog(t, func() {
@@ -807,7 +776,7 @@ func TestDeepScanHistoryFailureStillSweeps(t *testing.T) {
 	prev := time.Now().Add(-72 * time.Hour)
 	st := stampAt(t, prev)
 	sched := New(Config{Enable: true}, &Deps{
-		Plex: plx, Cache: fakeapi.NewCache(), Stamp: st, Sync: syncer,
+		Plex: plx, Seeded: new(recent.Keys), Stamp: st, Sync: syncer,
 		UserClient: func(_ string) EpisodeReader { return base },
 	})
 
@@ -837,7 +806,7 @@ func TestDeepScanSeedingOffWritesNothing(t *testing.T) {
 	prev := time.Now().Add(-72 * time.Hour)
 	st := stampAt(t, prev)
 	sched := New(Config{Enable: true}, &Deps{
-		Plex: admin, Cache: fakeapi.NewCache(), Stamp: st, Sync: syncer,
+		Plex: admin, Seeded: new(recent.Keys), Stamp: st, Sync: syncer,
 		UserClient: func(_ string) EpisodeReader { return user },
 	})
 
@@ -866,10 +835,9 @@ func TestProcessRecentlyAdded_SectionsFetchErrorWarnsAndAborts(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx.Plex },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	out := captureSlog(t, func() {
@@ -893,10 +861,9 @@ func TestProcessRecentHistory_BreakerAbortLogsInviolateWarn(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 
@@ -927,10 +894,9 @@ func TestProcessRecentHistory_BreakerAbortNamesItsCause(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 
@@ -952,16 +918,15 @@ func TestProcessRecentHistory_BreakerAbortNamesItsCause(t *testing.T) {
 // the process-global default logger.
 func TestProcessRecentlyAddedEpisode_GenericFetchErrorSkipsSync(t *testing.T) {
 	plx := &fakeapi.Plex{EpisodeErr: errors.New("boom")}
-	c := fakeapi.NewCache()
+	c := new(recent.Keys)
 	syncer := &fakeSyncer{}
 	sched := New(
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      c,
+			Seeded:     c,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	ep := &streams.Episode{RatingKey: "100"}
@@ -983,16 +948,15 @@ func TestProcessRecentlyAddedEpisode_GenericFetchErrorSkipsSync(t *testing.T) {
 // mutates the process-global default logger.
 func TestProcessRecentlyAddedEpisode_UnknownAnswerSkipsSyncAndLogs(t *testing.T) {
 	plx := &fakeapi.Plex{} // no EpisodeByKey entry, so the read answers for no key
-	c := fakeapi.NewCache()
+	c := new(recent.Keys)
 	syncer := &fakeSyncer{}
 	sched := New(
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      c,
+			Seeded:     c,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	ep := &streams.Episode{RatingKey: "404"}
@@ -1033,10 +997,9 @@ func TestProcessRecentlyAdded_AllUnknownAnswersIsIncomplete(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 
@@ -1086,10 +1049,9 @@ func TestProcessRecentlyAdded_FailedReadsDoNotStopTheSweep(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		sched.workers = 1
@@ -1134,10 +1096,9 @@ func TestProcessRecentlyAdded_FailedReadsDoNotStopTheSweep(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       syncer,
-				SaveCache:  nil,
 			},
 		)
 		sched.workers = 1
@@ -1195,10 +1156,9 @@ func TestProcessRecentlyAdded_PerItemWarnsAreBoundedOnAFailingWindow(t *testing.
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 
@@ -1232,10 +1192,9 @@ func TestProcessRecentlyAdded_DegradedSweepNamesItsCause(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 
@@ -1302,10 +1261,9 @@ func TestScheduler_CanceledItemReadIsDebugAndSpendsNoBudget(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		sched.workers = 1
@@ -1342,10 +1300,9 @@ func TestScheduler_CanceledItemReadIsDebugAndSpendsNoBudget(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		sched.workers = 1 // serial -> the cancelled reads are the first ones
@@ -1386,10 +1343,9 @@ func TestProcessRecentHistory_CancelledReadCountsAsAFailedItem(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		sched.workers = 1
@@ -1466,10 +1422,9 @@ func TestScheduler_MixedPassNamesTheRealFault(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		sched.workers = 1 // serial -> the cancelled reads are the first ones
@@ -1498,10 +1453,9 @@ func TestScheduler_MixedPassNamesTheRealFault(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		sched.workers = 1
@@ -1533,10 +1487,9 @@ func TestScheduler_MixedPassNamesTheRealFault(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		sched.workers = 1 // serial -> the cancelled read is the first one
@@ -1567,10 +1520,9 @@ func TestScheduler_MixedPassNamesTheRealFault(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		sched.workers = 1 // serial -> the first fault is filed first
@@ -1597,10 +1549,9 @@ func TestFeedHistory_AbortOmitsTheErrorKeyWithNoCauseFiled(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 	var consecutiveErrors atomic.Int32
@@ -1672,11 +1623,10 @@ func TestDeepAnalysis_ConcurrentCallCollapsesAndWarnsOnce(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				Stamp:      testStamp(t),
 				UserClient: func(_ string) EpisodeReader { return plx.Plex },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 
@@ -1755,10 +1705,9 @@ func TestFeedRecentlyAdded_PartialSectionFailureWarnsWithCounts(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx.Plex },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	out := captureSlog(t, func() {
@@ -1791,10 +1740,9 @@ func TestProcessHistoryItem_NilPerUserClientSkips(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return nil },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 	out := captureSlog(t, func() {
@@ -1819,7 +1767,7 @@ func TestUnknownUserLoggedOncePerProcessCountedPerPass(t *testing.T) {
 		{AccountID: 7, RatingKey: "301", Type: plex.TypeEpisode},
 	}}
 	sched := New(Config{Enable: true}, &Deps{
-		Plex: plx, Cache: fakeapi.NewCache(), Stamp: testStamp(t),
+		Plex: plx, Seeded: new(recent.Keys), Stamp: testStamp(t),
 		UserClient: func(string) EpisodeReader { return nil }, Sync: &fakeSyncer{},
 	})
 	rec := capture.Default(t)
@@ -1835,54 +1783,21 @@ func TestUnknownUserLoggedOncePerProcessCountedPerPass(t *testing.T) {
 	}
 }
 
-// TestDeepAnalysisCore_SaveCacheErrorWarns pins the deferred cache-flush error
-// branch: a failing saveCache still records the last-run stamp and logs the
-// "cache save failed" WARN rather than swallowing the error. Companion to
-// TestDeepAnalysisCore_SetsLastRunAndFlushesCache. Not parallel: captureSlog
-// mutates the global logger.
-func TestDeepAnalysisCore_SaveCacheErrorWarns(t *testing.T) {
-	plx := &fakeapi.Plex{}
-	st := testStamp(t)
-	sched := New(
-		Config{Enable: true},
-		&Deps{
-			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
-			Stamp:      st,
-			UserClient: func(_ string) EpisodeReader { return plx },
-			Sync:       &fakeSyncer{},
-			SaveCache:  func() error { return errors.New("disk full") },
-		},
-	)
-	out := captureSlog(t, func() {
-		sched.deepAnalysisCore(t.Context())
-	})
-	if !strings.Contains(out, "cache save failed") {
-		t.Errorf("missing cache-save-failure WARN when saveCache errors; log: %q", out)
-	}
-	if _, known := st.Last(); !known {
-		t.Error("last-run stamp must still be recorded even when the cache flush fails")
-	}
-}
-
 // TestDeepAnalysisCore_StampRecordFailureWarnsOnly pins the deferred stamp
 // write's error branch: a Record that cannot write (its directory is gone)
-// logs a WARN and never fails the pass — the completion line still logs and
-// the cache flush still runs. Not parallel: captureSlog mutates the global
+// logs a WARN and never fails the pass: the completion line still logs. Not parallel: captureSlog mutates the global
 // logger.
 func TestDeepAnalysisCore_StampRecordFailureWarnsOnly(t *testing.T) {
 	plx := &fakeapi.Plex{}
 	st := scheduler.NewStamp(filepath.Join(t.TempDir(), "missing-dir", "last-run"))
-	var saveCalls atomic.Int64
 	sched := New(
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			Stamp:      st,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  func() error { saveCalls.Add(1); return nil },
 		},
 	)
 	out := captureSlog(t, func() {
@@ -1893,9 +1808,6 @@ func TestDeepAnalysisCore_StampRecordFailureWarnsOnly(t *testing.T) {
 	}
 	if !strings.Contains(out, "deep analysis completed") {
 		t.Errorf("pass did not run to completion despite the stamp write failing; log: %q", out)
-	}
-	if got := saveCalls.Load(); got != 1 {
-		t.Errorf("saveCache called %d times after a failed stamp write; want 1 (the flush must still run)", got)
 	}
 }
 
@@ -1916,10 +1828,9 @@ func TestScheduler_CancelledContextSkipsPerItemWork(t *testing.T) {
 		syncer := &fakeSyncer{}
 		sched := New(Config{Enable: true}, &Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		})
 		sched.processRecentHistory(ctx, time.Now().Unix())
 		if syncer.reconcileCalls.Load() != 0 {
@@ -1936,10 +1847,9 @@ func TestScheduler_CancelledContextSkipsPerItemWork(t *testing.T) {
 		syncer := &fakeSyncer{}
 		sched := New(Config{Enable: true}, &Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		})
 		sched.processRecentlyAdded(ctx, time.Now().Unix())
 		if syncer.seedCalls.Load() != 0 {
@@ -1975,10 +1885,9 @@ func TestFeedHistory_PreFiltersNonEpisodeAndIgnoredLibrary(t *testing.T) {
 		Config{Enable: true, Ignore: ignore.New(ignore.Config{Libraries: []string{"Kids"}})},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       syncer,
-			SaveCache:  nil,
 		},
 	)
 
@@ -2006,10 +1915,9 @@ func TestScheduler_ContextCanceledFetchIsDebugNotWarn(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx.Plex },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		out := captureSlog(t, func() {
@@ -2028,10 +1936,9 @@ func TestScheduler_ContextCanceledFetchIsDebugNotWarn(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				UserClient: func(_ string) EpisodeReader { return plx.Plex },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		out := captureSlog(t, func() {
@@ -2066,10 +1973,9 @@ func TestProcessRecentHistory_PartialItemFailureWarnsWithCounts(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 	sched.workers = 1 // serial -> deterministic failed_items; 3 failures < breaker threshold (5)
@@ -2105,10 +2011,9 @@ func TestProcessRecentHistory_DegradedPassNamesItsCause(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 	sched.workers = 1
@@ -2141,10 +2046,9 @@ func TestProcessRecentHistory_PerItemWarnsAreBoundedOnAFailingWindow(t *testing.
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 	sched.workers = 1
@@ -2202,11 +2106,10 @@ func TestDeepAnalysisCore_ExtendsLookbackBeyond24hFromLastRun(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			Stamp:      stampAt(t, time.Now().Add(-72*time.Hour)), // previous run 72h ago
 			UserClient: func(_ string) EpisodeReader { return plx.Plex },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 
@@ -2241,11 +2144,10 @@ func TestDeepAnalysisCore_LookbackFloorIsOneDayOnFirstRun(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			Stamp:      testStamp(t), // no record -> the floor decides the window
 			UserClient: func(_ string) EpisodeReader { return plx.Plex },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 
@@ -2276,10 +2178,7 @@ func TestDeepAnalysisCore_LookbackFloorIsOneDayOnFirstRun(t *testing.T) {
 // the next run's dynamic look-back (l-f11) start past those unprocessed
 // events -- permanently skipping them. The record must therefore stay at the
 // previous completed run's value on a cancelled pass and advance on a
-// completed one. The saveCache flush stays UNGUARDED (persisting partial
-// learning is harmless; main.go re-saves on shutdown), which the cancelled
-// subtest's saveCalls check keeps pinned so a regression that wrongly guards
-// the whole defer body is caught too.
+// completed one.
 func TestDeepAnalysisCore_CancelledPassLeavesWatermarkUnchanged(t *testing.T) {
 	t.Parallel()
 	t.Run("cancelled pass does not advance the record", func(t *testing.T) {
@@ -2287,16 +2186,14 @@ func TestDeepAnalysisCore_CancelledPassLeavesWatermarkUnchanged(t *testing.T) {
 		plx := &fakeapi.Plex{}
 		prev := time.Now().Add(-72 * time.Hour) // previous COMPLETED run's record
 		st := stampAt(t, prev)
-		var saveCalls atomic.Int64
 		sched := New(
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				Stamp:      st,
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       &fakeSyncer{},
-				SaveCache:  func() error { saveCalls.Add(1); return nil },
 			},
 		)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -2308,12 +2205,6 @@ func TestDeepAnalysisCore_CancelledPassLeavesWatermarkUnchanged(t *testing.T) {
 			t.Errorf("cancelled pass advanced the record to %v; want it unchanged at the previous completed run %v (advancing would skip the unprocessed older window)",
 				got.UTC(), prev.UTC())
 		}
-		// saveCache stays UNGUARDED: a cancelled pass still flushes partial
-		// learning. A regression that wrongly guards the whole defer body
-		// would drop this flush.
-		if got := saveCalls.Load(); got != 1 {
-			t.Errorf("saveCache called %d times on a cancelled pass; want 1 (the flush is intentionally unguarded)", got)
-		}
 	})
 	t.Run("completed pass advances the record", func(t *testing.T) {
 		t.Parallel()
@@ -2324,11 +2215,10 @@ func TestDeepAnalysisCore_CancelledPassLeavesWatermarkUnchanged(t *testing.T) {
 			Config{Enable: true},
 			&Deps{
 				Plex:       plx,
-				Cache:      fakeapi.NewCache(),
+				Seeded:     new(recent.Keys),
 				Stamp:      st,
 				UserClient: func(_ string) EpisodeReader { return plx },
 				Sync:       &fakeSyncer{},
-				SaveCache:  nil,
 			},
 		)
 		before := time.Now()
@@ -2361,7 +2251,7 @@ func TestDeepAnalysisCore_IncompletePassLeavesWatermarkUnchanged(t *testing.T) {
 	// prev is the previous COMPLETED run's record; every subtest asserts it is
 	// left untouched by an incomplete pass.
 	newSched := func(plx plexReader, reader func(string) EpisodeReader, st *scheduler.Stamp) *Scheduler {
-		return New(Config{Enable: true}, &Deps{Plex: plx, Cache: fakeapi.NewCache(), Stamp: st, UserClient: reader, Sync: &fakeSyncer{}})
+		return New(Config{Enable: true}, &Deps{Plex: plx, Seeded: new(recent.Keys), Stamp: st, UserClient: reader, Sync: &fakeSyncer{}})
 	}
 
 	t.Run("history circuit-breaker abort", func(t *testing.T) {
@@ -2410,7 +2300,7 @@ func TestDeepAnalysisCore_IncompletePassLeavesWatermarkUnchanged(t *testing.T) {
 		st := stampAt(t, prev)
 		known := false
 		sched := New(Config{Enable: true}, &Deps{
-			Plex: plx, Cache: fakeapi.NewCache(), Stamp: st, Sync: &fakeSyncer{},
+			Plex: plx, Seeded: new(recent.Keys), Stamp: st, Sync: &fakeSyncer{},
 			UserClient: func(string) EpisodeReader { return plx },
 			UsersKnown: func() bool { return known },
 		})
@@ -2457,11 +2347,10 @@ func TestDeepAnalysisCore_CapsLookback(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			Stamp:      stampAt(t, time.Now().Add(-60*24*time.Hour)), // 60 days ago, well past the 30d cap
 			UserClient: func(_ string) EpisodeReader { return plx.Plex },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 
@@ -2511,11 +2400,10 @@ func TestDeepAnalysisCore_ScatteredHistoryFailuresBelowBreakerStillAdvanceMarker
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			Stamp:      st,
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 	sched.workers = 1 // serial -> 3 failures deterministic, below the breaker threshold
@@ -2551,11 +2439,10 @@ func TestDeepAnalysis_CleanPassRaisesNoIncompleteWarning(t *testing.T) {
 		Config{Enable: true},
 		&Deps{
 			Plex:       plx,
-			Cache:      fakeapi.NewCache(),
+			Seeded:     new(recent.Keys),
 			Stamp:      testStamp(t),
 			UserClient: func(_ string) EpisodeReader { return plx },
 			Sync:       &fakeSyncer{},
-			SaveCache:  nil,
 		},
 	)
 
@@ -2586,7 +2473,7 @@ func TestDeepscanLogs_sanitizePlexValues(t *testing.T) {
 			EpisodeErr:   errors.New("boom"),
 		}
 		sched := New(Config{Enable: true}, &Deps{
-			Plex: plx, Cache: fakeapi.NewCache(), Sync: &fakeSyncer{},
+			Plex: plx, Seeded: new(recent.Keys), Sync: &fakeSyncer{},
 			UserClient: func(string) EpisodeReader { return plx },
 		})
 		sched.processRecentHistory(t.Context(), time.Now().Unix())
@@ -2601,7 +2488,7 @@ func TestDeepscanLogs_sanitizePlexValues(t *testing.T) {
 			failSections: map[string]bool{"1": true},
 		}
 		sched := New(Config{Enable: true}, &Deps{
-			Plex: plx, Cache: fakeapi.NewCache(), Sync: &fakeSyncer{},
+			Plex: plx, Seeded: new(recent.Keys), Sync: &fakeSyncer{},
 			UserClient: func(string) EpisodeReader { return plx.Plex },
 		})
 		sched.processRecentlyAdded(t.Context(), time.Now().Unix())
@@ -2613,7 +2500,7 @@ func TestDeepscanLogs_sanitizePlexValues(t *testing.T) {
 		rec := capture.Default(t)
 		plx := &fakeapi.Plex{EpisodeErr: errors.New("boom")}
 		sched := New(Config{Enable: true}, &Deps{
-			Plex: plx, Cache: fakeapi.NewCache(), Sync: &fakeSyncer{},
+			Plex: plx, Seeded: new(recent.Keys), Sync: &fakeSyncer{},
 			UserClient: func(string) EpisodeReader { return plx },
 		})
 		sched.processRecentlyAddedEpisode(t.Context(), &streams.Episode{RatingKey: hostile}, &itemFaults{})
@@ -2628,7 +2515,7 @@ func TestDeepScanMetricsMoveOnlyOnACompletePass(t *testing.T) {
 	m := obs.New("test")
 	newSched := func(plx plexReader) *Scheduler {
 		return New(Config{Enable: true}, &Deps{
-			Plex: plx, Cache: fakeapi.NewCache(), Stamp: testStamp(t),
+			Plex: plx, Seeded: new(recent.Keys), Stamp: testStamp(t),
 			UserClient: func(string) EpisodeReader { return nil }, Sync: &fakeSyncer{}, Metrics: m,
 		})
 	}
@@ -2649,5 +2536,28 @@ func TestDeepScanMetricsMoveOnlyOnACompletePass(t *testing.T) {
 	}
 	if got := metrictest.Value(t, m, "plex_language_sync_deep_scan_runs_total", "complete"); got != 1 {
 		t.Errorf("complete runs = %v, want 1", got)
+	}
+}
+
+// A pass whose store fails is not complete, so the next one covers its window.
+func TestDeepAnalysisCore_AFailingStoreLeavesThePassIncomplete(t *testing.T) {
+	t.Parallel()
+	ep := streams.Episode{RatingKey: "100", GrandparentRatingKey: "42"}
+	plx := &fakeapi.Plex{
+		HistoryItems: []plex.HistoryItem{{RatingKey: "100", AccountID: 1, Type: plex.TypeEpisode}},
+		EpisodeByKey: map[string]*streams.Episode{"100": &ep},
+	}
+	st := testStamp(t)
+	syncer := &fakeSyncer{err: errors.New("the disk is full")}
+	sched := New(Config{Enable: true}, &Deps{
+		Plex: plx, Seeded: new(recent.Keys), Stamp: st, Sync: syncer,
+		UserClient: func(string) EpisodeReader { return plx },
+	})
+	sched.deepAnalysisCore(t.Context())
+	if syncer.reconcileCalls.Load() != 1 {
+		t.Fatalf("Reconcile called %d times, want 1", syncer.reconcileCalls.Load())
+	}
+	if _, known := st.Last(); known {
+		t.Error("a pass with a failing store was recorded as complete")
 	}
 }

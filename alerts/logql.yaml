@@ -50,8 +50,8 @@ groups:
           summary: "plex-language-sync emitting repeated ERROR logs"
           description: >
             plex-language-sync logged 3 or more ERROR lines in 15m. The cause
-            is a bad setting, an unusable /config, a cache file that does not
-            load, or a WebSocket that will not reconnect. Read the lines.
+            is a bad setting, a store in /config that does not open or save, or a
+            WebSocket that will not reconnect. Read the lines.
       - alert: PlexLanguageSyncResolutionStalled
         expr: |
           sum by (container) (count_over_time(
@@ -67,17 +67,31 @@ groups:
             `sessions_unreadable`, check PLEX_TOKEN admin rights and the server.
             For `all_clients_absent`, session matching is failing. The alert
             holds 6h and does not track recovery.
+      - alert: PlexLanguageSyncBackupLate
+        expr: |
+          sum by (container) (count_over_time(
+            {container="plex-language-sync"} |= `msg=backup.failed` [3h]
+          )) >= 3
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "plex-language-sync has no backup of last night"
+          description: >
+            The nightly backup of what the app learned failed three times in
+            three hours. Read the `backup.failed` line. The disk of /config may
+            be full, or the container user may not write to /config/backups.
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: |
           sum by (container) (count_over_time(
-            {container="plex-language-sync"} |~ `cache save (on shutdown )?failed` [1h]
+            {container="plex-language-sync"} |~ `cache (save|read) failed` [1h]
           )) > 0
         for: 0m
         labels:
           severity: warning
         annotations:
-          summary: "plex-language-sync could not save its cache"
+          summary: "plex-language-sync could not save or read a choice"
           description: >
-            A save of the cache to /config failed in the last hour, so learned
-            profiles may be lost on the next restart. Give the container user
-            write access to /config.
+            A save to /config or a read from it failed in the last hour, so a
+            choice may be missing. Read the `cache save failed` or `cache read
+            failed` line. The disk may be full or failing.

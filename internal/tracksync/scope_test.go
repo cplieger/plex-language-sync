@@ -206,35 +206,14 @@ func TestScopeKeyString(t *testing.T) {
 	})
 }
 
-func TestCoversKey(t *testing.T) {
+func TestCoveringKeys(t *testing.T) {
 	t.Parallel()
 	ep := scopeEp(2, 1)
-	covers := coversKey(&ep)
-	for _, key := range []string{"1001/s2", "1001"} {
-		if !covers(key) {
-			t.Errorf("coversKey(S2E1)(%q) = false, want true", key)
-		}
-	}
-	for _, key := range []string{"1001/s1", "10011", "10011/s2", "1001/sx", "1001/s", ""} {
-		if covers(key) {
-			t.Errorf("coversKey(S2E1)(%q) = true, want false", key)
-		}
-	}
 	show, season := coveringKeys(&ep)
 	if want := (scopeKey{Show: "1001", Season: -1}); show != want {
 		t.Errorf("coveringKeys show = %+v, want %+v", show, want)
 	}
 	if want := (scopeKey{Show: "1001", Season: 2}); season != want {
 		t.Errorf("coveringKeys season = %+v, want %+v", season, want)
-	}
-}
-
-func TestKeysOfShow(t *testing.T) {
-	t.Parallel()
-	of := keysOfShow("1001")
-	for key, want := range map[string]bool{"1001": true, "1001/s2": true, "1001/s0": true, "10011": false, "10011/s2": false, "100": false, "": false} {
-		if got := of(key); got != want {
-			t.Errorf("keysOfShow(1001)(%q) = %v, want %v", key, got, want)
-		}
 	}
 }

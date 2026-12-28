@@ -62,7 +62,7 @@ func played(ep streams.Episode, selected ...int) *streams.Episode {
 // client, with a clock the test moves.
 type observeLib struct {
 	plx   *fakeapi.Plex
-	cache *fakeapi.Cache
+	cache *fakeapi.Memory
 	s     *Syncer
 	clock int64
 }
@@ -75,7 +75,7 @@ func newObserveLib(t *testing.T, cfg Config, eps ...streams.Episode) *observeLib
 			SeasonEpisodesByKey: map[string][]streams.Episode{},
 			EpisodeByKey:        map[string]*streams.Episode{},
 		},
-		cache: fakeapi.NewCache(),
+		cache: fakeapi.NewMemory(t),
 		clock: 1000,
 	}
 	for i := range eps {
@@ -335,11 +335,11 @@ func TestObserveCommentaryChoiceSkipsProfile(t *testing.T) {
 	}
 }
 
-// legacyIntent is a Japanese choice for show 1001 with no subtitle, as an
-// intent written before anchors existed.
-func legacyIntent(observedAt int64) *streams.Intent {
+// jpnIntent is a Japanese choice for show 1001 with no subtitle, picked on an
+// episode no test has.
+func jpnIntent(observedAt int64) *streams.Intent {
 	jpn := obsAud(0, "jpn", "")
-	return streams.NewIntent(streams.Pair{Audio: &jpn}, streams.Anchor{}, observedAt)
+	return streams.NewIntent(streams.Pair{Audio: &jpn}, streams.Anchor{RatingKey: "elsewhere"}, observedAt)
 }
 
 func TestObserveSeasonFallsBackToShowKey(t *testing.T) {
@@ -348,7 +348,7 @@ func TestObserveSeasonFallsBackToShowKey(t *testing.T) {
 	s2e1 := obsEp(2, 1, []streams.Stream{obsAud(9211, "jpn", ""), obsAud(9212, "eng", "")}, 9211)
 	s2e2 := obsEp(2, 2, []streams.Stream{obsAud(9221, "jpn", ""), obsAud(9222, "eng", "")}, 9221)
 	l := newObserveLib(t, Config{UpdateLevel: LevelSeason, UpdateStrategy: StrategyAll}, s1, s2e1, s2e2)
-	l.cache.RecordIntent("alice", obsShow, legacyIntent(500))
+	l.cache.RecordIntent("alice", obsShow, jpnIntent(500))
 
 	t.Run("an unchanged play is the show's choice", func(t *testing.T) {
 		l.play(t, s2e1, 9211)
@@ -427,7 +427,17 @@ func TestObserveSeasonLevelReadsAnchoredShowKey(t *testing.T) {
 	})
 }
 
-func TestIntentForNewestOfTwoKeys(t *testing.T) {
+// governing is alice's choice that governs ep.
+func (l *observeLib) governing(t *testing.T, ep *streams.Episode) (scopeKey, streams.Intent, bool) {
+	t.Helper()
+	choices, err := l.cache.Choices(t.Context(), "alice", obsShow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return governing(choices, ep)
+}
+
+func TestGoverningIsTheNewestOfTwoKeys(t *testing.T) {
 	t.Parallel()
 	s1 := obsEp(1, 1, nil)
 	s2 := obsEp(2, 1, nil)
@@ -447,11 +457,11 @@ func TestIntentForNewestOfTwoKeys(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			l := newObserveLib(t, allShow)
-			l.cache.RecordIntent("alice", obsShow, legacyIntent(tc.showAt))
-			l.cache.RecordIntent("alice", "1001/s2", legacyIntent(tc.seasonAt))
-			key, in, ok := l.s.intentFor("alice", tc.ep)
+			l.cache.RecordIntent("alice", obsShow, jpnIntent(tc.showAt))
+			l.cache.RecordIntent("alice", "1001/s2", jpnIntent(tc.seasonAt))
+			key, in, ok := l.governing(t, tc.ep)
 			if !ok || key.String() != tc.wantKey || in.ObservedAt != tc.wantObservedAt {
-				t.Errorf("intentFor = %q, %d, %v; want %q, %d, true", key, in.ObservedAt, ok, tc.wantKey, tc.wantObservedAt)
+				t.Errorf("governing = %q, %d, %v; want %q, %d, true", key, in.ObservedAt, ok, tc.wantKey, tc.wantObservedAt)
 			}
 		})
 	}
@@ -459,8 +469,8 @@ func TestIntentForNewestOfTwoKeys(t *testing.T) {
 	t.Run("no record", func(t *testing.T) {
 		t.Parallel()
 		l := newObserveLib(t, allShow)
-		if key, _, ok := l.s.intentFor("alice", &s2); ok {
-			t.Errorf("intentFor = %q, true; want no record", key)
+		if key, _, ok := l.governing(t, &s2); ok {
+			t.Errorf("governing = %q, true; want no record", key)
 		}
 	})
 }

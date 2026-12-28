@@ -32,10 +32,12 @@ type EpisodeReader interface {
 // be built. Nil means skip the history item for that user.
 type userClientFunc func(userID string) EpisodeReader
 
-// runLedger is the persistence the pass needs: the dedup gate that keeps a
-// recently-added episode from being processed twice.
+// runLedger keeps a recently added episode from being seeded twice: Mark is false
+// for a key that was marked lately.
 type runLedger interface {
-	CheckAndMark(key string) bool
+	Mark(key string) bool
+	// Forget lets an episode be seeded again after a failure.
+	Forget(key string)
 }
 
 // skipChecker is the ignore decision. Two methods: the library-only check for
@@ -50,7 +52,7 @@ type skipChecker interface {
 // not import internal/tracksync.
 type syncer interface {
 	Reconcile(ctx context.Context, userID string, episode *streams.Episode, trigger string) error
-	SeedEpisode(ctx context.Context, episode *streams.Episode, trigger string)
+	SeedEpisode(ctx context.Context, episode *streams.Episode, trigger string) error
 	SeedsNewEpisodes() bool
 }
 
@@ -63,8 +65,3 @@ type beater interface {
 type noBeat struct{}
 
 func (noBeat) Beat() {}
-
-// cacheSaver flushes the cache to disk at the end of a tick. Separate from
-// runLedger (which excludes file-system concerns), so the pass can trigger a
-// flush without the ledger's consumers knowing about the persistence path.
-type cacheSaver func() error

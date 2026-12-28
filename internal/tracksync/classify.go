@@ -98,10 +98,9 @@ func inherited(in *classifyInput, played, ref streams.Pair) (audio, subtitle boo
 	return audio, subtitle
 }
 
-// atAnchor reports a play of the episode the intent was observed on. A zero
-// anchor matches nothing, though an empty rating key would equal it.
+// atAnchor reports a play of the episode the intent was observed on.
 func atAnchor(in *classifyInput) bool {
-	return !in.Intent.Anchor.IsZero() && in.Played.RatingKey == in.Intent.Anchor.RatingKey
+	return in.HasIntent && in.Played.RatingKey == in.Intent.Anchor.RatingKey
 }
 
 // leavesSubtitle reports whether applying want leaves subtitle id subID

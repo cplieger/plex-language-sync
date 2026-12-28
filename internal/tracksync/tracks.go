@@ -16,12 +16,14 @@ package tracksync
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/langtag/v3"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 )
 
@@ -59,7 +61,7 @@ const (
 // use) and the Plex clients handled below are concurrency-safe (net/http
 // transport + method-local state).
 type Syncer struct {
-	cache      cacheStore
+	store      memory
 	users      userLookup
 	userClient userClientFunc
 	apply      *applier
@@ -68,11 +70,11 @@ type Syncer struct {
 
 // Deps carries New's collaborators. A struct rather than a positional list:
 // a transposition between collaborators with compatible method sets would
-// type-check, and the composition root wires them exactly once. Cache, Users
+// type-check, and the composition root wires them exactly once. Store, Users
 // and UserClient are required.
 type Deps struct {
-	// Cache persists learned profiles, recorded intents and applied records.
-	Cache cacheStore
+	// Store keeps what was learned on the Plex server.
+	Store memory
 	// Users enumerates the users to fan out to and names them for logs.
 	Users userLookup
 	// UserClient returns the per-user read and write client for a userID;
@@ -88,18 +90,18 @@ type Deps struct {
 func New(cfg Config, deps Deps) *Syncer {
 	return &Syncer{
 		cfg:        cfg,
-		cache:      deps.Cache,
+		store:      deps.Store,
 		users:      deps.Users,
 		userClient: deps.UserClient,
-		apply:      newApplier(deps.Cache, deps.Users, deps.Metrics),
+		apply:      newApplier(deps.Store, deps.Users, deps.Metrics),
 	}
 }
 
 // Observe classifies the user's play-time read of played against the
 // user's records. Only a Choice records anything: it learns the profile,
 // records the choice under the current level's key with played as the
-// anchor, and applies it to every episode that record governs. The only
-// error is ctx's, from the lock wait or the writes.
+// anchor, and applies it to every episode that record governs. An error is
+// ctx's, from the lock wait or the writes, or the store's.
 func (s *Syncer) Observe(ctx context.Context, userID string, played *streams.Episode, trigger string) error {
 	username := s.users.Name(userID)
 	if played.GrandparentRatingKey == "" {
@@ -112,8 +114,15 @@ func (s *Syncer) Observe(ctx context.Context, userID string, played *streams.Epi
 	}
 	defer unlock()
 
-	key, in, hasIntent := s.intentFor(userID, played)
-	rec, hasRec := s.cache.AppliedFor(userID, played.RatingKey)
+	choices, err := s.store.Choices(ctx, userID, played.GrandparentRatingKey)
+	if err != nil {
+		return err
+	}
+	key, in, hasIntent := governing(choices, played)
+	rec, hasRec, err := s.store.Applied(ctx, userID, played.RatingKey)
+	if err != nil {
+		return err
+	}
 	verdict, merged := classify(&classifyInput{
 		Played: played, Intent: in, Applied: rec, Floor: s.cfg.SubtitleFloor,
 		HasIntent: hasIntent, HasApplied: hasRec && rec.PartID == streams.FirstPartID(played),
@@ -133,18 +142,27 @@ func (s *Syncer) Observe(ctx context.Context, userID string, played *streams.Epi
 	if s.cfg.Ignore != nil && s.cfg.Ignore.ShouldSkipEpisode(ctx, played) {
 		return nil
 	}
-	s.learnProfileFromReference(userID, merged)
 	slog.Info("play event detected", "episode", played.ShortName(), "user", username,
 		"trigger", trigger, "verdict", verdict.String())
 
 	// ObservedAt is the plan's basis version and decides whether a show or a
 	// season record governs, so a new choice outranks every choice saved for
 	// the show, even one stamped ahead of the clock in the same second.
-	now := max(s.apply.now().Unix(),
-		s.cache.NewestObservedAt(userID, keysOfShow(played.GrandparentRatingKey))+1)
+	now := max(s.apply.now().Unix(), newestPick(choices)+1)
 	key = scopeKeyFor(s.cfg.UpdateLevel, played)
 	anchor := streams.AnchorOf(played, streams.Selected(played))
-	s.cache.RecordIntent(userID, key.String(), streams.NewIntent(merged, anchor, now))
+	picked := store.Choice{User: userID, Show: key.Show, Season: key.Season, Intent: *streams.NewIntent(merged, anchor, now)}
+	profile := s.profileOf(merged)
+	// Also when the app stops: the pick is seen once.
+	learned, err := s.store.SaveChoice(context.WithoutCancel(ctx), &picked, profile)
+	if err != nil {
+		return err
+	}
+	if learned {
+		slog.Info("language profile updated", "user", username,
+			"audio_lang", textsafe.SanitizeSingleLine(profile.Audio), "subtitle_lang", textsafe.SanitizeSingleLine(profile.Subtitle))
+	}
+	choices = append(slices.DeleteFunc(choices, func(c store.Choice) bool { return keyOf(&c) == key }), picked)
 
 	client := s.userClient(userID)
 	if client == nil {
@@ -152,7 +170,7 @@ func (s *Syncer) Observe(ctx context.Context, userID string, played *streams.Epi
 			"user_id", textsafe.SanitizeSingleLine(userID), "user", username)
 		return nil
 	}
-	targets, err := s.targets(ctx, client, userID, key, key, anchor, played)
+	targets, err := s.targets(ctx, client, choices, key, anchor, played)
 	if err != nil {
 		return listFailed(ctx, played, username, err)
 	}
@@ -166,45 +184,27 @@ func (s *Syncer) Observe(ctx context.Context, userID string, played *streams.Epi
 	return err
 }
 
-// intentFor returns the user's record that governs ep and the key it is
-// stored under: the newer of ep's show and season records, a tie to the
-// show's. A record's coverage comes from its key, never from UPDATE_LEVEL.
-func (s *Syncer) intentFor(userID string, ep *streams.Episode) (scopeKey, streams.Intent, bool) {
-	show, season := coveringKeys(ep)
-	showIn, showOK := s.cache.IntentFor(userID, show.String())
-	seasonIn, seasonOK := s.cache.IntentFor(userID, season.String())
-	switch {
-	case seasonOK && (!showOK || seasonIn.ObservedAt > showIn.ObservedAt):
-		return season, seasonIn, true
-	case showOK:
-		return show, showIn, true
-	default:
-		return scopeKey{}, streams.Intent{}, false
-	}
-}
-
-// targets lists, through the user's client, the episodes the user's record
-// under key with anchor writes: scopeOf cover, less the episodes another
-// record of the user governs. cover is key, or the season a legacy show
-// record covers (see Reconcile). ep is an episode of cover's season, whose
-// season list a season key reads.
-func (s *Syncer) targets(ctx context.Context, client PlexReadWriter, userID string,
-	key, cover scopeKey, anchor streams.Anchor, ep *streams.Episode,
+// targets lists, through the user's client, the episodes the choice under key
+// with anchor writes: scopeOf key, less the episodes another of the user's
+// choices for the show governs. ep is an episode of the season whose list a
+// season key reads.
+func (s *Syncer) targets(ctx context.Context, client PlexReadWriter, choices []store.Choice,
+	key scopeKey, anchor streams.Anchor, ep *streams.Episode,
 ) ([]streams.Episode, error) {
 	var list []streams.Episode
 	var err error
-	if cover.Season == showSeason {
-		list, err = client.ShowEpisodes(ctx, plex.RatingKey(cover.Show))
+	if key.Season == showSeason {
+		list, err = client.ShowEpisodes(ctx, plex.RatingKey(key.Show))
 	} else {
 		list, err = client.SeasonEpisodes(ctx, plex.RatingKey(ep.ParentRatingKey))
 	}
 	if err != nil {
 		return nil, err
 	}
-	scoped := scopeOf(cover, s.cfg.UpdateStrategy, anchor, list)
+	scoped := scopeOf(key, s.cfg.UpdateStrategy, anchor, list)
 	out := scoped[:0]
 	for i := range scoped {
-		if governing, _, ok := s.intentFor(userID, &scoped[i]); ok && governing == key {
+		if governs, _, ok := governing(choices, &scoped[i]); ok && governs == key {
 			out = append(out, scoped[i])
 		}
 	}
@@ -247,8 +247,8 @@ func logApplied(trigger, username string, ref *streams.Episode, choice streams.P
 // pick from the app's own write or Plex's default. A show with no record is
 // skipped, and the applier leaves alone each episode the user played since
 // the app's last decision there, ep included. The client comes from userID,
-// since Plex records a write against the requesting token's user. The only
-// error is ctx's.
+// since Plex records a write against the requesting token's user. An error is
+// ctx's or the store's.
 func (s *Syncer) Reconcile(ctx context.Context, userID string, ep *streams.Episode, trigger string) error {
 	username := s.users.Name(userID)
 	client := s.userClient(userID)
@@ -267,26 +267,21 @@ func (s *Syncer) Reconcile(ctx context.Context, userID string, ep *streams.Episo
 	}
 	defer unlock()
 
-	key, in, ok := s.intentFor(userID, ep)
+	choices, err := s.store.Choices(ctx, userID, ep.GrandparentRatingKey)
+	if err != nil {
+		return err
+	}
+	key, in, ok := governing(choices, ep)
 	if !ok {
 		slog.Debug("reconcile: no intent recorded for show, skipping", "episode", ep.ShortName(), "user", username)
 		return nil
 	}
-	// After the in-memory read, since the check costs a show-metadata fetch.
+	// After the store, since the check costs a show-metadata fetch.
 	if s.cfg.Ignore != nil && s.cfg.Ignore.ShouldSkipEpisode(ctx, ep) {
 		return nil
 	}
 	ref := in.RefStreams()
-	anchor, cover := in.Anchor, key
-	if anchor.IsZero() {
-		anchor = streams.AnchorOf(ep, ref)
-		// Older versions kept no anchor and stored every choice under the
-		// show key, applying it at UPDATE_LEVEL=season to one season only.
-		if key.Season == showSeason {
-			cover = scopeKeyFor(s.cfg.UpdateLevel, ep)
-		}
-	}
-	targets, err := s.targets(ctx, client, userID, key, cover, anchor, ep)
+	targets, err := s.targets(ctx, client, choices, key, in.Anchor, ep)
 	if err != nil {
 		return listFailed(ctx, ep, username, err)
 	}
@@ -346,22 +341,20 @@ func logAttrs(ep *streams.Episode, username, kind string, ref, matched *streams.
 	}
 }
 
-// learnProfileFromReference records the user's active audio→subtitle
-// pairing into the cache when language profiles are enabled and the
-// audio has a language code.
-func (s *Syncer) learnProfileFromReference(userID string, ref streams.Pair) {
+// profileOf is the audio language of a pick with the subtitle language the user
+// took to it, or nil when language profiles are off or the pick teaches none.
+func (s *Syncer) profileOf(ref streams.Pair) *streams.LanguageChoice {
 	if !s.cfg.LanguageProfiles || ref.Audio == nil || ref.Audio.LanguageCode == "" {
-		return
+		return nil
 	}
-	// Do not learn language profiles from commentary/descriptive tracks.
-	// These tracks have atypical subtitle pairings that should not be
-	// generalized to other shows.
+	// A commentary or an audio description goes with other subtitles than the
+	// same person takes elsewhere.
 	if streams.ContainsDescriptive(strings.ToLower(ref.Audio.TitleForMatch())) {
-		return
+		return nil
 	}
-	subLang := ""
+	choice := &streams.LanguageChoice{Audio: ref.Audio.LanguageCode}
 	if ref.Subtitle != nil {
-		subLang = ref.Subtitle.LanguageCode
+		choice.Subtitle = ref.Subtitle.LanguageCode
 	}
-	s.cache.LearnLanguageProfile(userID, streams.LanguageChoice{Audio: ref.Audio.LanguageCode, Subtitle: subLang})
+	return choice
 }

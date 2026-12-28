@@ -15,7 +15,7 @@ plex_language_sync_track_updates_total{kind="subtitle",result="set"} 4
 # HELP plex_language_sync_websocket_reconnects_total Reconnect attempts after the Plex WebSocket stream dropped or failed to connect.
 # TYPE plex_language_sync_websocket_reconnects_total counter
 plex_language_sync_websocket_reconnects_total 2
-# HELP plex_language_sync_cache_save_failures_total Failed saves of the cache to /config by the deep scan or at shutdown.
+# HELP plex_language_sync_cache_save_failures_total Failed saves and reads of what the app learned in /config.
 # TYPE plex_language_sync_cache_save_failures_total counter
 plex_language_sync_cache_save_failures_total 1
 # HELP plex_language_sync_build_info Always 1; the version label is the release this process runs.
@@ -46,3 +46,6 @@ plex_language_sync_token_refresh_last_success_timestamp_seconds 1800010800
 # HELP plex_language_sync_token_refresh_deadline_timestamp_seconds Unix time by which the next successful shared-user token refresh is due; 0 before the first refresh starts.
 # TYPE plex_language_sync_token_refresh_deadline_timestamp_seconds gauge
 plex_language_sync_token_refresh_deadline_timestamp_seconds 1800097200
+# HELP plex_language_sync_backup_late 1 while a nightly backup of /config is two hours late, else 0.
+# TYPE plex_language_sync_backup_late gauge
+plex_language_sync_backup_late 1

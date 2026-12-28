@@ -1,0 +1,32 @@
+# Troubleshooting
+
+This page lists what plex-language-sync says in its log when something needs you, and what to do. Read it when the container restarts, a scrape is refused or a user's shows are not followed. `docker logs plex-language-sync` shows the log.
+
+## The container restarts in a loop
+
+A fault that only you can repair stops the app at start, so the restart policy starts it again and again. The last ERROR line names it.
+
+- `required environment variable is missing or unreadable`. The `error` field names the setting, says what is wrong and ends with the fix, such as `point PLEX_TOKEN_FILE at a readable regular file`. When `.env` sets a variable the error calls missing, list it under the service's `environment:` in `compose.yaml` too. Then run `docker compose up -d`, or `docker compose up -d --force-recreate plex-language-sync` after changing only a secret file.
+- `cannot establish initial plex connection`. Plex refused the token, refused the request as too many (status 429) or answered with a server error that repeats, such as 501. It can also mean that the address redirects or leads to another server, or that an `https://` connection failed. Check `.env`. For a certificate of your own, set `PLEX_CA_CERT_PATH`, as [Connecting to Plex over https](configuration.md#connecting-to-plex-over-https) says.
+- `store.open.refused`. The app cannot use what it keeps in `/config`. The `error` field says why, and `fix` says what to do where there is more than one way. The usual cause is a folder of another user. Give it to the container user with `sudo chown -R 1000:1000 /opt/appdata/plex-language-sync`, with your `PUID` and `PGID` if you set them. [What is kept in `/config`](configuration.md#what-is-kept-in-config) covers a folder on a network share, a damaged file and how to take a backup back.
+- `cannot start the ops listener`. When the error says `cannot listen on METRICS_LISTEN_ADDR`, set it to a free port, such as `:9471`.
+- `invalid proxy setting`. The error names the variable whose value is refused and what is wrong, such as a missing `http://`, but not the value. When no single variable is at fault, it names every proxy variable you set. Write the proxy as `http://host:port` or `https://host:port`, with no path.
+- `the disk failed at the end of a save, starting again`. The disk did not confirm a save, so the app starts again and reads what is really there. When the line comes back, check the disk that holds `/config`.
+
+## The container runs, but something is missing
+
+- `plex still unreachable; retrying`. Use Plex's network address, not `localhost`, and check that Plex is running. The container stays healthy meanwhile.
+- `failed to refresh shared user tokens`. The container cannot reach plex.tv, so a user you shared the server with is not followed. Give it a network with internet access. The app asks again every 5 minutes, and meanwhile follows the server's owner and the users it already knows.
+- `cache save failed`. A choice could not be saved, for example on a full disk. The `error` field says why. The app goes on, and saves the next choice when it can.
+- `cache read failed`. The app cannot read what it learned, so it follows no choice until it can. The `error` field says why. Check the disk that holds `/config`, then stop the container and run `docker compose run --rm plex-language-sync store check`.
+- `backup.failed`. The nightly backup could not be made, for example on a full disk. The `error` field says why. The app goes on and tries again every hour.
+- A show did not follow your choice. [How plex-language-sync works](how-it-works.md) says which episodes a choice covers. `LOG_LEVEL=debug` logs why each event was skipped.
+
+## A scrape or a health probe is refused
+
+- The answer is `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` that was asked for. Add that name to `ALLOWED_HOSTS`.
+- The log shows `httpserver: dropped the ops host entries no Host can match` with `positions`. Those entries of `ALLOWED_HOSTS`, counted from 1, are not a bare name or IP address with an optional port. Write each without a scheme, path, prefix or wildcard, such as `plex-language-sync` for `http://plex-language-sync:9471`.
+
+## Others can read what the app knows
+
+`sqlitestore.folder.reach_wide` at start means that someone besides the container user can reach the app's folder, usually through an access list that `/config` passes on. The app goes on, since who may read its data is your call. The folder holds your users' viewing habits, so keep others out of `/config` unless you mean to share it.

@@ -31,7 +31,7 @@ func TestObserve_RecordsIntent(t *testing.T) {
 		ShowEpisodesByShow: map[string][]streams.Episode{"42": {listEp("2")}},
 		EpisodeByKey:       map[string]*streams.Episode{"2": targetNeedingAudioSwitch("2")},
 	}
-	c := fakeapi.NewCache()
+	c := fakeapi.NewMemory(t)
 	s := newSyncer(Config{UpdateLevel: LevelShow}, plx, c, &fakeUsers{})
 	ref := refWithSelectedAudio("jpn", "42", "7", 1, 1)
 
@@ -62,7 +62,7 @@ func TestObserve_IgnoredShowRecordsNoIntent(t *testing.T) {
 			"42": {Label: []streams.Label{{Tag: "SKIP"}}},
 		},
 	}
-	c := fakeapi.NewCache()
+	c := fakeapi.NewMemory(t)
 	policy := ignore.New(ignore.Config{Reader: plx, Labels: []string{"SKIP"}})
 	s := newSyncer(Config{UpdateLevel: LevelShow, Ignore: policy}, plx, c, &fakeUsers{})
 	ref := refWithSelectedAudio("jpn", "42", "7", 1, 1)
@@ -84,7 +84,7 @@ func TestObserve_CommentaryAudioStillRecordsIntent(t *testing.T) {
 	plx := &fakeapi.Plex{
 		ShowEpisodesByShow: map[string][]streams.Episode{"42": {}},
 	}
-	c := fakeapi.NewCache()
+	c := fakeapi.NewMemory(t)
 	s := newSyncer(Config{UpdateLevel: LevelShow, LanguageProfiles: true}, plx, c, &fakeUsers{})
 	ref := &streams.Episode{
 		RatingKey:            "1",
@@ -119,7 +119,7 @@ func TestObserve_CommentaryAudioStillRecordsIntent(t *testing.T) {
 
 // seedIntent records a jpn-audio/no-subtitle intent for (user 1, show 42)
 // observed at the given timestamp.
-func seedIntent(c *fakeapi.Cache, observedAt int64) {
+func seedIntent(c *fakeapi.Memory, observedAt int64) {
 	c.RecordIntent("1", "42", streams.NewIntent(streams.Pair{Audio: &streams.Stream{LanguageCode: "jpn"}, Subtitle: nil}, streams.Anchor{}, observedAt))
 }
 
@@ -153,7 +153,7 @@ func TestReconcileAppliesRecordedIntentNotCurrentSelection(t *testing.T) {
 		ShowEpisodesByShow: map[string][]streams.Episode{"42": {listEp("2")}},
 		EpisodeByKey:       map[string]*streams.Episode{"2": targetNeedingAudioSwitch("2")},
 	}
-	c := fakeapi.NewCache()
+	c := fakeapi.NewMemory(t)
 	seedIntent(c, 1000)
 	s := newSyncer(Config{UpdateLevel: LevelShow}, plx, c, &fakeUsers{})
 
@@ -176,7 +176,7 @@ func TestReconcileNoIntentSkips(t *testing.T) {
 	plx := &fakeapi.Plex{
 		ShowEpisodesByShow: map[string][]streams.Episode{"42": {listEp("2")}},
 	}
-	s := newSyncer(Config{UpdateLevel: LevelShow}, plx, fakeapi.NewCache(), &fakeUsers{})
+	s := newSyncer(Config{UpdateLevel: LevelShow}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 
 	reconcileOK(t, s, replayedEpisode())
 
@@ -191,7 +191,7 @@ func TestReconcileIgnoredShowSkips(t *testing.T) {
 		ShowMetadataByKey:  map[string]*plex.Show{"42": {Label: []streams.Label{{Tag: "SKIP"}}}},
 		ShowEpisodesByShow: map[string][]streams.Episode{"42": {listEp("2")}},
 	}
-	c := fakeapi.NewCache()
+	c := fakeapi.NewMemory(t)
 	seedIntent(c, 1000)
 	policy := ignore.New(ignore.Config{Reader: plx, Labels: []string{"SKIP"}})
 	s := newSyncer(Config{UpdateLevel: LevelShow, Ignore: policy}, plx, c, &fakeUsers{})
@@ -207,7 +207,7 @@ func TestReconcileLockCancelled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e1 := obsEp(1, 1, []streams.Stream{obsAud(9101, "jpn", ""), obsAud(9102, "eng", "")}, 9102)
 		l := newObserveLib(t, allShow, e1)
-		l.cache.RecordIntent("alice", obsShow, legacyIntent(500))
+		l.cache.RecordIntent("alice", obsShow, jpnIntent(500))
 		unlock, err := l.s.apply.lock(t.Context(), "alice", obsShow)
 		if err != nil {
 			t.Fatalf("lock = %v", err)
@@ -291,7 +291,7 @@ func (l *observeLib) audioWritesTo(from int) map[int]int {
 	return out
 }
 
-func recordFor(c *fakeapi.Cache, key, lang string, anchor streams.Anchor, at int64) {
+func recordFor(c *fakeapi.Memory, key, lang string, anchor streams.Anchor, at int64) {
 	audio := obsAud(0, lang, "")
 	c.RecordIntent("alice", key, streams.NewIntent(streams.Pair{Audio: &audio}, anchor, at))
 }
@@ -439,7 +439,6 @@ func TestReconcileListFollowsKey(t *testing.T) {
 	}{
 		{"a season record at show level reads its season", LevelShow, "1001/s2", anchored, 0, 1},
 		{"a show record at season level reads the show", LevelSeason, obsShow, anchored, 1, 0},
-		{"an unanchored show record at season level reads its season", LevelSeason, obsShow, streams.Anchor{}, 0, 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -509,36 +508,6 @@ func TestReconcileNextFromAnchor(t *testing.T) {
 	}
 	if got := l.audioWritesTo(0); !maps.Equal(got, want) {
 		t.Errorf("writes = %v, want every episode after the anchor E2 %v", got, want)
-	}
-}
-
-func TestReconcileLegacyIntentScopesFromItem(t *testing.T) {
-	t.Parallel()
-	e1, e3, e4 := triAudio(1, 1), triAudio(1, 3), triAudio(1, 4)
-	tests := []struct {
-		name     string
-		strategy string
-		want     []*streams.Episode
-	}{
-		{"next keeps the episodes after the replayed one", StrategyNext, []*streams.Episode{&e4}},
-		{"all keeps every episode", StrategyAll, []*streams.Episode{&e1, &e3, &e4}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			l := newObserveLib(t, Config{UpdateLevel: LevelShow, UpdateStrategy: tc.strategy}, e1, e3, e4)
-			l.cache.RecordIntent("alice", obsShow, legacyIntent(1000))
-
-			l.reconcile(t, e3)
-
-			want := map[int]int{}
-			for _, ep := range tc.want {
-				want[partOf(ep)] = audioOf(ep, "jpn")
-			}
-			if got := l.audioWritesTo(0); !maps.Equal(got, want) {
-				t.Errorf("writes = %v, want %v", got, want)
-			}
-		})
 	}
 }
 

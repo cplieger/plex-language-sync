@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,18 +14,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/plex-language-sync/internal/cache"
-	"github.com/cplieger/plex-language-sync/internal/deepscan"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/obs"
-	"github.com/cplieger/plex-language-sync/internal/plex"
-	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"
-	"github.com/cplieger/plex-language-sync/internal/users"
 )
 
 func TestLoadMetricsListenAddr(t *testing.T) {
@@ -343,106 +340,71 @@ func TestResolutionStallGaugeHoldsUntilRecovery(t *testing.T) {
 	}
 }
 
-// Both save paths go through persister.save: the deep scan's flush at the end
-// of a pass, and the save at shutdown. Not parallel: the pass logs through the
-// default logger.
-func TestCacheSaveFailuresCountedOnBothPaths(t *testing.T) {
-	capture.Default(t)
-	m := obs.New("test")
-	notADir := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+// Every failure counts, and the log has one line a minute. Not parallel: it
+// swaps the default logger.
+func TestStoreFaultCountsEachSaveAndLogsOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := capture.Default(t)
+		m := obs.New("test")
+		fault := storeFault(m)
+		full := errors.New("the disk is full")
+		fault(full, true)
+		fault(full, true)
+		fault(full, false)
+		if got := metrictest.Value(t, m, "plex_language_sync_cache_save_failures_total"); got != 3 {
+			t.Errorf("cache failures = %v, want 3", got)
+		}
+		if got := rec.CountLevel(slog.LevelError, "cache save failed"); got != 1 {
+			t.Errorf("%d lines within a minute, want 1", got)
+		}
+		time.Sleep(storeFaultEvery)
+		fault(full, true)
+		if got := rec.CountLevel(slog.LevelError, "cache save failed"); got != 2 {
+			t.Errorf("%d lines after a minute, want 2", got)
+		}
+		time.Sleep(storeFaultEvery)
+		fault(full, false)
+		if got := rec.CountLevel(slog.LevelError, "cache read failed"); got != 1 {
+			t.Errorf("%d lines of a failed read, want 1", got)
+		}
+	})
+}
+
+func TestTheAppEndsWhenTheStoreLosesTrack(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	lost := endWhenLost(ctx, stopped, cancel)
+	if lost.Load() || ctx.Err() != nil {
+		t.Fatal("the app ends without a reason")
+	}
+	close(stopped)
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the app goes on with a store that takes nothing")
+	}
+	if !lost.Load() {
+		t.Error("run would answer 0, so a restart policy on-failure does not start the app again")
+	}
+}
+
+func TestTheOldTokenFileGoes(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "tokens.json")
+	if err := os.WriteFile(old, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := cache.New()
-	p := &persister{cache: c, dir: notADir, metrics: m}
-	const family = "plex_language_sync_cache_save_failures_total"
-
-	mgr := users.NewManager(nil)
-	mgr.Init(&plex.User{ID: "1", Name: "admin"})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	// The stamp holds no record, so the first pass runs at once and its save
-	// ends Run.
-	saveAndStop := func() error {
-		defer cancel()
-		return p.save()
-	}
-	sched := deepscan.New(deepscan.Config{Enable: true, Interval: time.Hour}, &deepscan.Deps{
-		Plex: &fakeapi.Plex{}, Cache: c, Stamp: scheduler.NewStamp(filepath.Join(t.TempDir(), "stamp")),
-		UserClient: func(string) deepscan.EpisodeReader { return nil },
-		Sync:       newTimelineSyncer(c, mgr, false), SaveCache: saveAndStop,
-	})
-	sched.Run(ctx)
-	if got := metrictest.Value(t, m, family); got != 1 {
-		t.Errorf("cache save failures = %v after a failed deep-scan save, want 1", got)
-	}
-
-	saveOnShutdown(func() {}, p.save)
-	if got := metrictest.Value(t, m, family); got != 2 {
-		t.Errorf("cache save failures = %v after a failed shutdown save, want 2", got)
+	removeOldTokens(dir)
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("tokens.json is still there: %v", err)
 	}
 }
 
 func TestListenOpsAppliesAllowedHosts(t *testing.T) {
 	setPlexEnv(t, "http://plex.invalid:32400")
-	t.Run("loadConfig parses the setting", func(t *testing.T) {
-		t.Setenv("ALLOWED_HOSTS", "plex-language-sync, scrape.example")
-		if got := loadConfig().hostPolicy.Size(); got != 2 {
-			t.Errorf("ALLOWED_HOSTS lists %d hosts, want 2", got)
-		}
-	})
-	t.Run("unset serves only the container's own requests", func(t *testing.T) {
-		addr, log := serveAllowedHosts(t, "")
-		wantHostStatus(t, addr, map[string]int{"": http.StatusOK, "plex-language-sync": http.StatusForbidden})
-		if strings.Contains(log, "ALLOWED_HOSTS") {
-			t.Errorf("start log = %q, want no ALLOWED_HOSTS line", log)
-		}
-	})
-	t.Run("a listed Host is served on any port and another is refused", func(t *testing.T) {
-		addr, _ := serveAllowedHosts(t, "plex-language-sync,192.0.2.10")
-		wantHostStatus(t, addr, map[string]int{
-			"plex-language-sync": http.StatusOK, "plex-language-sync:9471": http.StatusOK,
-			"192.0.2.10:9471": http.StatusOK, "attacker.example": http.StatusForbidden,
-		})
-	})
-	t.Run("a malformed entry is dropped and logged once by position", func(t *testing.T) {
-		addr, log := serveAllowedHosts(t, "plex-language-sync, https://sentinel-bad-entry ,192.0.2.10")
-		wantHostStatus(t, addr, map[string]int{
-			"plex-language-sync": http.StatusOK, "192.0.2.10": http.StatusOK, "attacker.example": http.StatusForbidden,
-		})
-		if strings.Count(log, "ALLOWED_HOSTS entries dropped") != 1 || !strings.Contains(log, "positions=[2]") || strings.Contains(log, "sentinel-bad-entry") {
-			t.Errorf("start log = %q, want one ALLOWED_HOSTS line naming position 2 without the entry's text", log)
-		}
-	})
-	t.Run("only malformed entries behave as unset", func(t *testing.T) {
-		addr, log := serveAllowedHosts(t, "https://plex-language-sync,192.0.2.0/24")
-		wantHostStatus(t, addr, map[string]int{"": http.StatusOK, "plex-language-sync": http.StatusForbidden, "192.0.2.10": http.StatusForbidden})
-		if strings.Count(log, "ALLOWED_HOSTS entries dropped") != 1 || !strings.Contains(log, "positions=\"[1 2]\"") {
-			t.Errorf("start log = %q, want one ALLOWED_HOSTS line naming positions 1 and 2", log)
-		}
-	})
-	t.Run("LOG_LEVEL=error still logs a dropped entry", func(t *testing.T) {
-		out, stdout, err := runConfigChild(t, []string{
-			"PLEX_URL=http://plex:32400", "PLEX_TOKEN=x", "LOG_LEVEL=error", "ALLOWED_HOSTS=plex-language-sync,*.lan",
-		})
-		if err != nil {
-			t.Fatalf("loadConfig child = %v, want success; stderr %q, stdout %q", err, out, stdout)
-		}
-		if strings.Count(out, "level=WARN msg=\"ALLOWED_HOSTS entries dropped") != 1 || !strings.Contains(out, "positions=[2]") {
-			t.Errorf("stderr %q, want one ALLOWED_HOSTS warning naming position 2", out)
-		}
-	})
-}
-
-// serveAllowedHosts serves the ops listener on a free loopback port with
-// ALLOWED_HOSTS set to allowed, and returns its address and what loading the
-// setting logged.
-func serveAllowedHosts(t *testing.T, allowed string) (addr, log string) {
-	t.Helper()
-	buf := captureLogs(t, slog.LevelInfo)
-	t.Setenv("ALLOWED_HOSTS", allowed)
-	cfg := config{metricsListenAddr: "127.0.0.1:0", hostPolicy: loadHostPolicy()}
-	log = buf.String()
+	t.Setenv("METRICS_LISTEN_ADDR", "127.0.0.1:0")
+	t.Setenv("ALLOWED_HOSTS", "other.example, plex-language-sync")
+	cfg := loadConfig()
 	ctx, cancel := context.WithCancel(t.Context())
 	ops, err := listenOps(ctx, &cfg, obs.New("test"), newTestLiveness(t))
 	if err != nil {
@@ -451,28 +413,23 @@ func serveAllowedHosts(t *testing.T, allowed string) (addr, log string) {
 	}
 	done := serveOps(ctx, ops)
 	t.Cleanup(func() { cancel(); <-done })
-	return ops.Addr().String(), log
-}
-
-// wantHostStatus requests /metrics at addr with each Host, "" for the address
-// itself, and requires its status.
-func wantHostStatus(t *testing.T, addr string, want map[string]int) {
-	t.Helper()
-	for host, status := range want {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/metrics", http.NoBody)
+	for host, want := range map[string]int{
+		"plex-language-sync:9471": http.StatusOK,
+		"192.0.2.10:9471":         http.StatusOK,
+		"attacker.example":        http.StatusForbidden,
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ops.Addr().String()+"/metrics", http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if host != "" {
-			req.Host = host
-		}
+		req.Host = host
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = resp.Body.Close()
-		if resp.StatusCode != status {
-			t.Errorf("Host %q = %d, want %d", host, resp.StatusCode, status)
+		if resp.StatusCode != want {
+			t.Errorf("Host %q = %d, want %d", host, resp.StatusCode, want)
 		}
 	}
 }

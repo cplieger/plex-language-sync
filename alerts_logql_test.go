@@ -19,10 +19,13 @@ import (
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/plex-language-sync/internal/cache"
+	"github.com/cplieger/go/sqlitestore"
+	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/plex-language-sync/internal/deepscan"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plex-language-sync/internal/recent"
+	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/plexclient"
 	"github.com/cplieger/plex-language-sync/internal/users"
@@ -33,14 +36,13 @@ import (
 // parallel: it swaps the process-global default logger.
 func TestLogQLRules(t *testing.T) {
 	lines := renderLines(t, func() {
-		c := cache.New()
 		mgr := users.NewManager(nil)
 		mgr.Init(&plex.User{ID: "1", Name: "admin"})
-		runCompleteDeepScan(t, c, mgr, failingSave(t))
+		runCompleteDeepScan(t, mgr)
 		mgr.InitialRefresh(t.Context(), sharedUsersTV(t, false), "machine-id")
 		stallResolution()
-		saveOnShutdown(func() {}, failingSave(t))
-		logCacheRefusal(&cache.FileError{Name: "state.json", Err: errors.New("not a JSON object")})
+		storeFault(nil)(errors.New("the disk is full"), true)
+		failBackup(t)
 	})
 	for _, line := range lines {
 		if alertrules.Matches(t, "alerts/logql.yaml", "PlexLanguageSyncErrorLog", line) && !strings.Contains(line, "level=ERROR") {
@@ -61,26 +63,13 @@ func TestLogQLRules(t *testing.T) {
 			"PlexLanguageSyncErrorLog":            "",
 			"PlexLanguageSyncResolutionStalled":   "",
 			"PlexLanguageSyncCacheSaveFailed":     "",
+			"PlexLanguageSyncBackupLate":          "",
 		},
 	})
 }
 
-// The start's refusal of a cache file is one ERROR line the ErrorLog rule
-// selects. Not parallel: it swaps the process-global default logger.
-func TestErrorLogRuleSelectsTheCacheRefusal(t *testing.T) {
-	lines := renderLines(t, func() {
-		logCacheRefusal(&cache.FileError{Name: "state.json", Err: errors.New("not a JSON object")})
-	})
-	if len(lines) != 1 || !strings.Contains(lines[0], "cache.file.refused") {
-		t.Fatalf("the refusal wrote %q, want one cache.file.refused line", lines)
-	}
-	if !alertrules.Matches(t, "alerts/logql.yaml", "PlexLanguageSyncErrorLog", lines[0]) {
-		t.Errorf("PlexLanguageSyncErrorLog does not select the cache refusal: %s", lines[0])
-	}
-}
-
-// Each save path's failure line fires PlexLanguageSyncCacheSaveFailed, and a
-// save that succeeds or another failure writes none. Not parallel: it swaps
+// The lines of a failed save and a failed read fire
+// PlexLanguageSyncCacheSaveFailed, and nothing else does. Not parallel: it swaps
 // the process-global default logger.
 func TestCacheSaveFailedRuleMatchesEveryFailedSave(t *testing.T) {
 	for _, tt := range []struct {
@@ -89,15 +78,11 @@ func TestCacheSaveFailedRuleMatchesEveryFailedSave(t *testing.T) {
 		logs string
 		want int
 	}{
-		{name: "deep scan save fails", want: 1, run: func(t *testing.T) {
-			c := cache.New()
-			runCompleteDeepScan(t, c, users.NewManager(nil), failingSave(t))
+		{name: "a save fails", want: 1, run: func(*testing.T) { storeFault(nil)(errors.New("full"), true) }},
+		{name: "a read fails", want: 1, run: func(*testing.T) { storeFault(nil)(errors.New("full"), false) }},
+		{name: "a deep scan ends well", want: 0, logs: "deep analysis completed", run: func(t *testing.T) {
+			runCompleteDeepScan(t, users.NewManager(nil))
 		}},
-		{name: "deep scan save succeeds", want: 0, run: func(t *testing.T) {
-			c := cache.New()
-			runCompleteDeepScan(t, c, users.NewManager(nil), (&persister{cache: c, dir: t.TempDir()}).save)
-		}},
-		{name: "shutdown save fails", want: 1, run: func(t *testing.T) { saveOnShutdown(func() {}, failingSave(t)) }},
 		{name: "token refresh fails", logs: "failed to refresh shared user tokens", run: func(t *testing.T) {
 			mgr := users.NewManager(nil)
 			mgr.Init(&plex.User{ID: "1", Name: "admin"})
@@ -133,22 +118,47 @@ func renderLines(t *testing.T, run func()) []string {
 	return strings.Split(strings.TrimSpace(buf.String()), "\n")
 }
 
-// runCompleteDeepScan runs one deep scan over an empty library that ends
-// with save; the stamp holds no record, so the pass starts at once.
-func runCompleteDeepScan(t *testing.T, c *cache.Cache, mgr *users.Manager, save func() error) {
+// failBackup runs a nightly backup with a file where its folder goes.
+func failBackup(t *testing.T) {
+	t.Helper()
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "backups"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backups, err := backup.New(store.Backups(folder, "test", func() *sqlitestore.Set { return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backups.Run(t.Context(), backup.Nightly, ""); err == nil {
+		t.Error("the backup did not fail")
+	}
+}
+
+// runCompleteDeepScan runs one deep scan over an empty library; the stamp holds
+// no record, so the pass starts at once.
+func runCompleteDeepScan(t *testing.T, mgr *users.Manager) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	saved := false
 	sched := deepscan.New(deepscan.Config{Enable: true, Interval: time.Hour}, &deepscan.Deps{
-		Plex: &fakeapi.Plex{}, Cache: c, Stamp: scheduler.NewStamp(filepath.Join(t.TempDir(), "stamp")),
+		Plex: &fakeapi.Plex{}, Seeded: new(recent.Keys), Stamp: scheduler.NewStamp(filepath.Join(t.TempDir(), "stamp")),
 		UserClient: func(string) deepscan.EpisodeReader { return nil },
-		Sync:       newTimelineSyncer(c, mgr, false),
-		SaveCache:  func() error { saved = true; cancel(); return save() },
+		Sync:       newTimelineSyncer(nil, mgr, false),
+		Liveness:   &endAfterPass{end: cancel},
 	})
 	sched.Run(ctx)
-	if !saved {
-		t.Fatal("the deep scan pass did not reach its cache save")
+}
+
+// endAfterPass ends the scan with its third beat: Run beats once, and each pass
+// when it starts and when it ends.
+type endAfterPass struct {
+	end   func()
+	beats int
+}
+
+func (e *endAfterPass) Beat() {
+	if e.beats++; e.beats == 3 {
+		e.end()
 	}
 }
 
@@ -175,18 +185,4 @@ func stallResolution() {
 	for range resolveStallThreshold {
 		adapter.skipUnattributedPlayEvent(ev, errSessionsUnreadable)
 	}
-}
-
-// failingSave is the app's save into a cache directory that is a file.
-func failingSave(t *testing.T) func() error {
-	return (&persister{cache: cache.New(), dir: fileAsDir(t)}).save
-}
-
-func fileAsDir(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }

@@ -74,7 +74,7 @@ type liveness struct {
 	read    atomic.Pointer[time.Time]
 	serving atomic.Bool
 	seen    atomic.Bool
-	// opened is /readyz's verdict: the cache in cacheDir is open and no drain
+	// opened is /readyz's verdict: the store in dataDir is open and no drain
 	// has begun. Plex never sets it, so an unreachable Plex never clears it.
 	opened atomic.Bool
 }

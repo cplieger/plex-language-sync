@@ -21,7 +21,6 @@ import (
 
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/textsafe"
-	"github.com/cplieger/plex-language-sync/internal/cache"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/streams"
@@ -79,20 +78,22 @@ type Config struct {
 // runner goroutine that loses the dedup race logs one WARN,
 // "scheduler: deep analysis already in progress, skipping".
 type Scheduler struct {
-	plex  plexReader
-	cache runLedger
-	sync  syncer
-	stamp *scheduler.Stamp
-	dedup singleflight.Group
+	plex   plexReader
+	seeded runLedger
+	sync   syncer
+	stamp  *scheduler.Stamp
+	dedup  singleflight.Group
 	// loggedUnknownUsers holds the userIDs whose missing per-user client was
 	// already logged, once per process.
 	loggedUnknownUsers sync.Map
 	userClient         userClientFunc
 	usersKnown         func() bool
-	saveCache          cacheSaver
-	live               beater
-	metrics            *obs.Metrics
-	cfg                Config
+	// broken means that an item of the running pass was not handled because the
+	// store failed.
+	broken  atomic.Bool
+	live    beater
+	metrics *obs.Metrics
+	cfg     Config
 	// workers bounds in-flight per-item work during a deep-analysis
 	// pass; zero (the default) means deepAnalysisConcurrency. Exists as
 	// a test seam: a serial (workers=1) run lets the breaker's
@@ -120,8 +121,8 @@ func (s *Scheduler) workerCount() int {
 type Deps struct {
 	// Plex reads history and library metadata for the sweep.
 	Plex plexReader
-	// Cache holds the dedup keys that keep an added episode from being seeded twice.
-	Cache runLedger
+	// Seeded remembers the added episodes that were seeded lately.
+	Seeded runLedger
 	// Stamp is the persisted record of the last complete pass, the only kind
 	// written: it times the first pass and anchors the replay look-back window.
 	Stamp *scheduler.Stamp
@@ -133,9 +134,6 @@ type Deps struct {
 	UsersKnown func() bool
 	// Sync replays recorded choices and seeds added episodes.
 	Sync syncer
-	// SaveCache flushes the cache to disk. May be nil in tests that do not
-	// exercise the disk-flush path.
-	SaveCache cacheSaver
 	// Metrics records each pass; nil records nothing.
 	Metrics *obs.Metrics
 	// Liveness is beaten when Run starts and as each pass starts and ends;
@@ -148,12 +146,11 @@ func New(cfg Config, deps *Deps) *Scheduler {
 	s := &Scheduler{
 		cfg:        cfg,
 		plex:       deps.Plex,
-		cache:      deps.Cache,
+		seeded:     deps.Seeded,
 		stamp:      deps.Stamp,
 		userClient: deps.UserClient,
 		usersKnown: deps.UsersKnown,
 		sync:       deps.Sync,
-		saveCache:  deps.SaveCache,
 		live:       deps.Liveness,
 		metrics:    deps.Metrics,
 	}
@@ -223,6 +220,7 @@ func (s *Scheduler) deepAnalysis(ctx context.Context) {
 func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 	s.live.Beat()
 	complete := false
+	s.broken.Store(false)
 	defer func() {
 		// Record the run ONLY when this pass fully covered its look-back
 		// window. The sweeps run newest-first, so any early exit (cancel,
@@ -235,11 +233,6 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 		if complete {
 			if err := s.stamp.Record(true); err != nil {
 				slog.Warn("last-run stamp write failed", "error", err)
-			}
-		}
-		if s.saveCache != nil {
-			if err := s.saveCache(); err != nil {
-				slog.Warn("cache save failed", "error", err)
 			}
 		}
 		s.live.Beat()
@@ -267,7 +260,7 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 	usersKnown := s.usersKnown()
 	histComplete, unknownUsers := s.processRecentHistory(ctx, sinceUnix)
 	addedComplete := s.processRecentlyAdded(ctx, sinceUnix)
-	complete = usersKnown && histComplete && addedComplete && ctx.Err() == nil
+	complete = usersKnown && histComplete && addedComplete && !s.broken.Load() && ctx.Err() == nil
 	s.metrics.DeepScanFinished(complete, time.Now())
 
 	slog.Info("deep analysis completed",
@@ -463,9 +456,8 @@ func (s *Scheduler) processHistoryItem(
 		return
 	}
 	consecutiveErrors.Store(0)
-	// Reconcile fails only when ctx ends, which the pass already reports as
-	// incomplete.
 	if err := s.sync.Reconcile(ctx, userID, ep, "scheduler"); err != nil {
+		s.broken.Store(true)
 		slog.Debug("scheduler: history replay stopped", "user", userID, "error", err)
 	}
 }
@@ -614,15 +606,17 @@ func (s *Scheduler) processRecentlyAddedEpisode(ctx context.Context, ep *streams
 	}
 
 	// Marked only after the fetch and the ignore check, so a failed fetch is
-	// retried on the next pass; CheckAndMark lets one worker through.
-	cacheKey := cache.KeyPrefixScheduler + ep.RatingKey
-	if !s.cache.CheckAndMark(cacheKey) {
+	// retried on the next pass; Mark lets one worker through.
+	if !s.seeded.Mark(ep.RatingKey) {
 		return true
 	}
 
 	slog.Info("scheduler: processing recently added episode",
 		"episode", ep.ShortName())
 
-	s.sync.SeedEpisode(ctx, full, "scheduler")
+	if err := s.sync.SeedEpisode(ctx, full, "scheduler"); err != nil {
+		s.broken.Store(true)
+		s.seeded.Forget(ep.RatingKey)
+	}
 	return true
 }
