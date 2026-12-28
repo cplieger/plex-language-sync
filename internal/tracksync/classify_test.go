@@ -31,7 +31,7 @@ func on(s streams.Stream) streams.Stream {
 
 func playedEp(key string, index int, list ...streams.Stream) *streams.Episode {
 	ep := pickEp(list...)
-	ep.RatingKey, ep.ParentIndex, ep.Index = key, 1, streams.FlexInt(index)
+	ep.RatingKey, ep.ParentIndex, ep.Index = key, 1, plexapi.FlexInt(index)
 	return ep
 }
 
