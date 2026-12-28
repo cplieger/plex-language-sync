@@ -153,8 +153,11 @@ func TestNewClient_RefusedTokenNamesItsSetting(t *testing.T) {
 			logged := captureSlog(t, func() {
 				_, err = NewClient(Options{ServerURL: "http://plex:32400", Token: masked.NewSecret(token)})
 			})
-			if err == nil || !strings.Contains(err.Error(), "PLEX_TOKEN") || errors.Is(err, errInvalidServerURL) {
-				t.Fatalf("NewClient error = %v, want one that names PLEX_TOKEN alone", err)
+			if err == nil || errors.Is(err, errInvalidServerURL) {
+				t.Fatalf("NewClient error = %v, want one about the token", err)
+			}
+			if msg := err.Error(); !strings.HasPrefix(msg, "invalid PLEX_TOKEN: ") || !strings.Contains(msg, "it is empty, or it holds a space") {
+				t.Errorf("NewClient error = %q, want PLEX_TOKEN and the reason", msg)
 			}
 			if all := err.Error() + logged; strings.Contains(all, "sentinel") {
 				t.Errorf("error and log %q carry the token", all)
