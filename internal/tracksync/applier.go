@@ -85,8 +85,8 @@ func (a *applier) lock(ctx context.Context, userID, show string) (unlock func(),
 // what it left on each part, and returns how many episodes it changed. The
 // caller holds the user's show lock. A failed read or write is logged and
 // leaves no record of the plan, so a later pass retries it. An error is ctx's,
-// returned between targets or for a request the context ended, or the store's:
-// without its records no episode is safe to write.
+// returned between targets or for a request the context ended, or the store's
+// for a failed read: without its records no episode is safe to write.
 func (a *applier) applyLocked(ctx context.Context, client PlexReadWriter, userID string, p *plan) (written int, err error) {
 	run := applyRun{applier: a, client: client, p: p, userID: userID, username: a.users.Name(userID)}
 	for i := range p.targets {
@@ -158,10 +158,9 @@ func (r *applyRun) write(ctx context.Context, ep *streams.Episode, part int) (bo
 	}
 	got.At = r.now().Unix()
 	// Also when the app stops: without this record the next play reads the app's
-	// own write as the user's pick.
-	if saveErr := r.store.SaveApplied(context.WithoutCancel(ctx), r.userID, ep.RatingKey, &got); saveErr != nil {
-		return true, saveErr
-	}
+	// own write as the user's pick. What cannot be saved the store keeps in
+	// memory and tells, so the rest of the show goes on.
+	_ = r.store.SaveApplied(context.WithoutCancel(ctx), r.userID, ep.RatingKey, &got)
 	if err != nil {
 		return true, r.failed(ctx, msg, ep, err)
 	}

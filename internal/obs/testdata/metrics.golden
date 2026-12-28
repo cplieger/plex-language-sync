@@ -15,7 +15,7 @@ plex_language_sync_track_updates_total{kind="subtitle",result="set"} 4
 # HELP plex_language_sync_websocket_reconnects_total Reconnect attempts after the Plex WebSocket stream dropped or failed to connect.
 # TYPE plex_language_sync_websocket_reconnects_total counter
 plex_language_sync_websocket_reconnects_total 2
-# HELP plex_language_sync_cache_save_failures_total Failed saves of what the app learned to /config.
+# HELP plex_language_sync_cache_save_failures_total Failed saves and reads of what the app learned in /config.
 # TYPE plex_language_sync_cache_save_failures_total counter
 plex_language_sync_cache_save_failures_total 1
 # HELP plex_language_sync_build_info Always 1; the version label is the release this process runs.

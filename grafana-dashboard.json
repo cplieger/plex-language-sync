@@ -543,7 +543,7 @@
         "spec": {
           "id": 5,
           "title": "Cache save",
-          "description": "Shows while the PlexLanguageSyncCacheSaveFailed alert fires: a save to /config failed in the last hour, so a choice was lost. The disk may be full, or the container user may not write to /config. Needs the rules from alerts/promql.yaml in a ruler that stores its `ALERTS` series beside the metrics, as Prometheus and Mimir do.",
+          "description": "Shows while the PlexLanguageSyncCacheSaveFailed alert fires: a save to /config or a read from it failed in the last hour, so a choice may be missing. The disk may be full or failing. Needs the rules from alerts/promql.yaml in a ruler that stores its `ALERTS` series beside the metrics, as Prometheus and Mimir do.",
           "links": [],
           "data": {
             "kind": "QueryGroup",

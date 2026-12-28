@@ -45,7 +45,7 @@ type Metrics struct {
 	resolutionStalled *measure.LabeledGauge
 	playEvents        *measure.LabeledCounter
 	trackUpdates      *measure.LabeledCounter
-	cacheSaveFailures *measure.Counter
+	cacheFailures     *measure.Counter
 	sharedUsers       *measure.Gauge
 	refreshLast       *measure.Gauge
 	refreshDeadline   *measure.Gauge
@@ -83,15 +83,15 @@ func New(version string) *Metrics {
 		trackUpdates: measure.NewLabeledCounter("track_updates_total",
 			"Stream selection writes to Plex, by kind (audio, subtitle) and result (set, failed).", measure.UnitCount, []string{"kind", "result"},
 			measure.WithValues("kind", string(TrackAudio), string(TrackSubtitle)), measure.WithValues("result", "set", "failed")),
-		cacheSaveFailures: measure.NewCounter("cache_save_failures_total", "Failed saves of what the app learned to /config.", measure.UnitCount),
-		sharedUsers:       measure.NewGauge("shared_users", "Shared Plex users the app currently follows, besides the admin.", measure.UnitNone),
+		cacheFailures: measure.NewCounter("cache_save_failures_total", "Failed saves and reads of what the app learned in /config.", measure.UnitCount),
+		sharedUsers:   measure.NewGauge("shared_users", "Shared Plex users the app currently follows, besides the admin.", measure.UnitNone),
 		refreshLast: measure.NewGauge("token_refresh_last_success_timestamp_seconds",
 			"Unix time plex.tv last returned the shared users' tokens; 0 before the first success.", measure.UnitSeconds),
 		refreshDeadline: measure.NewGauge("token_refresh_deadline_timestamp_seconds",
 			"Unix time by which the next successful shared-user token refresh is due; 0 before the first refresh starts.", measure.UnitSeconds),
 	}
 	m.reg.MustRegister(buildInfo, m.wsConnected, m.wsReconnects, m.scanLastSuccess, m.scanInterval, m.scanDeadline, m.scanRuns,
-		m.resolutionStalled, m.playEvents, m.trackUpdates, m.cacheSaveFailures, m.sharedUsers, m.refreshLast, m.refreshDeadline)
+		m.resolutionStalled, m.playEvents, m.trackUpdates, m.cacheFailures, m.sharedUsers, m.refreshLast, m.refreshDeadline)
 	buildInfo.Set(version)
 	return m
 }
@@ -208,10 +208,10 @@ func (m *Metrics) TrackUpdate(kind TrackKind, ok bool) {
 	m.trackUpdates.Inc(string(kind), result)
 }
 
-// CacheSaveFailed counts one failed save of the store.
-func (m *Metrics) CacheSaveFailed() {
+// CacheFailed counts a failed save or read of what the app learned.
+func (m *Metrics) CacheFailed() {
 	if m != nil {
-		m.cacheSaveFailures.Inc()
+		m.cacheFailures.Inc()
 	}
 }
 

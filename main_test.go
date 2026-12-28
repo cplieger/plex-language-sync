@@ -1085,6 +1085,14 @@ func TestHandleTimeline_ignoredEpisodeNotMarked(t *testing.T) {
 	}
 }
 
+// endAtTheCheck ends the context between the fetch of an episode and its seed.
+type endAtTheCheck context.CancelFunc
+
+func (end endAtTheCheck) ShouldSkipEpisode(context.Context, *streams.Episode) bool {
+	end()
+	return false
+}
+
 func TestHandleTimeline_genuineEpisodeMarkedAndDispatched(t *testing.T) {
 	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1119,6 +1127,16 @@ func TestHandleTimeline_genuineEpisodeMarkedAndDispatched(t *testing.T) {
 	key := "1"
 	if !keys.Seen(key) {
 		t.Error("handleTimeline did not mark a genuine non-ignored episode processed; the success-path MarkProcessed regressed (duplicate timeline events for the same ItemID would no longer be deduped)")
+	}
+
+	// A seed that is cut short is no seed: the next event has to try again.
+	keys.Forget(key)
+	ctx, cancel := context.WithCancel(t.Context())
+	hits.Store(0)
+	adapter.ignore = endAtTheCheck(cancel)
+	adapter.OnTimeline(ctx, []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}})
+	if hits.Load() == 0 || keys.Seen(key) {
+		t.Error("an episode whose seed was cut short counts as handled")
 	}
 }
 

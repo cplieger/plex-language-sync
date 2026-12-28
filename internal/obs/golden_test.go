@@ -46,7 +46,7 @@ func TestExpositionMatchesGolden(t *testing.T) {
 	for range 4 {
 		m.TrackUpdate(obs.TrackSubtitle, true)
 	}
-	m.CacheSaveFailed()
+	m.CacheFailed()
 	m.BackupLate(func() bool { return true })
 	m.SharedUsers(5)
 	m.TokenRefreshDue(24*time.Hour, base)

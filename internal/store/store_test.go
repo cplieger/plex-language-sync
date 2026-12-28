@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
@@ -204,11 +206,13 @@ func TestABackupComesBackByTheCommand(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = Open(t.Context(), folder, "test", nil)
-			if err == nil || !strings.Contains(Fix(err), "store restore NAME --without-today") {
-				t.Fatalf("Open = %v with the fix %q, want a refusal and the restore", err, Fix(err))
-			}
-
 			var out, wrong bytes.Buffer
+			if err == nil || !strings.Contains(Fix(err), "store check") {
+				t.Fatalf("Open = %v with the fix %q, want a refusal and the command", err, Fix(err))
+			}
+			if code := storecmd.Run(t.Context(), Backups(folder, "test", nil), []string{"check"}, &out, &wrong); code == 0 || !strings.Contains(out.String()+wrong.String(), "ake a backup back") {
+				t.Errorf("store check = %d: %s%s, want the way out", code, &out, &wrong)
+			}
 			if code := storecmd.Run(t.Context(), Backups(folder, "test", nil), []string{"restore", made[0].Name, "--without-today"}, &out, &wrong); code != 0 {
 				t.Fatalf("store restore = %d: %s%s", code, &out, &wrong)
 			}
@@ -226,6 +230,37 @@ func TestABackupComesBackByTheCommand(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestALateBackupIsTold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		folder := t.TempDir()
+		s := open(t, folder)
+		if err := os.WriteFile(filepath.Join(folder, backupFolder), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); s.Nights(ctx) }()
+		time.Sleep(time.Hour)
+		if s.BackupLate() {
+			t.Error("late an hour after the start")
+		}
+		time.Sleep(3 * time.Hour)
+		if !s.BackupLate() {
+			t.Error("a backup that fails for four hours is not late")
+		}
+		if err := os.Remove(filepath.Join(folder, backupFolder)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(90 * time.Minute)
+		if s.BackupLate() {
+			t.Error("still late after a good backup")
+		}
+		stop()
+		<-done
+		shut(t, s)
+	})
 }
 
 func TestWhatCouldNotBeSavedIsKnownAndSavedLater(t *testing.T) {

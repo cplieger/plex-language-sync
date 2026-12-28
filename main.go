@@ -265,7 +265,7 @@ func run() int {
 	// loop's phase after the startup connect.
 	// Nobody knows whether a save reached the disk: the app ends and starts anew,
 	// which writes the store's log again.
-	lost := endWhenLost(ctx, st, cancel)
+	lost := endWhenLost(ctx, st.Stopped(), cancel)
 
 	wsCfg := notify.DefaultConfig()
 	wsCfg.Loop = live.websocket
@@ -361,15 +361,13 @@ func serveOps(ctx context.Context, ops *httpserver.Ops) (done <-chan struct{}) {
 // failure is counted.
 const storeFaultEvery = time.Minute
 
-// storeFault counts and logs the failures of the store: a failed save as an
-// ERROR in the words the alert rule reads, a failed read as a warning.
+// storeFault counts and logs the failures of the store in the words the alert
+// rule reads.
 func storeFault(m *obs.Metrics) func(err error, save bool) {
 	var mu sync.Mutex
 	var logged time.Time
 	return func(err error, save bool) {
-		if save {
-			m.CacheSaveFailed()
-		}
+		m.CacheFailed()
 		mu.Lock()
 		defer mu.Unlock()
 		if time.Since(logged) < storeFaultEvery {
@@ -380,7 +378,7 @@ func storeFault(m *obs.Metrics) func(err error, save bool) {
 			slog.Error("cache save failed", "error", err)
 			return
 		}
-		slog.Warn("store.read.failed", "error", err)
+		slog.Error("cache read failed", "error", err)
 	}
 }
 
@@ -401,11 +399,11 @@ func openStore(ctx context.Context, m *obs.Metrics, drain func()) (st *store.Sto
 
 // endWhenLost calls end when nobody knows whether a save reached the disk, and
 // lost is true from then on.
-func endWhenLost(ctx context.Context, st *store.Store, end func()) (lost *atomic.Bool) {
+func endWhenLost(ctx context.Context, stopped <-chan struct{}, end func()) (lost *atomic.Bool) {
 	lost = new(atomic.Bool)
 	go func() {
 		select {
-		case <-st.Stopped():
+		case <-stopped:
 			lost.Store(true)
 			slog.Error("the disk failed at the end of a save, starting again")
 			end()

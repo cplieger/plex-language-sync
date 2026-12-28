@@ -106,8 +106,9 @@ func Open(ctx context.Context, folder, version string, failed func(err error, sa
 			return nil, readErr
 		}
 		if first {
-			slog.Info("store.created", "folder", liveFolder)
-			set, err = sqlitestore.Create(ctx, c)
+			if set, err = sqlitestore.Create(ctx, c); err == nil {
+				slog.Info("store.created", "folder", liveFolder)
+			}
 		}
 	}
 	if err != nil {
@@ -145,19 +146,16 @@ func firstStart(folder string) (bool, error) {
 }
 
 // Fix is what the operator can do about an error of Open, or "" when the error
-// says it.
+// says it. The command knows each state of the file and what helps in it.
 func Fix(err error) string {
 	switch {
-	case errors.Is(err, sqlitestore.ErrCopied):
-		return "stop the container. If you moved the whole folder sqlite-live here while the app was stopped, run the command \"store confirm learned\". Otherwise take a backup back with \"store restore\""
-	case errors.Is(err, sqlitestore.ErrMissing), errors.Is(err, sqlitestore.ErrLogMissing), errors.Is(err, sqlitestore.ErrDamaged):
-		return "stop the container and take a backup of the list \"store backups\" back with \"store restore NAME --without-today\", or run \"store reset learned\" to learn the languages again"
 	case errors.Is(err, sqlitestore.ErrLocked):
 		return "stop the other container that uses this /config"
 	case errors.Is(err, sqlitestore.ErrNetworkFolder):
 		return "put /config on a local disk"
-	case errors.Is(err, sqlitestore.ErrNewer):
-		return "start the newer version of the app again, or run the command \"store back\" to return to what was there before the update"
+	case errors.Is(err, sqlitestore.ErrMissing), errors.Is(err, sqlitestore.ErrLogMissing), errors.Is(err, sqlitestore.ErrCopied),
+		errors.Is(err, sqlitestore.ErrDamaged), errors.Is(err, sqlitestore.ErrNewer):
+		return "stop the container and run the command \"store check\". It says what is wrong and what to do"
 	default:
 		return ""
 	}

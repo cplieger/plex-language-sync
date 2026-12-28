@@ -340,7 +340,7 @@ func TestResolutionStallGaugeHoldsUntilRecovery(t *testing.T) {
 	}
 }
 
-// Every failed save counts, and the log has one line a minute. Not parallel: it
+// Every failure counts, and the log has one line a minute. Not parallel: it
 // swaps the default logger.
 func TestStoreFaultCountsEachSaveAndLogsOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -351,8 +351,8 @@ func TestStoreFaultCountsEachSaveAndLogsOnce(t *testing.T) {
 		fault(full, true)
 		fault(full, true)
 		fault(full, false)
-		if got := metrictest.Value(t, m, "plex_language_sync_cache_save_failures_total"); got != 2 {
-			t.Errorf("cache save failures = %v, want 2: a failed read is none", got)
+		if got := metrictest.Value(t, m, "plex_language_sync_cache_save_failures_total"); got != 3 {
+			t.Errorf("cache failures = %v, want 3", got)
 		}
 		if got := rec.CountLevel(slog.LevelError, "cache save failed"); got != 1 {
 			t.Errorf("%d lines within a minute, want 1", got)
@@ -362,7 +362,42 @@ func TestStoreFaultCountsEachSaveAndLogsOnce(t *testing.T) {
 		if got := rec.CountLevel(slog.LevelError, "cache save failed"); got != 2 {
 			t.Errorf("%d lines after a minute, want 2", got)
 		}
+		time.Sleep(storeFaultEvery)
+		fault(full, false)
+		if got := rec.CountLevel(slog.LevelError, "cache read failed"); got != 1 {
+			t.Errorf("%d lines of a failed read, want 1", got)
+		}
 	})
+}
+
+func TestTheAppEndsWhenTheStoreLosesTrack(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	lost := endWhenLost(ctx, stopped, cancel)
+	if lost.Load() || ctx.Err() != nil {
+		t.Fatal("the app ends without a reason")
+	}
+	close(stopped)
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the app goes on with a store that takes nothing")
+	}
+	if !lost.Load() {
+		t.Error("run would answer 0, so a restart policy on-failure does not start the app again")
+	}
+}
+
+func TestTheOldTokenFileGoes(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "tokens.json")
+	if err := os.WriteFile(old, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removeOldTokens(dir)
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("tokens.json is still there: %v", err)
+	}
 }
 
 func TestListenOpsAppliesAllowedHosts(t *testing.T) {
