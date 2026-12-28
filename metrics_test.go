@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,18 +14,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/plex-language-sync/internal/cache"
-	"github.com/cplieger/plex-language-sync/internal/deepscan"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/obs"
-	"github.com/cplieger/plex-language-sync/internal/plex"
-	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"
-	"github.com/cplieger/plex-language-sync/internal/users"
 )
 
 func TestLoadMetricsListenAddr(t *testing.T) {
@@ -343,44 +340,29 @@ func TestResolutionStallGaugeHoldsUntilRecovery(t *testing.T) {
 	}
 }
 
-// Both save paths go through persister.save: the deep scan's flush at the end
-// of a pass, and the save at shutdown. Not parallel: the pass logs through the
-// default logger.
-func TestCacheSaveFailuresCountedOnBothPaths(t *testing.T) {
-	capture.Default(t)
-	m := obs.New("test")
-	notADir := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c := cache.New()
-	p := &persister{cache: c, dir: notADir, metrics: m}
-	const family = "plex_language_sync_cache_save_failures_total"
-
-	mgr := users.NewManager(nil)
-	mgr.Init(&plex.User{ID: "1", Name: "admin"})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	// The stamp holds no record, so the first pass runs at once and its save
-	// ends Run.
-	saveAndStop := func() error {
-		defer cancel()
-		return p.save()
-	}
-	sched := deepscan.New(deepscan.Config{Enable: true, Interval: time.Hour}, &deepscan.Deps{
-		Plex: &fakeapi.Plex{}, Cache: c, Stamp: scheduler.NewStamp(filepath.Join(t.TempDir(), "stamp")),
-		UserClient: func(string) deepscan.EpisodeReader { return nil },
-		Sync:       newTimelineSyncer(c, mgr, false), SaveCache: saveAndStop,
+// Every failed save counts, and the log has one line a minute. Not parallel: it
+// swaps the default logger.
+func TestStoreFaultCountsEachSaveAndLogsOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := capture.Default(t)
+		m := obs.New("test")
+		fault := storeFault(m)
+		full := errors.New("the disk is full")
+		fault(full, true)
+		fault(full, true)
+		fault(full, false)
+		if got := metrictest.Value(t, m, "plex_language_sync_cache_save_failures_total"); got != 2 {
+			t.Errorf("cache save failures = %v, want 2: a failed read is none", got)
+		}
+		if got := rec.CountLevel(slog.LevelError, "cache save failed"); got != 1 {
+			t.Errorf("%d lines within a minute, want 1", got)
+		}
+		time.Sleep(storeFaultEvery)
+		fault(full, true)
+		if got := rec.CountLevel(slog.LevelError, "cache save failed"); got != 2 {
+			t.Errorf("%d lines after a minute, want 2", got)
+		}
 	})
-	sched.Run(ctx)
-	if got := metrictest.Value(t, m, family); got != 1 {
-		t.Errorf("cache save failures = %v after a failed deep-scan save, want 1", got)
-	}
-
-	saveOnShutdown(func() {}, p.save)
-	if got := metrictest.Value(t, m, family); got != 2 {
-		t.Errorf("cache save failures = %v after a failed shutdown save, want 2", got)
-	}
 }
 
 func TestListenOpsAppliesAllowedHosts(t *testing.T) {

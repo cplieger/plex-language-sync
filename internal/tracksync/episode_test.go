@@ -122,7 +122,7 @@ var _ PlexReadWriter = liveClient{}
 type seedLib struct {
 	admin   *fakeapi.Plex
 	clients map[string]liveClient
-	cache   *fakeapi.Cache
+	cache   *fakeapi.Memory
 	s       *Syncer
 	ids     []string
 	clock   int64
@@ -138,7 +138,7 @@ func newFakePlex() *fakeapi.Plex {
 
 func newSeedLib(t *testing.T, cfg Config, ids []string, eps ...streams.Episode) *seedLib {
 	t.Helper()
-	l := &seedLib{admin: newFakePlex(), clients: map[string]liveClient{}, cache: fakeapi.NewCache(), ids: ids, clock: 1000}
+	l := &seedLib{admin: newFakePlex(), clients: map[string]liveClient{}, cache: fakeapi.NewMemory(t), ids: ids, clock: 1000}
 	for _, id := range ids {
 		l.clients[id] = liveClient{newFakePlex()}
 	}
@@ -157,7 +157,7 @@ func (l *seedLib) build(cfg Config) {
 		accounts[i] = users.Account{ID: id}
 	}
 	l.s = New(cfg, Deps{
-		Cache: l.cache, Users: &fakeUsers{AllResult: accounts},
+		Store: l.cache, Users: &fakeUsers{AllResult: accounts},
 		UserClient: func(id string) PlexReadWriter {
 			if c, ok := l.clients[id]; ok {
 				return c
@@ -247,7 +247,7 @@ func (l *seedLib) basis(user string, ep *streams.Episode) streams.Basis {
 }
 
 // choose records user's choice of audio (and sub, when set) under key.
-func choose(c *fakeapi.Cache, user, key, audio, sub string, anchor streams.Anchor, at int64) {
+func choose(c *fakeapi.Memory, user, key, audio, sub string, anchor streams.Anchor, at int64) {
 	a := obsAud(0, audio, "")
 	pair := streams.Pair{Audio: &a}
 	if sub != "" {
@@ -681,26 +681,26 @@ func TestSeedLogsEachSource(t *testing.T) {
 	e2 := seedEp(1, 2)
 	tests := []struct {
 		name   string
-		setup  func(c *fakeapi.Cache)
+		setup  func(c *fakeapi.Memory)
 		msg    string
 		attrs  map[string]string
 		silent bool
 	}{
 		{
 			name:  "own choice",
-			setup: func(c *fakeapi.Cache) { choose(c, "alice", obsShow, "jpn", "", streams.Anchor{}, 1000) },
+			setup: func(c *fakeapi.Memory) { choose(c, "alice", obsShow, "jpn", "", streams.Anchor{}, 1000) },
 			msg:   "new/updated episode language set",
 			attrs: map[string]string{"source": "intent", "trigger": "scan_new"},
 		},
 		{
 			name:  "another user's choice",
-			setup: func(c *fakeapi.Cache) { choose(c, "bob", obsShow, "jpn", "", streams.Anchor{}, 1000) },
+			setup: func(c *fakeapi.Memory) { choose(c, "bob", obsShow, "jpn", "", streams.Anchor{}, 1000) },
 			msg:   "new/updated episode language set",
 			attrs: map[string]string{"source": "household", "from": "user-bob"},
 		},
 		{
 			name: "the profile",
-			setup: func(c *fakeapi.Cache) {
+			setup: func(c *fakeapi.Memory) {
 				c.LearnLanguageProfile("alice", streams.LanguageChoice{Audio: "jpn", Subtitle: "eng"})
 			},
 			msg:   "language profile applied to new show",
@@ -708,7 +708,7 @@ func TestSeedLogsEachSource(t *testing.T) {
 		},
 		{
 			name: "a seed that changed nothing",
-			setup: func(c *fakeapi.Cache) {
+			setup: func(c *fakeapi.Memory) {
 				choose(c, "alice", obsShow, "eng", "", streams.Anchor{}, 1000)
 			},
 			msg:    "new/updated episode language set",

@@ -14,7 +14,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -39,11 +38,12 @@ import (
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/langtag/v3"
-	"github.com/cplieger/plex-language-sync/internal/cache"
 	"github.com/cplieger/plex-language-sync/internal/ignore"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plex-language-sync/internal/recent"
 	"github.com/cplieger/plex-language-sync/internal/streams"
+	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/plexclient"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 	"github.com/cplieger/plex-language-sync/internal/users"
@@ -639,9 +639,9 @@ func TestLoadConfigTrimsFileSecrets(t *testing.T) {
 
 // newTimelineSyncer is a syncer with seeding set to seed and no
 // per-user clients.
-func newTimelineSyncer(c *cache.Cache, mgr *users.Manager, seed bool) *tracksync.Syncer {
+func newTimelineSyncer(c *fakeapi.Memory, mgr *users.Manager, seed bool) *tracksync.Syncer {
 	return tracksync.New(tracksync.Config{SeedNewEpisodes: seed}, tracksync.Deps{
-		Cache: c, Users: mgr,
+		Store: c, Users: mgr,
 		UserClient: func(string) tracksync.PlexReadWriter { return nil },
 	})
 }
@@ -649,16 +649,17 @@ func newTimelineSyncer(c *cache.Cache, mgr *users.Manager, seed bool) *tracksync
 func newTestAdapter(t *testing.T, triggerOnPlay, seed bool) *notifyAdapter {
 	t.Helper()
 	parsed, _ := url.Parse("http://example.test")
-	c := cache.New()
+	keys := new(recent.Keys)
+	c := fakeapi.NewMemory(t)
 	client := plexclient.NewFromHTTP(parsed, masked.NewSecret("test-token"), plexclient.Options{})
 	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	return &notifyAdapter{
-		syncer: newTimelineSyncer(c, mgr, seed),
-		cfg:    &config{triggerOnPlay: triggerOnPlay},
-		users:  mgr,
-		client: client,
-		cache:  c,
+		syncer:    newTimelineSyncer(c, mgr, seed),
+		cfg:       &config{triggerOnPlay: triggerOnPlay},
+		users:     mgr,
+		client:    client,
+		announced: keys,
 	}
 }
 
@@ -775,24 +776,25 @@ func (ps *playServer) audioOn(part int) int {
 	return ps.selected[part]
 }
 
-func newPlayAdapter(t *testing.T, client *plex.Client) (*notifyAdapter, *cache.Cache) {
+func newPlayAdapter(t *testing.T, client *plex.Client) (*notifyAdapter, *fakeapi.Memory) {
 	t.Helper()
-	c := cache.New()
+	keys := new(recent.Keys)
+	c := fakeapi.NewMemory(t)
 	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := tracksync.New(
 		tracksync.Config{UpdateLevel: tracksync.LevelShow, UpdateStrategy: tracksync.StrategyAll},
 		tracksync.Deps{
-			Cache: c, Users: mgr,
+			Store: c, Users: mgr,
 			UserClient: func(string) tracksync.PlexReadWriter { return client },
 		},
 	)
 	return &notifyAdapter{
-		syncer: syncer,
-		cfg:    &config{triggerOnPlay: true},
-		users:  mgr,
-		client: client,
-		cache:  c,
+		syncer:    syncer,
+		cfg:       &config{triggerOnPlay: true},
+		users:     mgr,
+		client:    client,
+		announced: keys,
 	}, c
 }
 
@@ -929,16 +931,17 @@ func TestNotifyAdapterGates_shortCircuitBeforeHTTP(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 
 	build := func(play, seed bool) *notifyAdapter {
-		c := cache.New()
+		keys := new(recent.Keys)
+		c := fakeapi.NewMemory(t)
 		mgr := users.NewManager(nil)
 		mgr.Init(&plex.User{ID: "1", Name: "admin"})
 		client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 		return &notifyAdapter{
-			syncer: newTimelineSyncer(c, mgr, seed),
-			cfg:    &config{triggerOnPlay: play},
-			users:  mgr,
-			client: client,
-			cache:  c,
+			syncer:    newTimelineSyncer(c, mgr, seed),
+			cfg:       &config{triggerOnPlay: play},
+			users:     mgr,
+			client:    client,
+			announced: keys,
 		}
 	}
 
@@ -980,16 +983,17 @@ func TestHandleTimeline_nonEpisodeNotMarked(t *testing.T) {
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
 
-	c := cache.New()
+	keys := new(recent.Keys)
+	c := fakeapi.NewMemory(t)
 	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	adapter := &notifyAdapter{
-		syncer: newTimelineSyncer(c, mgr, true),
-		cfg:    &config{},
-		users:  mgr,
-		client: client,
-		cache:  c,
+		syncer:    newTimelineSyncer(c, mgr, true),
+		cfg:       &config{},
+		users:     mgr,
+		client:    client,
+		announced: keys,
 	}
 
 	adapter.OnTimeline(t.Context(), []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}})
@@ -997,12 +1001,12 @@ func TestHandleTimeline_nonEpisodeNotMarked(t *testing.T) {
 	if hits.Load() == 0 {
 		t.Fatal("handleTimeline never fetched the item; it bailed before the type check, so the not-marked assertion is vacuous")
 	}
-	key := notify.BuildTimelineCacheKey("1")
-	if c.WasRecentlyProcessed(key) {
+	key := "1"
+	if keys.Seen(key) {
 		t.Error("handleTimeline marked a non-episode timeline entry processed; the mark-on-success ordering regressed (a later genuine event for the same ItemID would be suppressed)")
 	}
-	c.MarkProcessed(key)
-	if !c.WasRecentlyProcessed(key) {
+	keys.Mark(key)
+	if !keys.Seen(key) {
 		t.Fatal("cache did not mark the timeline key; the not-marked assertion above would be vacuous")
 	}
 }
@@ -1051,18 +1055,19 @@ func TestHandleTimeline_ignoredEpisodeNotMarked(t *testing.T) {
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
 
-	c := cache.New()
+	keys := new(recent.Keys)
+	c := fakeapi.NewMemory(t)
 	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := newTimelineSyncer(c, mgr, true)
 	adapter := &notifyAdapter{
-		syncer: syncer,
-		cfg:    &config{},
-		users:  mgr,
-		client: client,
-		cache:  c,
-		ignore: fakeIgnoreChecker{skip: true},
+		syncer:    syncer,
+		cfg:       &config{},
+		users:     mgr,
+		client:    client,
+		announced: keys,
+		ignore:    fakeIgnoreChecker{skip: true},
 	}
 
 	adapter.OnTimeline(t.Context(), []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}})
@@ -1070,12 +1075,12 @@ func TestHandleTimeline_ignoredEpisodeNotMarked(t *testing.T) {
 	if hits.Load() == 0 {
 		t.Fatal("handleTimeline never fetched the item; it bailed before the ignore check, so the not-marked assertion is vacuous")
 	}
-	key := notify.BuildTimelineCacheKey("1")
-	if c.WasRecentlyProcessed(key) {
+	key := "1"
+	if keys.Seen(key) {
 		t.Error("handleTimeline marked an ignored episode processed; the ignore gate (sole ignore enforcement for the scan/timeline path) regressed")
 	}
-	c.MarkProcessed(key)
-	if !c.WasRecentlyProcessed(key) {
+	keys.Mark(key)
+	if !keys.Seen(key) {
 		t.Fatal("cache did not mark the timeline key; the not-marked assertion above would be vacuous")
 	}
 }
@@ -1090,17 +1095,18 @@ func TestHandleTimeline_genuineEpisodeMarkedAndDispatched(t *testing.T) {
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
 
-	c := cache.New()
+	keys := new(recent.Keys)
+	c := fakeapi.NewMemory(t)
 	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := newTimelineSyncer(c, mgr, true)
 	adapter := &notifyAdapter{
-		syncer: syncer,
-		cfg:    &config{},
-		users:  mgr,
-		client: client,
-		cache:  c,
+		syncer:    syncer,
+		cfg:       &config{},
+		users:     mgr,
+		client:    client,
+		announced: keys,
 		// ignore nil: the n.ignore != nil conjunct is false, so a genuine
 		// episode reaches the success tail (TimelineAction + MarkProcessed + dispatch).
 	}
@@ -1110,8 +1116,8 @@ func TestHandleTimeline_genuineEpisodeMarkedAndDispatched(t *testing.T) {
 	if hits.Load() == 0 {
 		t.Fatal("handleTimeline never fetched the item; it bailed before the success tail, so the marked assertion is vacuous")
 	}
-	key := notify.BuildTimelineCacheKey("1")
-	if !c.WasRecentlyProcessed(key) {
+	key := "1"
+	if !keys.Seen(key) {
 		t.Error("handleTimeline did not mark a genuine non-ignored episode processed; the success-path MarkProcessed regressed (duplicate timeline events for the same ItemID would no longer be deduped)")
 	}
 }
@@ -1126,17 +1132,18 @@ func TestHandleTimeline_alreadyProcessedSkipsRefetch(t *testing.T) {
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
 
-	c := cache.New()
+	keys := new(recent.Keys)
+	c := fakeapi.NewMemory(t)
 	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	syncer := newTimelineSyncer(c, mgr, true)
 	adapter := &notifyAdapter{
-		syncer: syncer,
-		cfg:    &config{},
-		users:  mgr,
-		client: client,
-		cache:  c,
+		syncer:    syncer,
+		cfg:       &config{},
+		users:     mgr,
+		client:    client,
+		announced: keys,
 	}
 	entries := []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}}
 
@@ -1165,10 +1172,10 @@ func TestTimelineSeedingOffFetchesNothing(t *testing.T) {
 	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
 	entries := []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}}
 	run := func(seed bool) int64 {
-		c := cache.New()
+		c := fakeapi.NewMemory(t)
 		mgr := users.NewManager(nil)
 		mgr.Init(&plex.User{ID: "1", Name: "admin"})
-		adapter := &notifyAdapter{syncer: newTimelineSyncer(c, mgr, seed), cfg: &config{}, users: mgr, client: client, cache: c}
+		adapter := &notifyAdapter{syncer: newTimelineSyncer(c, mgr, seed), cfg: &config{}, users: mgr, client: client, announced: new(recent.Keys)}
 		before := hits.Load()
 		adapter.OnTimeline(t.Context(), entries)
 		return hits.Load() - before
@@ -1252,7 +1259,7 @@ func TestTimelineUpdatedSkipsViewedNoRecord(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	client := plexclient.NewFromHTTP(base, masked.NewSecret("token-admin"), plexclient.Options{HTTP: srv.Client(), TV: plexclient.TVClient(tv)})
 
-	c := cache.New()
+	c := fakeapi.NewMemory(t)
 	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	mgr.InitialRefresh(t.Context(), client, "machine-id")
@@ -1262,13 +1269,13 @@ func TestTimelineUpdatedSkipsViewedNoRecord(t *testing.T) {
 		c.RecordIntent(uid, "1001", streams.NewIntent(streams.Pair{Audio: japanese}, streams.Anchor{}, 1000))
 	}
 	syncer := tracksync.New(tracksync.Config{UpdateLevel: tracksync.LevelShow, UpdateStrategy: tracksync.StrategyAll, SeedNewEpisodes: true},
-		tracksync.Deps{Cache: c, Users: mgr, UserClient: func(id string) tracksync.PlexReadWriter {
+		tracksync.Deps{Store: c, Users: mgr, UserClient: func(id string) tracksync.PlexReadWriter {
 			if uc := mgr.ClientForUser(id, client); uc != nil {
 				return uc
 			}
 			return nil
 		}})
-	adapter := &notifyAdapter{syncer: syncer, cfg: &config{}, users: mgr, client: client, cache: c}
+	adapter := &notifyAdapter{syncer: syncer, cfg: &config{}, users: mgr, client: client, announced: new(recent.Keys)}
 
 	adapter.OnTimeline(t.Context(), []notify.TimelineEntry{{ItemID: "2001", Type: 4, MetadataState: "updated"}})
 
@@ -1801,69 +1808,6 @@ func TestIsFatalStartupErrorFollowsIsTransient(t *testing.T) {
 				t.Errorf("isFatalStartupError(%d) = %v, want %v (the inverse of plexapi IsTransient)", code, got, want)
 			}
 		})
-	}
-}
-
-func TestCheckCacheDirStopsOnAMissingFolder(t *testing.T) {
-	rec := capture.Default(t)
-	dir := filepath.Join(t.TempDir(), "config")
-	drained := false
-	if code, ok := checkCacheDir(t.Context(), dir, cache.CheckDir, func() { drained = true }); code != 1 || ok || !drained {
-		t.Errorf("checkCacheDir(a missing folder) = code %d, ok %v, drained %v; want 1, false, true", code, ok, drained)
-	}
-	var errs []slog.Record
-	for _, r := range rec.Records() {
-		if r.Level == slog.LevelError {
-			errs = append(errs, r)
-		}
-	}
-	if len(errs) != 1 {
-		t.Fatalf("checkCacheDir(a missing folder) logged %d ERROR lines, want 1: %v", len(errs), rec.Messages())
-	}
-	if want := "cache directory cannot be used"; errs[0].Message != want {
-		t.Errorf("the ERROR line reads %q, want %q", errs[0].Message, want)
-	}
-	var cause error
-	errs[0].Attrs(func(a slog.Attr) bool {
-		if a.Key == "error" {
-			cause, _ = a.Value.Any().(error)
-		}
-		return true
-	})
-	if !errors.Is(cause, fs.ErrNotExist) {
-		t.Errorf("the ERROR line's error = %v, want the missing folder's cause", cause)
-	}
-}
-
-func TestCheckCacheDirStopsOnShutdown(t *testing.T) {
-	rec := capture.Default(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	drained := false
-	if code, ok := checkCacheDir(ctx, t.TempDir(), cache.CheckDir, func() { drained = true }); code != 0 || ok || !drained {
-		t.Errorf("checkCacheDir(a cancelled start) = code %d, ok %v, drained %v; want 0, false, true", code, ok, drained)
-	}
-	if n := rec.CountLevel(slog.LevelError, ""); n != 0 {
-		t.Errorf("a shutdown before the check logged %d ERROR lines: %v", n, rec.Messages())
-	}
-}
-
-func TestCheckCacheDirStopsOnShutdownDuringAPassingCheck(t *testing.T) {
-	rec := capture.Default(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	check := func(context.Context, string) error {
-		cancel()
-		return nil
-	}
-	drained := false
-	if code, ok := checkCacheDir(ctx, t.TempDir(), check, func() { drained = true }); code != 0 || ok || !drained {
-		t.Errorf("checkCacheDir(a shutdown during a passing check) = code %d, ok %v, drained %v; want 0, false, true", code, ok, drained)
-	}
-	if n := rec.CountLevel(slog.LevelError, ""); n != 0 {
-		t.Errorf("a shutdown during a passing check logged %d ERROR lines: %v", n, rec.Messages())
-	}
-	if n := rec.CountExact("shutdown requested during startup"); n != 1 {
-		t.Errorf("a shutdown during a passing check logged %d shutdown lines, want 1: %v", n, rec.Messages())
 	}
 }
 

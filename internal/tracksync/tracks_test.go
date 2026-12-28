@@ -19,8 +19,8 @@ import (
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-func newSyncer(cfg Config, plx *fakeapi.Plex, c cacheStore, lookup userLookup) *Syncer {
-	return New(cfg, Deps{Cache: c, Users: lookup, UserClient: func(_ string) PlexReadWriter { return plx }})
+func newSyncer(cfg Config, plx *fakeapi.Plex, c memory, lookup userLookup) *Syncer {
+	return New(cfg, Deps{Store: c, Users: lookup, UserClient: func(_ string) PlexReadWriter { return plx }})
 }
 
 // ---------------------------------------------------------------------------
@@ -82,10 +82,10 @@ func TestSyncer_HonoursConfigIgnore(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// learnProfileFromReference
+// profileOf
 // ---------------------------------------------------------------------------
 
-func TestLearnProfileFromReference(t *testing.T) {
+func TestProfileOf(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		refAudio         *streams.Stream
@@ -112,19 +112,13 @@ func TestLearnProfileFromReference(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c := fakeapi.NewCache()
-			s := newSyncer(Config{LanguageProfiles: tc.languageProfiles}, &fakeapi.Plex{}, c, &fakeUsers{})
-			audioLang := ""
-			if tc.refAudio != nil {
-				audioLang = tc.refAudio.LanguageCode
+			s := newSyncer(Config{LanguageProfiles: tc.languageProfiles}, &fakeapi.Plex{}, nil, &fakeUsers{})
+			got := s.profileOf(streams.Pair{Audio: tc.refAudio, Subtitle: tc.refSub})
+			if (got != nil) != tc.wantProfile {
+				t.Fatalf("profileOf = %+v, want one: %v", got, tc.wantProfile)
 			}
-			s.learnProfileFromReference("1", streams.Pair{Audio: tc.refAudio, Subtitle: tc.refSub})
-			got, ok := c.SubtitleLangForAudio("1", audioLang)
-			if ok != tc.wantProfile {
-				t.Errorf("learned=%v, want %v (got %q)", ok, tc.wantProfile, got)
-			}
-			if ok && got != tc.wantSubLang {
-				t.Errorf("learned subLang = %q, want %q", got, tc.wantSubLang)
+			if got != nil && (got.Audio != tc.refAudio.LanguageCode || got.Subtitle != tc.wantSubLang) {
+				t.Errorf("profileOf = %+v, want %q to %q", got, tc.refAudio.LanguageCode, tc.wantSubLang)
 			}
 		})
 	}
@@ -183,7 +177,7 @@ func TestObserve(t *testing.T) {
 				"3": targetNeedingAudioSwitch("3"),
 			},
 		}
-		s := newSyncer(Config{UpdateLevel: LevelShow, UpdateStrategy: StrategyAll}, plx, fakeapi.NewCache(), &fakeUsers{})
+		s := newSyncer(Config{UpdateLevel: LevelShow, UpdateStrategy: StrategyAll}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 		ref := refWithSelectedAudio("jpn", "42", "7", 1, 1)
 
 		observeOK(t, s, ref)
@@ -206,7 +200,7 @@ func TestObserve(t *testing.T) {
 				"2": targetNeedingAudioSwitch("2"),
 			},
 		}
-		s := newSyncer(Config{UpdateLevel: LevelSeason, UpdateStrategy: StrategyAll}, plx, fakeapi.NewCache(), &fakeUsers{})
+		s := newSyncer(Config{UpdateLevel: LevelSeason, UpdateStrategy: StrategyAll}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 		ref := refWithSelectedAudio("jpn", "42", "7", 1, 1)
 
 		observeOK(t, s, ref)
@@ -236,7 +230,7 @@ func TestObserve(t *testing.T) {
 				"3": targetNeedingAudioSwitch("3"),
 			},
 		}
-		s := newSyncer(Config{UpdateLevel: LevelShow, UpdateStrategy: StrategyNext}, plx, fakeapi.NewCache(), &fakeUsers{})
+		s := newSyncer(Config{UpdateLevel: LevelShow, UpdateStrategy: StrategyNext}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 		ref := refWithSelectedAudio("jpn", "42", "7", 1, 2) // S1E2
 
 		observeOK(t, s, ref)
@@ -262,7 +256,7 @@ func TestObserve(t *testing.T) {
 		plx := &fakeapi.Plex{
 			ShowEpisodesByShow: map[string][]streams.Episode{"42": {listEp("2")}},
 		}
-		s := newSyncer(Config{UpdateLevel: LevelShow}, plx, fakeapi.NewCache(), &fakeUsers{})
+		s := newSyncer(Config{UpdateLevel: LevelShow}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 		// Audio present but not selected → streams.Selected returns nil audio.
 		ref := &streams.Episode{
 			RatingKey:            "1",
@@ -282,7 +276,7 @@ func TestObserve(t *testing.T) {
 	t.Run("empty grandparent rating key is skipped before any fetch", func(t *testing.T) {
 		t.Parallel()
 		plx := &fakeapi.Plex{}
-		s := newSyncer(Config{UpdateLevel: LevelShow}, plx, fakeapi.NewCache(), &fakeUsers{})
+		s := newSyncer(Config{UpdateLevel: LevelShow}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 		ref := refWithSelectedAudio("jpn", "", "7", 1, 1) // no show rating key
 
 		observeOK(t, s, ref)
@@ -301,7 +295,7 @@ func TestObserve(t *testing.T) {
 			ShowEpisodesByShow: map[string][]streams.Episode{"42": {listEp("2")}},
 		}
 		policy := ignore.New(ignore.Config{Reader: plx, Labels: []string{"SKIP"}})
-		s := newSyncer(Config{UpdateLevel: LevelShow, Ignore: policy}, plx, fakeapi.NewCache(), &fakeUsers{})
+		s := newSyncer(Config{UpdateLevel: LevelShow, Ignore: policy}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 		ref := refWithSelectedAudio("jpn", "42", "7", 1, 1)
 
 		observeOK(t, s, ref)
@@ -327,7 +321,7 @@ func TestObserve_IgnoredShowDoesNotLearnProfile(t *testing.T) {
 		ShowEpisodesByShow: map[string][]streams.Episode{"42": {listEp("2")}},
 		EpisodeByKey:       map[string]*streams.Episode{"2": targetNeedingAudioSwitch("2")},
 	}
-	c := fakeapi.NewCache()
+	c := fakeapi.NewMemory(t)
 	policy := ignore.New(ignore.Config{Reader: plx, Labels: []string{"SKIP"}})
 	s := newSyncer(Config{UpdateLevel: LevelShow, Ignore: policy, LanguageProfiles: true}, plx, c, &fakeUsers{})
 	ref := refWithSelectedAudio("jpn", "42", "7", 1, 1)
@@ -359,7 +353,7 @@ func TestObserve_NonIgnoredShowStillLearnsProfile(t *testing.T) {
 		ShowEpisodesByShow: map[string][]streams.Episode{"42": {listEp("2")}},
 		EpisodeByKey:       map[string]*streams.Episode{"2": targetNeedingAudioSwitch("2")},
 	}
-	c := fakeapi.NewCache()
+	c := fakeapi.NewMemory(t)
 	policy := ignore.New(ignore.Config{Reader: plx, Labels: []string{"SKIP"}}) // policy present but show carries no SKIP label
 	s := newSyncer(Config{UpdateLevel: LevelShow, Ignore: policy, LanguageProfiles: true}, plx, c, &fakeUsers{})
 	ref := refWithSelectedAudio("jpn", "42", "7", 1, 1)
@@ -390,7 +384,7 @@ func TestObserve_LogsCompletionWithUpdatedCount(t *testing.T) {
 			"3": targetNeedingAudioSwitch("3"),
 		},
 	}
-	s := newSyncer(Config{UpdateLevel: LevelShow, UpdateStrategy: StrategyAll}, plx, fakeapi.NewCache(), &fakeUsers{})
+	s := newSyncer(Config{UpdateLevel: LevelShow, UpdateStrategy: StrategyAll}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 	ref := refWithSelectedAudio("jpn", "42", "7", 1, 1)
 
 	buf := captureLogs(t)
@@ -428,7 +422,7 @@ func TestObserve_SilentWhenNothingChanged(t *testing.T) {
 			"3": alreadyJpn("3"),
 		},
 	}
-	s := newSyncer(Config{UpdateLevel: LevelShow, UpdateStrategy: StrategyAll}, plx, fakeapi.NewCache(), &fakeUsers{})
+	s := newSyncer(Config{UpdateLevel: LevelShow, UpdateStrategy: StrategyAll}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 	ref := refWithSelectedAudio("jpn", "42", "7", 1, 1)
 
 	buf := captureLogs(t)
@@ -446,7 +440,7 @@ func TestObserve_SilentWhenNothingChanged(t *testing.T) {
 // exact log key and writes nothing.
 func TestObserve_logsEpisodeFetchError(t *testing.T) {
 	plx := &fakeapi.Plex{ShowEpisodesErr: errors.New("plex 503")}
-	s := newSyncer(Config{UpdateLevel: LevelShow, UpdateStrategy: StrategyAll}, plx, fakeapi.NewCache(), &fakeUsers{})
+	s := newSyncer(Config{UpdateLevel: LevelShow, UpdateStrategy: StrategyAll}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 	ref := refWithSelectedAudio("jpn", "42", "7", 1, 1)
 
 	buf := captureLogs(t)
@@ -538,7 +532,7 @@ func TestSyncerLogs_sanitizePlexIdentifiers(t *testing.T) {
 	t.Run("fan-out user id", func(t *testing.T) {
 		rec := capture.Default(t)
 		s := New(Config{SeedNewEpisodes: true}, Deps{
-			Cache: fakeapi.NewCache(), UserClient: noClient,
+			Store: fakeapi.NewMemory(t), UserClient: noClient,
 			Users: &fakeUsers{AllResult: []users.Account{{ID: hostile}}},
 		})
 		s.SeedEpisode(t.Context(), &streams.Episode{RatingKey: "100"}, "scan_new")
@@ -549,7 +543,7 @@ func TestSyncerLogs_sanitizePlexIdentifiers(t *testing.T) {
 	t.Run("reconcile user id", func(t *testing.T) {
 		rec := capture.Default(t)
 		s := New(Config{}, Deps{
-			Cache: fakeapi.NewCache(), UserClient: noClient, Users: &fakeUsers{},
+			Store: fakeapi.NewMemory(t), UserClient: noClient, Users: &fakeUsers{},
 		})
 		if err := s.Reconcile(t.Context(), hostile, &streams.Episode{RatingKey: "100"}, "scheduler"); err != nil {
 			t.Fatalf("Reconcile = %v", err)
@@ -561,7 +555,7 @@ func TestSyncerLogs_sanitizePlexIdentifiers(t *testing.T) {
 	t.Run("reload key", func(t *testing.T) {
 		rec := capture.Default(t)
 		plx := &fakeapi.Plex{EpisodeErr: errors.New("boom")}
-		s := newSyncer(Config{}, plx, fakeapi.NewCache(), &fakeUsers{})
+		s := newSyncer(Config{}, plx, fakeapi.NewMemory(t), &fakeUsers{})
 		p := &plan{pick: pickForIntent(streams.Pair{}, 0), targets: []streams.Episode{{RatingKey: hostile}}}
 		if _, err := s.apply.applyLocked(t.Context(), plx, "1", p); err != nil {
 			t.Fatalf("applyLocked = %v", err)

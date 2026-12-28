@@ -54,14 +54,14 @@ func withoutParts(ep streams.Episode) streams.Episode {
 }
 
 // applyFixture serves each episode as the user's own read of it.
-func applyFixture(t *testing.T, eps ...streams.Episode) (*applier, *fakeapi.Plex, *fakeapi.Cache) {
+func applyFixture(t *testing.T, eps ...streams.Episode) (*applier, *fakeapi.Plex, *fakeapi.Memory) {
 	t.Helper()
 	plx := &fakeapi.Plex{EpisodeByKey: map[string]*streams.Episode{}}
 	for i := range eps {
 		ep := eps[i]
 		plx.EpisodeByKey[ep.RatingKey] = &ep
 	}
-	c := fakeapi.NewCache()
+	c := fakeapi.NewMemory(t)
 	a := newApplier(c, &fakeUsers{}, nil)
 	a.now = func() time.Time { return time.Unix(500, 0) }
 	return a, plx, c

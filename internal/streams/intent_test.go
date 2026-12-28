@@ -86,25 +86,7 @@ func TestIntentRoundTripPreservesMatcherFields(t *testing.T) {
 		} else if gotSub == nil || !matcherFieldsEqual(gotSub, sub) {
 			t.Fatalf("subtitle round-trip mismatch:\n got %+v\nwant %+v", gotSub, sub)
 		}
-		if loaded.ObservedAt != observedAt {
-			t.Fatalf("ObservedAt = %d, want %d", loaded.ObservedAt, observedAt)
-		}
 	})
-}
-
-// TestIntentCloneIsolation pins Clone's deep copy: mutating a clone's
-// subtitle never leaks into the original.
-func TestIntentCloneIsolation(t *testing.T) {
-	t.Parallel()
-	orig := NewIntent(Pair{
-		Audio:    &Stream{LanguageCode: "jpn"},
-		Subtitle: &Stream{LanguageCode: "eng"},
-	}, Anchor{}, 42)
-	cl := orig.Clone()
-	cl.Subtitle.LanguageCode = "MUTATED"
-	if orig.Subtitle.LanguageCode != "eng" {
-		t.Errorf("mutating a clone leaked into the original: %q", orig.Subtitle.LanguageCode)
-	}
 }
 
 // TestIntentReconstructedRefDrivesMatchers is the integration sanity: a
@@ -148,32 +130,8 @@ func TestIntentReconstructedRefDrivesMatchers(t *testing.T) {
 	}
 }
 
-// TestIntentDecodeWithoutAnchor pins that an intent written before the
-// anchor field loads with a zero anchor and every other field intact.
-func TestIntentDecodeWithoutAnchor(t *testing.T) {
-	t.Parallel()
-	raw := `{"subtitle":{"languageCode":"eng","languageTag":"en","forced":true},` +
-		`"audio":{"languageCode":"jpn","codec":"aac","channels":2},"observed_at":1700000000}`
-	var in Intent
-	if err := json.Unmarshal([]byte(raw), &in); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if !in.Anchor.IsZero() || in.Anchor != (Anchor{}) {
-		t.Errorf("Anchor = %+v, want zero", in.Anchor)
-	}
-	if in.ObservedAt != 1700000000 {
-		t.Errorf("ObservedAt = %d, want 1700000000", in.ObservedAt)
-	}
-	if in.Audio.LanguageCode != "jpn" || in.Audio.Codec != "aac" || in.Audio.Channels != 2 {
-		t.Errorf("Audio = %+v", in.Audio)
-	}
-	if in.Subtitle == nil || in.Subtitle.LanguageCode != "eng" || in.Subtitle.LanguageTag != "en" || !in.Subtitle.Forced {
-		t.Errorf("Subtitle = %+v", in.Subtitle)
-	}
-}
-
 // TestIntentAnchorRoundTrip pins the anchor's JSON shape: an anchored
-// intent decodes equal, a zero subtitle id and a zero anchor are omitted.
+// intent decodes equal, and a zero subtitle id is omitted.
 func TestIntentAnchorRoundTrip(t *testing.T) {
 	t.Parallel()
 	anchor := Anchor{RatingKey: "1001", Season: 1, Index: 3, AudioID: 9001, SubtitleID: 9002}
@@ -194,11 +152,8 @@ func TestIntentAnchorRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if loaded.Anchor != anchor || loaded.Anchor.IsZero() {
+	if loaded.Anchor != anchor {
 		t.Errorf("Anchor = %+v, want %+v", loaded.Anchor, anchor)
-	}
-	if cl := orig.Clone(); cl.Anchor != anchor {
-		t.Errorf("Clone Anchor = %+v, want %+v", cl.Anchor, anchor)
 	}
 
 	noSub := NewIntent(Pair{Audio: &Stream{LanguageCode: "jpn"}}, Anchor{RatingKey: "1001", AudioID: 9001}, 1)
@@ -211,19 +166,6 @@ func TestIntentAnchorRoundTrip(t *testing.T) {
 	}
 	if string(obj["anchor"]) != `{"ratingKey":"1001","season":0,"index":0,"audioID":9001}` {
 		t.Errorf("anchor without subtitle JSON = %s", obj["anchor"])
-	}
-
-	zero := NewIntent(Pair{Audio: &Stream{LanguageCode: "jpn"}}, Anchor{}, 1)
-	raw, err = json.Marshal(zero)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	clear(obj)
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		t.Fatalf("unmarshal map: %v", err)
-	}
-	if _, ok := obj["anchor"]; ok {
-		t.Errorf("zero anchor was marshalled: %s", raw)
 	}
 }
 

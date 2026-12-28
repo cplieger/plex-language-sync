@@ -5,15 +5,16 @@ package streams
 // library read cannot tell the user's pick from a write this app made
 // afterwards or from Plex's default.
 //
-// JSON tags are the profiles.json schema. Fields are additive; an intent
-// without "anchor" loads with a zero anchor.
+// It is stored as JSON, so its tags do not change and its fields are only added
+// to.
 type Intent struct {
 	// Subtitle nil means the user chose "no subtitles" for this audio.
 	Subtitle *intentStream `json:"subtitle"`
 	// Audio is never absent: an episode with no selected audio records no intent.
-	Audio      intentStream `json:"audio"`
-	Anchor     Anchor       `json:"anchor,omitzero"`
-	ObservedAt int64        `json:"observed_at"`
+	Audio  intentStream `json:"audio"`
+	Anchor Anchor       `json:"anchor"`
+	// ObservedAt is a column of its own in the store.
+	ObservedAt int64 `json:"-"`
 }
 
 // Anchor is the episode and the stream ids the choice was observed on.
@@ -24,10 +25,6 @@ type Anchor struct {
 	AudioID    int    `json:"audioID"`
 	SubtitleID int    `json:"subtitleID,omitempty"` // 0 = no subtitle
 }
-
-// IsZero reports an anchor absent from the record, as on an intent
-// written before the field existed.
-func (a Anchor) IsZero() bool { return a.RatingKey == "" }
 
 // AnchorOf anchors sel, the selection observed on ep. A nil sel.Subtitle
 // records subtitle id 0, "no subtitle".
@@ -49,9 +46,7 @@ func AnchorOf(ep *Episode, sel Pair) Anchor {
 // stream was observed on.
 type intentStream struct {
 	LanguageCode string `json:"languageCode"`
-	// LanguageTag is Plex's BCP 47 tag. Additive and omitempty so an intent
-	// written before this field existed still loads, falling back to the
-	// coarser LanguageCode.
+	// LanguageTag is Plex's BCP 47 tag.
 	LanguageTag          string `json:"languageTag,omitempty"`
 	Title                string `json:"title,omitempty"`
 	DisplayTitle         string `json:"displayTitle,omitempty"`
@@ -121,15 +116,4 @@ func (is *intentStream) stream() *Stream {
 		HearingImpaired:      is.HearingImpaired,
 		VisualImpaired:       is.VisualImpaired,
 	}
-}
-
-// Clone returns a deep copy of the intent (the Subtitle pointer is the
-// only indirection), so the cache keeps exclusive ownership of stored values.
-func (i *Intent) Clone() Intent {
-	out := *i
-	if i.Subtitle != nil {
-		sub := *i.Subtitle
-		out.Subtitle = &sub
-	}
-	return out
 }

@@ -11,9 +11,9 @@ import (
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/go/textsafe"
-	"github.com/cplieger/plex-language-sync/internal/cache"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plex-language-sync/internal/recent"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/plexclient"
 	"github.com/cplieger/plex-language-sync/internal/users"
 )
@@ -65,14 +65,13 @@ func TestHandlePlayEvent_sanitizesNotificationValuesInLogs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := capture.Default(t)
-			c := cache.New()
 			mgr := users.NewManager(nil)
 			mgr.Init(&plex.User{ID: "1", Name: "admin"})
 			adapter := &notifyAdapter{
-				cfg:    &config{triggerOnPlay: true},
-				users:  mgr,
-				client: sessionServer(t, tt.userID, jsonHostileTitle, "mac-A"),
-				cache:  c,
+				cfg:       &config{triggerOnPlay: true},
+				users:     mgr,
+				client:    sessionServer(t, tt.userID, jsonHostileTitle, "mac-A"),
+				announced: new(recent.Keys),
 			}
 
 			adapter.OnPlay(t.Context(), notify.PlayEvent{State: "playing", RatingKey: hostile, ClientIdentifier: "mac-A"})

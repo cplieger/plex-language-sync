@@ -3,8 +3,11 @@ package tracksync
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
 
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 )
 
@@ -14,14 +17,14 @@ import (
 // ep for its owner, else their learned profile. The applier leaves alone an
 // episode the user played since the app's last decision there. Callers apply
 // the ignore policy first, which saves a second show-metadata read here. With
-// Config.SeedNewEpisodes off it does nothing.
-func (s *Syncer) SeedEpisode(ctx context.Context, ep *streams.Episode, trigger string) {
+// Config.SeedNewEpisodes off it does nothing. Its error is ctx's or the store's.
+func (s *Syncer) SeedEpisode(ctx context.Context, ep *streams.Episode, trigger string) error {
 	if !s.cfg.SeedNewEpisodes {
-		return
+		return nil
 	}
 	for _, u := range s.users.All() {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		client := s.userClient(u.ID)
 		if client == nil {
@@ -29,9 +32,10 @@ func (s *Syncer) SeedEpisode(ctx context.Context, ep *streams.Episode, trigger s
 			continue
 		}
 		if err := s.seedForUser(ctx, client, u.ID, ep, trigger); err != nil {
-			return
+			return err
 		}
 	}
+	return nil
 }
 
 // SeedsNewEpisodes reports whether SeedEpisode writes anything, so a caller
@@ -39,8 +43,8 @@ func (s *Syncer) SeedEpisode(ctx context.Context, ep *streams.Episode, trigger s
 // itself; no caller decides a write from this.
 func (s *Syncer) SeedsNewEpisodes() bool { return s.cfg.SeedNewEpisodes }
 
-// seedForUser applies userID's seed plan to ep under the user's show lock. The
-// only error is ctx's.
+// seedForUser applies userID's seed plan to ep under the user's show lock. Its
+// error is ctx's or the store's.
 func (s *Syncer) seedForUser(ctx context.Context, client PlexReadWriter, userID string, ep *streams.Episode, trigger string) error {
 	unlock, err := s.apply.lock(ctx, userID, ep.GrandparentRatingKey)
 	if err != nil {
@@ -49,7 +53,10 @@ func (s *Syncer) seedForUser(ctx context.Context, client PlexReadWriter, userID 
 	defer unlock()
 
 	username := s.users.Name(userID)
-	p, src := s.seedPlan(userID, ep)
+	p, src, err := s.seedPlan(ctx, userID, ep)
+	if err != nil {
+		return err
+	}
 	if p == nil {
 		slog.Debug("no choice to seed new episode", "episode", ep.ShortName(), "user", username)
 		return nil
@@ -90,38 +97,50 @@ func (src *seedSource) log(trigger, username string, ep *streams.Episode) {
 
 // seedPlan is userID's plan for ep from the first tier that has one, or nil.
 // The caller holds the user's show lock.
-func (s *Syncer) seedPlan(userID string, ep *streams.Episode) (*plan, seedSource) {
+func (s *Syncer) seedPlan(ctx context.Context, userID string, ep *streams.Episode) (*plan, seedSource, error) {
 	floor, strategy := s.cfg.SubtitleFloor, s.cfg.UpdateStrategy
-	if key, in, ok := s.intentFor(userID, ep); ok && inScope(key, strategy, in.Anchor, ep) {
+	household, err := s.store.HouseholdChoices(ctx, ep.GrandparentRatingKey)
+	if err != nil {
+		return nil, seedSource{}, err
+	}
+	byUser := make(map[string][]store.Choice)
+	for i := range household {
+		byUser[household[i].User] = append(byUser[household[i].User], household[i])
+	}
+	if key, in, ok := governing(byUser[userID], ep); ok && inScope(key, strategy, in.Anchor, ep) {
 		ref := in.RefStreams()
 		return &plan{
 			pick: pickForIntent(ref, floor), ref: ref,
 			basis:      streams.Basis{Version: in.ObservedAt, Source: streams.SourceIntent},
 			observedAt: in.ObservedAt,
-		}, seedSource{choice: ref, tier: streams.SourceIntent}
+		}, seedSource{choice: ref, tier: streams.SourceIntent}, nil
 	}
 
-	covers := coversKey(ep)
-	in, key, from, ok := s.cache.LatestIntentFor(userID, func(owner, key string, in streams.Intent) bool {
-		if !covers(key) {
-			return false
-		}
-		governing, _, ok := s.intentFor(owner, ep)
-		return ok && governing.String() == key && inScope(governing, strategy, in.Anchor, ep)
-	})
-	if ok {
+	delete(byUser, userID)
+	if from, in, ok := newestOther(byUser, strategy, ep); ok {
 		fromName := s.users.Name(from)
-		slog.Debug("seeding from another user's choice", "episode", ep.ShortName(),
-			"from", fromName, "key", textsafe.SanitizeSingleLine(key))
+		slog.Debug("seeding from another user's choice", "episode", ep.ShortName(), "from", fromName)
 		ref := in.RefStreams()
 		return &plan{
 			pick: pickForIntent(ref, floor), ref: ref,
 			basis: streams.Basis{From: from, Version: in.ObservedAt, Source: streams.SourceHousehold},
-		}, seedSource{choice: ref, from: fromName, tier: streams.SourceHousehold}
+		}, seedSource{choice: ref, from: fromName, tier: streams.SourceHousehold}, nil
 	}
 
 	if s.cfg.LanguageProfiles {
-		return s.profilePlan(userID, ep)
+		return s.profilePlan(ctx, userID, ep)
 	}
-	return nil, seedSource{}
+	return nil, seedSource{}, nil
+}
+
+// newestOther returns the newest choice that governs ep for the person who made
+// it, a tie to the smaller user id.
+func newestOther(byUser map[string][]store.Choice, strategy string, ep *streams.Episode) (from string, in streams.Intent, ok bool) {
+	for _, user := range slices.Sorted(maps.Keys(byUser)) {
+		key, theirs, governs := governing(byUser[user], ep)
+		if governs && inScope(key, strategy, theirs.Anchor, ep) && (!ok || theirs.ObservedAt > in.ObservedAt) {
+			from, in, ok = user, theirs, true
+		}
+	}
+	return from, in, ok
 }

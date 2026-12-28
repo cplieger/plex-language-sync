@@ -83,7 +83,7 @@ func New(version string) *Metrics {
 		trackUpdates: measure.NewLabeledCounter("track_updates_total",
 			"Stream selection writes to Plex, by kind (audio, subtitle) and result (set, failed).", measure.UnitCount, []string{"kind", "result"},
 			measure.WithValues("kind", string(TrackAudio), string(TrackSubtitle)), measure.WithValues("result", "set", "failed")),
-		cacheSaveFailures: measure.NewCounter("cache_save_failures_total", "Failed saves of the cache to /config by the deep scan or at shutdown.", measure.UnitCount),
+		cacheSaveFailures: measure.NewCounter("cache_save_failures_total", "Failed saves of what the app learned to /config.", measure.UnitCount),
 		sharedUsers:       measure.NewGauge("shared_users", "Shared Plex users the app currently follows, besides the admin.", measure.UnitNone),
 		refreshLast: measure.NewGauge("token_refresh_last_success_timestamp_seconds",
 			"Unix time plex.tv last returned the shared users' tokens; 0 before the first success.", measure.UnitSeconds),
@@ -208,7 +208,7 @@ func (m *Metrics) TrackUpdate(kind TrackKind, ok bool) {
 	m.trackUpdates.Inc(string(kind), result)
 }
 
-// CacheSaveFailed counts one failed cache save.
+// CacheSaveFailed counts one failed save of the store.
 func (m *Metrics) CacheSaveFailed() {
 	if m != nil {
 		m.cacheSaveFailures.Inc()

@@ -17,12 +17,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -32,12 +34,13 @@ import (
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/textsafe"
-	"github.com/cplieger/plex-language-sync/internal/cache"
 	"github.com/cplieger/plex-language-sync/internal/deepscan"
 	"github.com/cplieger/plex-language-sync/internal/ignore"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plex-language-sync/internal/recent"
+	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 	"github.com/cplieger/plex-language-sync/internal/users"
@@ -49,24 +52,21 @@ import (
 // where the two are joined — neither package imports the other.
 var _ tracksync.PlexReadWriter = (*plex.Client)(nil)
 
-// cacheDir is the on-disk directory for the persisted cache (the split
-// profiles.json / state.json layout; a legacy cache.json is migrated on first
-// load). Moving it strands every existing install's state.
-const cacheDir = "/config"
+// dataDir holds the store and the deep scan's last run. Moving it strands what
+// every existing install has learned.
+const dataDir = "/config"
 
 // lastRunStampName is the deep-analysis last-run record (a scheduler.Stamp
-// file) inside cacheDir, so it survives restarts on the same volume as the
-// cache.
+// file) inside dataDir.
 const lastRunStampName = ".plex-language-sync-last-run"
 
 // version is the release this binary is, stamped by the Dockerfile's
 // BUILD_VERSION build argument; an unstamped build reports "dev".
 var version = "dev"
 
-// shutdownWaitBudget bounds how long run() waits for background loops
-// (user-token refresh + scheduler) to join before persisting the cache
-// on shutdown. If the budget is exceeded the cache is saved anyway — a
-// stale-by-10s cache beats a clean-but-unsaved one.
+// shutdownWaitBudget bounds how long run() waits for the background loops
+// (user-token refresh and scheduler) before it closes the store. A save that
+// runs then is waited for apart, and every earlier one is on the disk.
 const shutdownWaitBudget = 10 * time.Second
 
 // ---------------------------------------------------------------------------
@@ -92,12 +92,9 @@ func run() int {
 		slog.Error("cannot build the health state", "error", err)
 		return 1
 	}
-	if code, ok := checkCacheDir(ctx, cacheDir, cache.CheckDir, live.drain); !ok {
-		return code
-	}
 	metrics := obs.New(version)
 	metrics.DeepScanInterval(cfg.schedulerInterval)
-	stamp := scheduler.NewStamp(filepath.Join(cacheDir, lastRunStampName))
+	stamp := scheduler.NewStamp(filepath.Join(dataDir, lastRunStampName))
 	seedDeepScan(metrics, stamp, deepScanLease(&cfg).Duration(), time.Now())
 
 	// Started before the ops listener: until Run arms the leases, /healthz
@@ -139,21 +136,20 @@ func run() int {
 		return 1
 	}
 
-	// The cache needs no Plex answer, so it loads before the connect loop and
+	// The store needs no Plex answer, so it opens before the connect loop and
 	// /readyz never waits on Plex.
-	c := cache.New()
-	persist := &persister{cache: c, dir: cacheDir, metrics: metrics}
-	snap, code, ok := inspectCache(ctx, cacheDir, live.drain)
-	if !ok {
-		return code
+	st, err := store.Open(ctx, dataDir, version, storeFault(metrics))
+	if err != nil {
+		live.drain()
+		if ctx.Err() != nil {
+			slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
+			return 0
+		}
+		slog.Error("store.open.refused", "error", err, "fix", store.Fix(err))
+		return 1
 	}
-	c.Load(snap)
-	// Reap any temp orphaned by an interrupted Save so they don't accumulate
-	// on the persistent /config volume. Best-effort: a cleanup failure is
-	// non-fatal at startup, so log at Warn and continue.
-	if swept, sweepErr := filesafe.CleanupStaleTemps(ctx, cacheDir, time.Hour); sweepErr != nil || swept.Failed > 0 {
-		slog.Warn("stale temp cleanup failed", "failed", swept.Failed, "error", filesafe.ReduceOSError(sweepErr))
-	}
+	defer closeStore(st, live.drain)
+	removeOldTokens(dataDir)
 
 	live.ready()
 
@@ -182,7 +178,12 @@ func run() int {
 	// request may take up to its 30s timeout, keeps a plex.tv outage from
 	// failing a probe that a restart cannot fix.
 	live.start()
-	defer saveOnShutdown(live.drain, persist.final)
+
+	learned, err := st.Server(ctx, identity.MachineIdentifier)
+	if err != nil {
+		slog.Error("store.open.refused", "error", err, "fix", store.Fix(err))
+		return 1
+	}
 
 	// Before the deep scan and the listener start, so both know the shared
 	// users when plex.tv answers. RefreshLoop retries a failure.
@@ -215,7 +216,7 @@ func run() int {
 	syncer := tracksync.New(
 		syncerConfig(&cfg, ignorePolicy),
 		tracksync.Deps{
-			Cache:      c,
+			Store:      learned,
 			Users:      um,
 			UserClient: syncUserClient,
 			Metrics:    metrics,
@@ -229,31 +230,40 @@ func run() int {
 		},
 		&deepscan.Deps{
 			Plex:       client,
-			Cache:      c,
+			Seeded:     new(recent.Keys),
 			Stamp:      stamp,
 			UserClient: scanUserClient,
 			UsersKnown: um.SharedUsersKnown,
 			Sync:       syncer,
-			SaveCache:  persist.save,
 			Metrics:    metrics,
 			Liveness:   live.deepScanBeater(),
 		},
 	)
 
-	// Join on RefreshLoop + deepscan.Run at shutdown so any in-flight work
-	// completes before the deferred cache save writes its final snapshot.
+	// Join on RefreshLoop and deepscan.Run at shutdown, so work in flight ends
+	// before the store closes.
 	wg.Go(func() {
 		defer close(refreshDone)
 		um.RefreshLoop(ctx, client, identity.MachineIdentifier)
 	})
-	// Bounded wait: once Listen returns we give the background loops
-	// up to shutdownWaitBudget to drain. Past that we save the cache
-	// anyway (stale-by-budget beats unsaved). On timeout we report which
-	// loops are still running so a stuck shutdown points at the laggard.
+	// Bounded wait: once Listen returns the background loops have up to
+	// shutdownWaitBudget to end. The log names one that is still running.
 	defer waitForBackgroundLoops(&wg, refreshDone, schedDone)
 
 	// WebSocket listener (blocks until context cancelled), the websocket
 	// loop's phase after the startup connect.
+	// Nobody knows whether a save reached the disk: the app ends and starts anew,
+	// which writes the store's log again.
+	var lost atomic.Bool
+	go func() {
+		select {
+		case <-st.Stopped():
+			lost.Store(true)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
 	wsCfg := notify.DefaultConfig()
 	wsCfg.Loop = live.websocket
 	notify.NewListener(client, wsCfg).Listen(ctx, &notifyAdapter{
@@ -261,12 +271,16 @@ func run() int {
 		cfg:           &cfg,
 		users:         um,
 		client:        client,
-		cache:         c,
+		announced:     new(recent.Keys),
 		ignore:        ignorePolicy,
 		resolveStalls: &resolveStallCounter{},
 		metrics:       metrics,
 	})
 
+	if lost.Load() {
+		slog.Error("the disk failed at the end of a save, starting again")
+		return 1
+	}
 	slog.Info("shutting down", "cause", context.Cause(ctx))
 	return 0
 }
@@ -340,50 +354,50 @@ func serveOps(ctx context.Context, ops *httpserver.Ops) (done <-chan struct{}) {
 	return stopped
 }
 
-// persister is the runtime save path, used by the deep scan and at shutdown,
-// so each of those failed saves is counted. Once the shutdown save begins it
-// admits no other, so a deep scan that outlasts the drain cannot write after
-// it.
-type persister struct {
-	cache   *cache.Cache
-	metrics *obs.Metrics
-	dir     string
-	mu      sync.Mutex
-	closed  bool
-}
+// storeFaultEvery spaces the log lines of a store that keeps failing. Each
+// failure is counted.
+const storeFaultEvery = time.Minute
 
-func (p *persister) save() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return nil
+// storeFault counts and logs the failures of the store: a failed save as an
+// ERROR in the words the alert rule reads, a failed read as a warning.
+func storeFault(m *obs.Metrics) func(err error, save bool) {
+	var mu sync.Mutex
+	var logged time.Time
+	return func(err error, save bool) {
+		if save {
+			m.CacheSaveFailed()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(logged) < storeFaultEvery {
+			return
+		}
+		logged = time.Now()
+		if save {
+			slog.Error("cache save failed", "error", err)
+			return
+		}
+		slog.Warn("store.read.failed", "error", err)
 	}
-	return p.saveLocked()
 }
 
-func (p *persister) final() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.closed = true
-	return p.saveLocked()
-}
-
-func (p *persister) saveLocked() error {
-	err := p.cache.Save(p.dir)
-	if err != nil {
-		p.metrics.CacheSaveFailed()
-	}
-	return err
-}
-
-// saveOnShutdown drains liveness, so Docker stops passing its probe while the
-// slow save runs, then saves. A failed save here loses the profiles learned
-// since the last one, so it is an ERROR, where a mid-run failure the next pass
-// retries is a WARN.
-func saveOnShutdown(drain func(), save func() error) {
+// closeStore drains liveness, so Docker stops passing its probe, and closes the
+// store.
+func closeStore(st *store.Store, drain func()) {
 	drain()
-	if err := save(); err != nil {
-		slog.Error("cache save on shutdown failed, profiles may be lost", "error", err)
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownWaitBudget)
+	defer cancel()
+	if err := st.Close(ctx); err != nil {
+		slog.Warn("store.close.failed", "error", err)
+	}
+}
+
+// removeOldTokens deletes the file an earlier version kept every shared user's
+// Plex token in.
+func removeOldTokens(dir string) {
+	err := os.Remove(filepath.Join(dir, "tokens.json"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("cannot remove tokens.json, which the app no longer uses", "error", filesafe.ReduceOSError(err))
 	}
 }
 
@@ -400,53 +414,10 @@ func syncerConfig(cfg *config, policy *ignore.Policy) tracksync.Config {
 	}
 }
 
-// checkCacheDir reports whether startup may continue past check, cache.CheckDir
-// in the app; when it may not, it calls drain and code is the exit code. A stop
-// that arrives while the check passes stops the start here too.
-func checkCacheDir(ctx context.Context, dir string, check func(context.Context, string) error, drain func()) (code int, ok bool) {
-	err := check(ctx, dir)
-	if err == nil && ctx.Err() == nil {
-		return 0, true
-	}
-	drain()
-	if ctx.Err() != nil {
-		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
-		return 0, false
-	}
-	slog.Error("cache directory cannot be used", "error", err)
-	return 1, false
-}
-
-// inspectCache reads the cache in dir, and reports whether startup may
-// continue; when it may not, it calls drain and code is the exit code.
-func inspectCache(ctx context.Context, dir string, drain func()) (snap *cache.Snapshot, code int, ok bool) {
-	snap, err := cache.Inspect(ctx, dir)
-	if err == nil {
-		return snap, 0, true
-	}
-	drain()
-	if ctx.Err() != nil {
-		slog.Info("shutdown requested during startup", "cause", context.Cause(ctx))
-		return nil, 0, false
-	}
-	logCacheRefusal(err)
-	return nil, 1, false
-}
-
-// logCacheRefusal logs why the start refuses the cache: a cache file, named
-// with its remedy, or the folder itself.
-func logCacheRefusal(err error) {
-	if fe, ok := errors.AsType[*cache.FileError](err); ok {
-		slog.Error("cache.file.refused", "file", fe.Name, "error", fe.Err, "fix", fe.Fix())
-		return
-	}
-	slog.Error("cache directory cannot be used", "error", err)
-}
-
 // waitForBackgroundLoops blocks until the user-token-refresh and scheduler
 // loops join, or until shutdownWaitBudget elapses, whichever comes first. On
 // timeout it logs which loops are still running so a stuck shutdown points at
-// the laggard before the deferred cache save runs.
+// the laggard before the store closes.
 func waitForBackgroundLoops(wg *sync.WaitGroup, refreshDone, schedDone <-chan struct{}) {
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
@@ -464,7 +435,7 @@ func waitForBackgroundLoops(wg *sync.WaitGroup, refreshDone, schedDone <-chan st
 		default:
 			stuck = append(stuck, "scheduler")
 		}
-		slog.Warn("shutdown wait budget exceeded, saving cache anyway",
+		slog.Warn("shutdown wait budget exceeded, closing the store anyway",
 			"budget", shutdownWaitBudget, "still_running", stuck)
 	}
 }
@@ -588,15 +559,16 @@ type episodeSkipper interface {
 // notifyAdapter joins the notify listener to the syncer. It gates play
 // events on cfg.triggerOnPlay; the syncer owns the seeding switch that
 // timeline events follow. The handlers live here, not in tracksync, because
-// the events are notify types and the ignore and dedup rules mix cache state
-// with config.
+// the events are notify types and the ignore and dedup rules mix state with
+// config.
 type notifyAdapter struct {
 	syncer *tracksync.Syncer
 	cfg    *config
 	users  *users.Manager
 	client *plex.Client
-	cache  *cache.Cache
-	ignore episodeSkipper
+	// announced remembers the episodes handled lately.
+	announced *recent.Keys
+	ignore    episodeSkipper
 	// resolveStalls carries the identity-resolution failure run across
 	// events so the expected failures stay quiet and a real stall speaks
 	// once. A nil counter counts nothing (see resolveStallCounter).
@@ -654,7 +626,7 @@ func (n *notifyAdapter) handlePlayEvent(ctx context.Context, ev notify.PlayEvent
 		return
 	}
 
-	// Observe's only error is the context's; Plex re-announces the play.
+	// Plex re-announces the play. The store logs its own failures.
 	if err := n.syncer.Observe(ctx, userID, episode, "play"); err != nil {
 		slog.Debug("play event: stopped before the choice was applied",
 			"key", textsafe.SanitizeSingleLine(ev.RatingKey), "user", username, "error", err)
@@ -876,14 +848,9 @@ func (n *notifyAdapter) handleTimeline(ctx context.Context, entries []notify.Tim
 			continue
 		}
 
-		cacheKey := notify.BuildTimelineCacheKey(entry.ItemID)
-		// Uses the WasRecentlyProcessed/MarkProcessed pair rather than the
-		// atomic CheckAndMark: the key is marked (below) only after the
-		// entry is confirmed a real, non-ignored episode, so an irrelevant
-		// or ignored entry never suppresses a later genuine event for the
-		// same ItemID. Safe without atomicity here because timeline entries
-		// are processed serially by the single listener goroutine.
-		if n.cache.WasRecentlyProcessed(cacheKey) {
+		// Marked only below, once the entry is a real episode that is not
+		// ignored, so no other entry holds back a later event for the item.
+		if n.announced.Seen(entry.ItemID) {
 			continue
 		}
 
@@ -906,8 +873,10 @@ func (n *notifyAdapter) handleTimeline(ctx context.Context, entries []notify.Tim
 			"episode", episode.ShortName(),
 			"action", action)
 
-		n.cache.MarkProcessed(cacheKey)
+		n.announced.Mark(entry.ItemID)
 
-		n.syncer.SeedEpisode(ctx, episode, action)
+		if err := n.syncer.SeedEpisode(ctx, episode, action); err != nil {
+			slog.Debug("timeline: stopped before every user was seeded", "episode", episode.ShortName(), "error", err)
+		}
 	}
 }

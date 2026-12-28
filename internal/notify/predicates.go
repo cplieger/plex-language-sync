@@ -1,7 +1,6 @@
 package notify
 
 import (
-	"github.com/cplieger/plex-language-sync/internal/cache"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plexapi/v4"
 )
@@ -58,11 +57,4 @@ func TimelineAction(entry *TimelineEntry) string {
 		return scanActionNew
 	}
 	return scanActionUpdated
-}
-
-// BuildTimelineCacheKey builds the per-episode timeline dedup key. It is
-// not escaped: itemID is the whole remainder of the key, so the mapping is
-// injective whatever its contents.
-func BuildTimelineCacheKey(itemID string) string {
-	return cache.KeyPrefixTimeline + itemID
 }

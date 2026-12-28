@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/users"
 	"github.com/cplieger/plexapi/v4"
@@ -40,23 +41,20 @@ type PlexReadWriter interface {
 // silently drop the target user's preference.
 type userClientFunc func(userID string) PlexReadWriter
 
-// cacheStore is the knowledge this package creates and re-reads: the learned
-// audio->subtitle profiles, each user's recorded choices by scope key, and
-// the record of what the app left on each episode for each user.
-type cacheStore interface {
-	LearnLanguageProfile(userID string, choice streams.LanguageChoice)
-	SubtitleLangForAudio(userID, audioLang string) (string, bool)
-	// RecordIntent stores a user's observed track selection under a scope
-	// key (event-plane only: callers record what they witnessed at a
-	// resolved play session, never a reconstructed attribution).
-	RecordIntent(userID, key string, intent *streams.Intent)
-	IntentFor(userID, key string) (streams.Intent, bool)
-	NewestObservedAt(userID string, match func(key string) bool) int64
-	// LatestIntentFor runs match with no cache lock held, so match may read
-	// the cache.
-	LatestIntentFor(exceptUser string, match func(user, key string, in streams.Intent) bool) (in streams.Intent, key, fromUser string, ok bool)
-	AppliedFor(userID, ratingKey string) (streams.Applied, bool)
-	RecordApplied(userID, ratingKey string, a streams.Applied)
+// memory is the knowledge this package creates and re-reads: each person's
+// choices for a show, the subtitle language they take to an audio language, and
+// what the app left on each episode for each of them. Every error is one of the
+// store or of the context, and ends what the caller is doing.
+type memory interface {
+	Choices(ctx context.Context, userID, show string) ([]store.Choice, error)
+	HouseholdChoices(ctx context.Context, show string) ([]store.Choice, error)
+	// SaveChoice is for a pick that was seen in a play session, never for one
+	// worked out later. profile is nil when the pick teaches no language.
+	// learned says that it taught something new.
+	SaveChoice(ctx context.Context, c *store.Choice, profile *streams.LanguageChoice) (learned bool, err error)
+	SubtitleFor(ctx context.Context, userID, audioLang string) (string, bool, error)
+	Applied(ctx context.Context, userID, episode string) (streams.Applied, bool, error)
+	SaveApplied(ctx context.Context, userID, episode string, a *streams.Applied) error
 }
 
 // userLookup enumerates the users to fan out to and names them for logs.

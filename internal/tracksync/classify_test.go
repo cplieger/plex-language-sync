@@ -62,7 +62,6 @@ func TestClassify(t *testing.T) {
 	intentPtBR := intentOf(regionAudio(9005, "pt-BR"), nil, streams.Anchor{RatingKey: "1001", Season: 1, Index: 1, AudioID: 9005})
 	intentNoSub := intentOf(jpn, nil, streams.Anchor{RatingKey: "1001", Season: 1, Index: 1, AudioID: 9002})
 	intentCommentary := intentOf(commentary, &eng, streams.Anchor{RatingKey: "1001", Season: 1, Index: 1, AudioID: 9004, SubtitleID: 9011})
-	intentLegacy := intentOf(jpn, &eng, streams.Anchor{})
 	stale := appliedOn(9001, 9011)
 	stale.PartID = 4001
 	subtitleUnknown := streams.Applied{At: 200, PartID: 5001, AudioID: 9002, SubtitleUnknown: true}
@@ -199,16 +198,6 @@ func TestClassify(t *testing.T) {
 				Applied: appliedOn(9001, 9011), HasApplied: true,
 			},
 			want: verdictRepeat, pair: inherited,
-		},
-		{
-			name: "legacy anchor never inherits by the anchor rule",
-			in:   classifyInput{Played: playedEp("", 1, on(jpn), eng), Intent: intentLegacy, HasIntent: true},
-			want: verdictChoice, pair: pairView{audio: "0:jpn"},
-		},
-		{
-			name: "legacy anchor with every kind inherited is an echo, never a repeat",
-			in:   classifyInput{Played: playedEp("", 1, on(jpn), on(eng)), Intent: intentLegacy, HasIntent: true},
-			want: verdictEcho, pair: inherited,
 		},
 		{
 			name: "commentary choice keeps any subtitle where its language is missing",

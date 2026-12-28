@@ -10,6 +10,7 @@ import (
 	"github.com/cplieger/go/apptest/alertrules"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/slogx/capture"
+	"github.com/cplieger/plex-language-sync/internal/recent"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 )
 
@@ -21,7 +22,7 @@ func passLog(t *testing.T, plx plexReader) []string {
 	h, _ := slogx.NewHandler(slogx.Options{Output: &buf, Level: slog.LevelInfo})
 	capture.SwapDefault(t, slog.New(h))
 	sched := New(Config{Enable: true}, &Deps{
-		Plex: plx, Cache: fakeapi.NewCache(), Stamp: testStamp(t),
+		Plex: plx, Seeded: new(recent.Keys), Stamp: testStamp(t),
 		UserClient: func(string) EpisodeReader { return nil }, Sync: &fakeSyncer{},
 	})
 	sched.deepAnalysisCore(t.Context())

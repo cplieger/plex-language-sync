@@ -146,27 +146,6 @@ func TestIsPausedPlayEvent(t *testing.T) {
 	}
 }
 
-func TestBuildTimelineCacheKey(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name   string
-		itemID string
-		want   string
-	}{
-		{name: "typical", itemID: "1234", want: "timeline:1234"},
-		{name: "empty", itemID: "", want: "timeline:"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := BuildTimelineCacheKey(tt.itemID)
-			if got != tt.want {
-				t.Errorf("BuildTimelineCacheKey(%q) = %q, want %q", tt.itemID, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestIsRelevantTimelineEntry(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
