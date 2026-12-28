@@ -1812,11 +1812,11 @@ func TestIsFatalStartupErrorFollowsIsTransient(t *testing.T) {
 }
 
 // inheritedEnv returns the parent's environment without the entries that
-// start with one of prefixes.
-func inheritedEnv(prefixes []string) []string {
+// start with one of configEnvPrefixes.
+func inheritedEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(kv, p) }) {
+		if !slices.ContainsFunc(configEnvPrefixes, func(p string) bool { return strings.HasPrefix(kv, p) }) {
 			env = append(env, kv)
 		}
 	}
@@ -1971,13 +1971,13 @@ var configEnvPrefixes = []string{
 }
 
 // runConfigChild runs TestLoadConfigProcess in a child whose environment is
-// inheritedEnv(configEnvPrefixes) plus env. It returns the
+// inheritedEnv() plus env. It returns the
 // child's stderr, its stdout and cmd.Run's error.
 func runConfigChild(t *testing.T, env []string) (stderr, stdout string, err error) {
 	t.Helper()
 	var outBuf, errBuf bytes.Buffer
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLoadConfigProcess$", "-test.count=1", "-plex-language-sync.config-child")
-	cmd.Env = append(inheritedEnv(configEnvPrefixes), "GORACE=atexit_sleep_ms=0")
+	cmd.Env = append(inheritedEnv(), "GORACE=atexit_sleep_ms=0")
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
