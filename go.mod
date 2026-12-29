@@ -15,7 +15,7 @@ require (
 	github.com/cplieger/go/measure/v3 v3.0.0-dev.7
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.34
 	github.com/cplieger/go/slogx v1.2.0-dev.8
-	github.com/cplieger/go/sqlitestore v1.0.0-dev.12
+	github.com/cplieger/go/sqlitestore v1.0.0-dev.13
 	github.com/cplieger/go/textsafe v1.2.0-dev.4
 	github.com/cplieger/go/urlform v1.3.0-dev.6
 	github.com/cplieger/langtag/v3 v3.3.0-dev.16
