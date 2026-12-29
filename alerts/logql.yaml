@@ -4,7 +4,7 @@
 # only here, and PlexLanguageSyncDown and PlexLanguageSyncWebSocketDown, only
 # there, cover its causes. Here it covers a restart loop and a WebSocket that
 # will not reconnect. A clean stop logs nothing, so only the two Stalled
-# deadmans notice it. The deep scan deadman's 50h window fits the default 24h
+# deadmans and the one of the nightly backup notice it. The deep scan deadman's 50h window fits the default 24h
 # DEEP_SCAN_INTERVAL: for another, set two intervals plus 2h, and with the scan
 # off, drop it. Thresholds and severity labels are starting points. Change the
 # container selector to your log collector's label, such as job or service.
@@ -72,15 +72,17 @@ groups:
           sum by (container) (count_over_time(
             {container="plex-language-sync"} |= `msg=backup.failed` [3h]
           )) >= 3
-        for: 0m
+          or absent_over_time({container="plex-language-sync"} |= `msg=backup.made` [50h])
+        for: 1h
         labels:
           severity: warning
         annotations:
-          summary: "plex-language-sync has no backup of last night"
+          summary: "plex-language-sync has no new backup"
           description: >
             The nightly backup of what the app learned failed three times in
-            three hours. Read the `backup.failed` line. The disk of /config may
-            be full, or the container user may not write to /config/backups.
+            three hours, or none was made in two nights. Read the
+            `backup.failed` line, or check that the container runs and its log
+            arrives.
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: |
           sum by (container) (count_over_time(
