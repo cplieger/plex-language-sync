@@ -69,14 +69,14 @@ groups:
             holds 6h and does not track recovery.
       - alert: PlexLanguageSyncBackupLate
         expr: |
-          absent_over_time({container="plex-language-sync"} |= `msg=backup.made` [28h])
+          absent_over_time({container="plex-language-sync"} |= `msg=backup.made` [50h])
         for: 1h
         labels:
           severity: warning
         annotations:
           summary: "plex-language-sync has no backup of last night"
           description: >
-            No backup of what the app learned in 28 hours. Look for a
+            No backup of what the app learned in two nights. Look for a
             `backup.failed` line: the disk of /config may be full. Without one,
             check that the container runs and its log arrives.
       - alert: PlexLanguageSyncCacheSaveFailed
