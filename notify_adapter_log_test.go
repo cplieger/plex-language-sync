@@ -2,19 +2,14 @@ package main
 
 import (
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/recent"
-	"github.com/cplieger/plex-language-sync/internal/testsupport/plexclient"
 	"github.com/cplieger/plex-language-sync/internal/users"
 )
 
@@ -37,40 +32,30 @@ func assertNoUnsafeRunes(t *testing.T, rec *capture.Recorder) {
 	}
 }
 
-func sessionServer(t *testing.T, userID, title, client string) *plex.Client {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[` +
-			`{"User":{"id":"` + userID + `","title":"` + title + `"},"Player":{"machineIdentifier":"` + client + `"}}]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
-	return plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-}
-
 func TestHandlePlayEvent_sanitizesNotificationValuesInLogs(t *testing.T) {
-	const jsonHostileTitle = `bob\nlevel=ERROR \u202eevil`
+	const hostileTitle = "bob\nlevel=ERROR \u202eevil"
 	tests := []struct {
 		name    string
-		userID  string
+		userID  int
 		wantMsg string
 	}{
 		// The admin resolves to the admin client, so the episode fetch runs
 		// and fails on the hostile rating key.
-		{name: "episode fetch fails", userID: "1", wantMsg: "play event: failed to fetch episode"},
+		{name: "episode fetch fails", userID: 1, wantMsg: "play event: failed to fetch episode"},
 		// A user the manager does not know has no per-user client.
-		{name: "no per-user client", userID: "9", wantMsg: "play event: no per-user client available"},
+		{name: "no per-user client", userID: 9, wantMsg: "play event: no per-user client available"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := capture.Default(t)
+			s, client := newFakePlex(t)
+			s.SetSessions(sessionOf(tt.userID, hostileTitle, "mac-A"))
 			mgr := users.NewManager(nil)
 			mgr.Init(&plex.User{ID: "1", Name: "admin"})
 			adapter := &notifyAdapter{
 				cfg:       &config{triggerOnPlay: true},
 				users:     mgr,
-				client:    sessionServer(t, tt.userID, jsonHostileTitle, "mac-A"),
+				client:    client,
 				announced: new(recent.Keys),
 			}
 
@@ -148,7 +133,8 @@ func TestSkipUnattributedPlayEvent_sanitizesNotificationValuesInLogs(t *testing.
 
 func TestHandleTimeline_sanitizesItemIDInLogs(t *testing.T) {
 	rec := capture.Default(t)
-	adapter := newTestAdapter(t, false, true)
+	_, client := newFakePlex(t)
+	adapter := newTestAdapter(t, client, false, true)
 
 	adapter.OnTimeline(t.Context(), []notify.TimelineEntry{{ItemID: hostile, Type: 4, MetadataState: "created"}})
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
+	"github.com/cplieger/plexapi/v4/plextest"
 )
 
 // defaultConfig is the part of an install's config with every setting at its
@@ -336,42 +336,27 @@ func TestListenLongOutageStaysHealthy(t *testing.T) {
 }
 
 // A degraded start that ends logs the recovery with how long Plex was
-// unreachable, measured from the first failed attempt. Plex answers only once
-// the app has started degraded, so every try of the first attempt fails.
+// unreachable, measured from the first failed attempt.
 func TestConnectAndResolveAdminRecoveryLogsTheOutageDuration(t *testing.T) {
 	rec := capture.Default(t)
-	live := mustLiveness(t, filepath.Join(t.TempDir(), "healthy"), defaultConfig())
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case !live.serving.Load():
-			w.WriteHeader(http.StatusServiceUnavailable)
-		case r.URL.Path == "/":
-			_, _ = w.Write([]byte(`{"MediaContainer":{"friendlyName":"Plex","machineIdentifier":"abc","version":"1.40"}}`))
-		case r.URL.Path == "/myplex/account":
-			_, _ = w.Write([]byte(`{"username":"admin"}`))
-		case r.URL.Path == "/accounts":
-			_, _ = w.Write([]byte(`{"MediaContainer":{"Account":[{"name":"admin","id":1}]}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	client, err := plex.NewClient(plex.Options{ServerURL: srv.URL, Token: masked.NewSecret("test-token")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		live := mustLiveness(t, filepath.Join(t.TempDir(), "healthy"), defaultConfig())
+		s, client := newFakePlex(t)
+		s.Queue("GET /", plextest.Answer{Status: http.StatusServiceUnavailable},
+			plextest.Answer{Body: `{"MediaContainer":{"friendlyName":"Plex","machineIdentifier":"abc","version":"1.40"}}`})
+		s.Answer("GET /accounts", plextest.Answer{Body: `{"MediaContainer":{"Account":[{"name":"admin","id":1}]}}`})
 
-	start := time.Now()
-	if _, _, err := connectAndResolveAdmin(t.Context(), client, live); err != nil {
-		t.Fatalf("connectAndResolveAdmin = %v, want success on the retry", err)
-	}
-	elapsed := time.Since(start)
-	raw, ok := rec.AttrValue("plex connection recovered; leaving degraded state", "duration")
-	if !ok {
-		t.Fatalf("no recovery line with a duration; got %v", rec.Messages())
-	}
-	got, err := time.ParseDuration(raw)
-	if err != nil || got < startupBaseBackoff || got > elapsed.Round(time.Second) {
-		t.Errorf("recovery duration = %q, want between %v and %v", raw, startupBaseBackoff, elapsed.Round(time.Second))
-	}
+		start := time.Now()
+		if _, _, err := connectAndResolveAdmin(t.Context(), client, live); err != nil {
+			t.Fatalf("connectAndResolveAdmin = %v, want success on the retry", err)
+		}
+		want := time.Since(start).Round(time.Second)
+		if want < startupBaseBackoff {
+			t.Fatalf("the retry came after %v, want at least %v", want, startupBaseBackoff)
+		}
+		raw, ok := rec.AttrValue("plex connection recovered; leaving degraded state", "duration")
+		if !ok || raw != want.String() {
+			t.Errorf("recovery duration = %q (found %t), want %v; log %v", raw, ok, want, rec.Messages())
+		}
+	})
 }
