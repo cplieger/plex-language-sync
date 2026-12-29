@@ -10,7 +10,7 @@ import (
 
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/recent"

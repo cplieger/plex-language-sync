@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 )
 
