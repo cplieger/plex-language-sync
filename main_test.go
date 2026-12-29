@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,7 +28,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -48,6 +48,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 	"github.com/cplieger/plex-language-sync/internal/users"
 	"github.com/cplieger/plexapi/v4"
+	"github.com/cplieger/plexapi/v4/plextest"
 )
 
 // ---------------------------------------------------------------------------
@@ -646,25 +647,38 @@ func newTimelineSyncer(c *fakeapi.Memory, mgr *users.Manager, seed bool) *tracks
 	})
 }
 
-func newTestAdapter(t *testing.T, triggerOnPlay, seed bool) *notifyAdapter {
+// newFakePlex is a fake Plex server and its owner's client.
+func newFakePlex(t *testing.T) (*plextest.Server, *plex.Client) {
 	t.Helper()
-	parsed, _ := url.Parse("http://example.test")
-	keys := new(recent.Keys)
-	c := fakeapi.NewMemory(t)
-	client := plexclient.NewFromHTTP(parsed, masked.NewSecret("test-token"), plexclient.Options{})
+	s := plextest.New(t)
+	return s, plexclient.NewFromHTTP(&url.URL{Scheme: "http", Host: "plex.test"}, masked.NewSecret(plextest.Token),
+		plexclient.Options{HTTP: &http.Client{Transport: s.Transport()}})
+}
+
+// sessionOf is an active session of a user on a client.
+func sessionOf(userID int, title, client string) plexapi.Item {
+	return plexapi.Item{
+		User:   &plexapi.SessionUser{ID: plexapi.FlexInt(userID), Title: title},
+		Player: &plexapi.Player{MachineIdentifier: client},
+	}
+}
+
+func newTestAdapter(t *testing.T, client *plex.Client, triggerOnPlay, seed bool) *notifyAdapter {
+	t.Helper()
 	mgr := users.NewManager(nil)
 	mgr.Init(&plex.User{ID: "1", Name: "admin"})
 	return &notifyAdapter{
-		syncer:    newTimelineSyncer(c, mgr, seed),
+		syncer:    newTimelineSyncer(fakeapi.NewMemory(t), mgr, seed),
 		cfg:       &config{triggerOnPlay: triggerOnPlay},
 		users:     mgr,
 		client:    client,
-		announced: keys,
+		announced: new(recent.Keys),
 	}
 }
 
 func TestResolvePlayEventUser_noClientIdentifier_failsClosed(t *testing.T) {
-	adapter := newTestAdapter(t, true, false)
+	_, client := newFakePlex(t)
+	adapter := newTestAdapter(t, client, true, false)
 	ev := notify.PlayEvent{State: "playing", RatingKey: "100"}
 
 	uid, uname, ok := adapter.resolvePlayEventUser(t.Context(), ev)
@@ -674,107 +688,51 @@ func TestResolvePlayEventUser_noClientIdentifier_failsClosed(t *testing.T) {
 	}
 }
 
-// playServer is a Plex server for one admin user "1" playing on client
-// "mac-A": a show 1001 whose episodes hold one Japanese and one English
-// audio stream each, the user's selection per part changed by PUTs.
-type playServer struct {
-	selected map[int]int // part id -> selected audio stream id
-	mu       sync.Mutex
-	lists    int // allLeaves reads
-	puts     int
-}
-
-// playEpisodes are the show's episodes: rating key, part, Japanese audio
-// id and English audio id.
-var playEpisodes = []struct {
-	rk         string
-	part       int
-	jpn, eng   int
-	initialEng bool
-}{
-	{rk: "2001", part: 5001, jpn: 9001, eng: 9002},
-	{rk: "2002", part: 5002, jpn: 9011, eng: 9012, initialEng: true},
-}
-
-func newPlayServer(t *testing.T) (*playServer, *plex.Client) {
+// setShow sets show 1001 to two episodes, each with a Japanese and an English
+// audio stream (9001 and 9002 on part 5001, 9011 and 9012 on part 5002), the
+// given stream of each selected.
+func setShow(t *testing.T, s *plextest.Server, first, second plexapi.FlexInt) {
 	t.Helper()
-	ps := &playServer{selected: map[int]int{}}
-	for _, e := range playEpisodes {
-		ps.selected[e.part] = e.jpn
-		if e.initialEng {
-			ps.selected[e.part] = e.eng
+	episode := func(rk string, index, part, jpn, selected plexapi.FlexInt) plexapi.Item {
+		audio := func(id plexapi.FlexInt, lang string) plexapi.Stream {
+			return plexapi.Stream{ID: id, StreamType: plexapi.StreamTypeAudio, LanguageCode: lang, Selected: id == selected}
+		}
+		return plexapi.Item{
+			RatingKey: rk, ParentRatingKey: "3001", GrandparentRatingKey: "1001", GrandparentTitle: "Example Show",
+			Type: plexapi.TypeEpisode, ParentIndex: 1, Index: index,
+			Media: []plexapi.Media{{Part: []plexapi.Part{{ID: part, Stream: []plexapi.Stream{audio(jpn, "jpn"), audio(jpn+1, "eng")}}}}},
 		}
 	}
-	srv := httptest.NewServer(http.HandlerFunc(ps.serve))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
-	return ps, plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-}
-
-func (ps *playServer) serve(w http.ResponseWriter, r *http.Request) {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	switch {
-	case r.URL.Path == "/status/sessions":
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[` +
-			`{"User":{"id":"1","title":"admin"},"Player":{"machineIdentifier":"mac-A"}}]}}`))
-	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/library/parts/"):
-		ps.puts++
-		part, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/library/parts/"))
-		if id, err := strconv.Atoi(r.URL.Query().Get("audioStreamID")); err == nil {
-			ps.selected[part] = id
-		}
-	case r.URL.Path == "/library/metadata/1001/allLeaves":
-		ps.lists++
-		ps.writeEpisodes(w, "")
-	case strings.HasPrefix(r.URL.Path, "/library/metadata/"):
-		ps.writeEpisodes(w, strings.TrimPrefix(r.URL.Path, "/library/metadata/"))
-	default:
-		http.NotFound(w, r)
+	episodes := []plexapi.Item{episode("2001", 1, 5001, 9001, first), episode("2002", 2, 5002, 9011, second)}
+	leaves, err := json.Marshal(map[string]any{"MediaContainer": map[string]any{"Metadata": episodes}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	s.SetItems("1", episodes...)
+	s.Answer("GET /library/metadata/1001/allLeaves", plextest.Answer{Body: string(leaves)})
 }
 
-// writeEpisodes answers with the episode rk, or every episode when rk is empty.
-func (ps *playServer) writeEpisodes(w http.ResponseWriter, rk string) {
-	var items []string
-	for i, e := range playEpisodes {
-		if rk != "" && rk != e.rk {
-			continue
-		}
-		stream := func(id int, lang string) string {
-			sel := ""
-			if ps.selected[e.part] == id {
-				sel = `,"selected":true`
-			}
-			return fmt.Sprintf(`{"id":%d,"streamType":2,"languageCode":%q%s}`, id, lang, sel)
-		}
-		items = append(items, fmt.Sprintf(`{"ratingKey":%q,"parentRatingKey":"3001","grandparentRatingKey":"1001",`+
-			`"grandparentTitle":"Example Show","type":"episode","parentIndex":1,"index":%d,`+
-			`"Media":[{"Part":[{"id":%d,"Stream":[%s,%s]}]}]}`,
-			e.rk, i+1, e.part, stream(e.jpn, "jpn"), stream(e.eng, "eng")))
-	}
-	_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[` + strings.Join(items, ",") + `]}}`))
+// newPlayServer is a fake Plex with the admin playing on client "mac-A" and
+// show 1001, Japanese on the first episode and English on the second. It takes
+// writes to the second episode alone.
+func newPlayServer(t *testing.T) (*plextest.Server, *plex.Client) {
+	t.Helper()
+	s, client := newFakePlex(t)
+	s.SetSessions(sessionOf(1, "admin", "mac-A"))
+	setShow(t, s, 9001, 9012)
+	s.Answer("PUT /library/parts/5002?*", plextest.Answer{})
+	return s, client
 }
 
-// selectOn is the user picking audio id on part in a player.
-func (ps *playServer) selectOn(part, id int) {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	ps.selected[part] = id
+// requestsWith returns the requests s got that begin with prefix.
+func requestsWith(s *plextest.Server, prefix string) []string {
+	return slices.DeleteFunc(s.Requests(), func(r string) bool { return !strings.HasPrefix(r, prefix) })
 }
 
-func (ps *playServer) counts() (lists, puts int) {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	return ps.lists, ps.puts
-}
-
-func (ps *playServer) audioOn(part int) int {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	return ps.selected[part]
-}
+const (
+	putJapanese = "PUT /library/parts/5002?audioStreamID=9011&allParts=1"
+	putEnglish  = "PUT /library/parts/5002?audioStreamID=9012&allParts=1"
+)
 
 func newPlayAdapter(t *testing.T, client *plex.Client) (*notifyAdapter, *fakeapi.Memory) {
 	t.Helper()
@@ -801,37 +759,33 @@ func newPlayAdapter(t *testing.T, client *plex.Client) (*notifyAdapter, *fakeapi
 var playOfFirst = notify.PlayEvent{State: "playing", RatingKey: "2001", ClientIdentifier: "mac-A"}
 
 func TestPlayEventReannouncementWritesOnce(t *testing.T) {
-	ps, client := newPlayServer(t)
+	s, client := newPlayServer(t)
 	adapter, _ := newPlayAdapter(t, client)
 
 	for range 3 {
 		adapter.OnPlay(t.Context(), playOfFirst)
 	}
 
-	lists, puts := ps.counts()
-	if lists != 1 || puts != 1 {
-		t.Errorf("three announcements of one play listed the show %d times and wrote %d streams, want 1 and 1 (the Japanese audio on the second episode)", lists, puts)
+	if lists := requestsWith(s, "GET /library/metadata/1001/allLeaves"); len(lists) != 1 {
+		t.Errorf("three announcements of one play listed the show %d times, want 1", len(lists))
 	}
-	if got := ps.audioOn(5002); got != 9011 {
-		t.Errorf("second episode audio = %d, want 9011 (Japanese)", got)
+	if puts := requestsWith(s, "PUT "); !slices.Equal(puts, []string{putJapanese}) {
+		t.Errorf("three announcements of one play wrote %q, want the Japanese audio on the second episode once", puts)
 	}
 }
 
 func TestPlayEventSwitchBackPropagates(t *testing.T) {
-	ps, client := newPlayServer(t)
+	s, client := newPlayServer(t)
 	adapter, c := newPlayAdapter(t, client)
 
 	adapter.OnPlay(t.Context(), playOfFirst)
-	ps.selectOn(5001, 9002)
+	setShow(t, s, 9002, 9011) // the write took, and the user picks English
 	adapter.OnPlay(t.Context(), playOfFirst)
-	if got := ps.audioOn(5002); got != 9012 {
-		t.Fatalf("second episode audio after the switch to English = %d, want 9012", got)
-	}
-	ps.selectOn(5001, 9001)
+	setShow(t, s, 9001, 9012) // the write took, and the user picks Japanese again
 	adapter.OnPlay(t.Context(), playOfFirst)
 
-	if got := ps.audioOn(5002); got != 9011 {
-		t.Errorf("second episode audio after switching back = %d, want 9011 (Japanese)", got)
+	if puts, want := requestsWith(s, "PUT "), []string{putJapanese, putEnglish, putJapanese}; !slices.Equal(puts, want) {
+		t.Errorf("writes = %q, want %q", puts, want)
 	}
 	if in, ok := c.IntentFor("1", "1001"); !ok || in.Audio.LanguageCode != "jpn" {
 		t.Errorf("recorded choice = %+v (found %v), want Japanese", in.Audio, ok)
@@ -922,50 +876,29 @@ func TestWaitForBackgroundLoops_budgetExceeded_onlySchedulerStuck(t *testing.T) 
 }
 
 func TestNotifyAdapterGates_shortCircuitBeforeHTTP(t *testing.T) {
-	var hits atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
-
-	build := func(play, seed bool) *notifyAdapter {
-		keys := new(recent.Keys)
-		c := fakeapi.NewMemory(t)
-		mgr := users.NewManager(nil)
-		mgr.Init(&plex.User{ID: "1", Name: "admin"})
-		client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-		return &notifyAdapter{
-			syncer:    newTimelineSyncer(c, mgr, seed),
-			cfg:       &config{triggerOnPlay: play},
-			users:     mgr,
-			client:    client,
-			announced: keys,
-		}
-	}
-
+	s, client := newFakePlex(t)
 	relevantPlay := notify.PlayEvent{State: "playing", RatingKey: "1", ClientIdentifier: "mac-A"}
-	relevantTimeline := []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}}
 	ctx := t.Context()
 
 	// Gates disabled: neither dispatch path may reach the Plex client.
-	off := build(false, false)
+	off := newTestAdapter(t, client, false, false)
 	off.OnPlay(ctx, relevantPlay)
-	off.OnTimeline(ctx, relevantTimeline)
-	if n := hits.Load(); n != 0 {
-		t.Fatalf("gates disabled but Plex client hit %d time(s); trigger-gate short-circuit regressed", n)
+	off.OnTimeline(ctx, createdEpisode)
+	if got := s.Requests(); len(got) != 0 {
+		t.Fatalf("gates disabled but Plex was asked %q; trigger-gate short-circuit regressed", got)
 	}
 
 	// Positive control: with the play gate enabled the same relevant event
-	// reaches the Plex client (the session lookup 404s, so the fail-closed
-	// resolve skips before any syncer call). Proves the counter is wired, so
-	// the gate-disabled assertion above cannot pass vacuously.
-	build(true, false).OnPlay(ctx, relevantPlay)
-	if hits.Load() == 0 {
-		t.Fatal("play gate enabled but Plex client was never hit; counter wiring is broken")
+	// reaches the Plex client (no session is active, so the fail-closed
+	// resolve skips before any syncer call).
+	newTestAdapter(t, client, true, false).OnPlay(ctx, relevantPlay)
+	if len(s.Requests()) == 0 {
+		t.Fatal("play gate enabled but Plex was never asked; the assertion above is vacuous")
 	}
 }
+
+// createdEpisode announces item 1 as a new episode.
+var createdEpisode = []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}}
 
 // TestHandleTimeline_nonEpisodeNotMarked pins handleTimeline's mark-on-success
 // ordering: MarkProcessed must run only AFTER the entry is confirmed a real,
@@ -974,40 +907,17 @@ func TestNotifyAdapterGates_shortCircuitBeforeHTTP(t *testing.T) {
 // entry whose fetched item is a non-episode (a movie) and asserts the cache key
 // is NOT marked (the over-suppression failure mode).
 func TestHandleTimeline_nonEpisodeNotMarked(t *testing.T) {
-	var hits atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"movie"}]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
+	s, client := newFakePlex(t)
+	s.SetItems("1", plexapi.Item{RatingKey: "1", Type: "movie"})
+	adapter := newTestAdapter(t, client, false, true)
 
-	keys := new(recent.Keys)
-	c := fakeapi.NewMemory(t)
-	mgr := users.NewManager(nil)
-	mgr.Init(&plex.User{ID: "1", Name: "admin"})
-	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-	adapter := &notifyAdapter{
-		syncer:    newTimelineSyncer(c, mgr, true),
-		cfg:       &config{},
-		users:     mgr,
-		client:    client,
-		announced: keys,
-	}
+	adapter.OnTimeline(t.Context(), createdEpisode)
 
-	adapter.OnTimeline(t.Context(), []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}})
-
-	if hits.Load() == 0 {
+	if len(s.Requests()) == 0 {
 		t.Fatal("handleTimeline never fetched the item; it bailed before the type check, so the not-marked assertion is vacuous")
 	}
-	key := "1"
-	if keys.Seen(key) {
+	if adapter.announced.Seen("1") {
 		t.Error("handleTimeline marked a non-episode timeline entry processed; the mark-on-success ordering regressed (a later genuine event for the same ItemID would be suppressed)")
-	}
-	keys.Mark(key)
-	if !keys.Seen(key) {
-		t.Fatal("cache did not mark the timeline key; the not-marked assertion above would be vacuous")
 	}
 }
 
@@ -1046,42 +956,18 @@ func (f fakeIgnoreChecker) ShouldSkipEpisode(context.Context, *streams.Episode) 
 }
 
 func TestHandleTimeline_ignoredEpisodeNotMarked(t *testing.T) {
-	var hits atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"episode"}]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
+	s, client := newFakePlex(t)
+	s.SetItems("1", plexapi.Item{RatingKey: "1", Type: plexapi.TypeEpisode})
+	adapter := newTestAdapter(t, client, false, true)
+	adapter.ignore = fakeIgnoreChecker{skip: true}
 
-	keys := new(recent.Keys)
-	c := fakeapi.NewMemory(t)
-	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-	mgr := users.NewManager(nil)
-	mgr.Init(&plex.User{ID: "1", Name: "admin"})
-	syncer := newTimelineSyncer(c, mgr, true)
-	adapter := &notifyAdapter{
-		syncer:    syncer,
-		cfg:       &config{},
-		users:     mgr,
-		client:    client,
-		announced: keys,
-		ignore:    fakeIgnoreChecker{skip: true},
-	}
+	adapter.OnTimeline(t.Context(), createdEpisode)
 
-	adapter.OnTimeline(t.Context(), []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}})
-
-	if hits.Load() == 0 {
+	if len(s.Requests()) == 0 {
 		t.Fatal("handleTimeline never fetched the item; it bailed before the ignore check, so the not-marked assertion is vacuous")
 	}
-	key := "1"
-	if keys.Seen(key) {
+	if adapter.announced.Seen("1") {
 		t.Error("handleTimeline marked an ignored episode processed; the ignore gate (sole ignore enforcement for the scan/timeline path) regressed")
-	}
-	keys.Mark(key)
-	if !keys.Seen(key) {
-		t.Fatal("cache did not mark the timeline key; the not-marked assertion above would be vacuous")
 	}
 }
 
@@ -1094,115 +980,54 @@ func (end endAtTheCheck) ShouldSkipEpisode(context.Context, *streams.Episode) bo
 }
 
 func TestHandleTimeline_genuineEpisodeMarkedAndDispatched(t *testing.T) {
-	var hits atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"episode"}]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
+	s, client := newFakePlex(t)
+	s.SetItems("1", plexapi.Item{RatingKey: "1", Type: plexapi.TypeEpisode})
+	adapter := newTestAdapter(t, client, false, true)
 
-	keys := new(recent.Keys)
-	c := fakeapi.NewMemory(t)
-	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-	mgr := users.NewManager(nil)
-	mgr.Init(&plex.User{ID: "1", Name: "admin"})
-	syncer := newTimelineSyncer(c, mgr, true)
-	adapter := &notifyAdapter{
-		syncer:    syncer,
-		cfg:       &config{},
-		users:     mgr,
-		client:    client,
-		announced: keys,
-		// ignore nil: the n.ignore != nil conjunct is false, so a genuine
-		// episode reaches the success tail (TimelineAction + MarkProcessed + dispatch).
-	}
+	adapter.OnTimeline(t.Context(), createdEpisode)
 
-	adapter.OnTimeline(t.Context(), []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}})
-
-	if hits.Load() == 0 {
-		t.Fatal("handleTimeline never fetched the item; it bailed before the success tail, so the marked assertion is vacuous")
-	}
-	key := "1"
-	if !keys.Seen(key) {
+	if !adapter.announced.Seen("1") {
 		t.Error("handleTimeline did not mark a genuine non-ignored episode processed; the success-path MarkProcessed regressed (duplicate timeline events for the same ItemID would no longer be deduped)")
 	}
 
 	// A seed that is cut short is no seed: the next event has to try again.
-	keys.Forget(key)
+	adapter.announced.Forget("1")
 	ctx, cancel := context.WithCancel(t.Context())
-	hits.Store(0)
+	before := len(s.Requests())
 	adapter.ignore = endAtTheCheck(cancel)
-	adapter.OnTimeline(ctx, []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}})
-	if hits.Load() == 0 || keys.Seen(key) {
+	adapter.OnTimeline(ctx, createdEpisode)
+	if len(s.Requests()) == before || adapter.announced.Seen("1") {
 		t.Error("an episode whose seed was cut short counts as handled")
 	}
 }
 
 func TestHandleTimeline_alreadyProcessedSkipsRefetch(t *testing.T) {
-	var hits atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"episode"}]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
+	s, client := newFakePlex(t)
+	s.SetItems("1", plexapi.Item{RatingKey: "1", Type: plexapi.TypeEpisode})
+	adapter := newTestAdapter(t, client, false, true)
 
-	keys := new(recent.Keys)
-	c := fakeapi.NewMemory(t)
-	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-	mgr := users.NewManager(nil)
-	mgr.Init(&plex.User{ID: "1", Name: "admin"})
-	syncer := newTimelineSyncer(c, mgr, true)
-	adapter := &notifyAdapter{
-		syncer:    syncer,
-		cfg:       &config{},
-		users:     mgr,
-		client:    client,
-		announced: keys,
-	}
-	entries := []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}}
-
-	adapter.OnTimeline(t.Context(), entries)
-	first := hits.Load()
+	adapter.OnTimeline(t.Context(), createdEpisode)
+	first := len(s.Requests())
 	if first == 0 {
 		t.Fatal("first timeline event never fetched the item; positive control broken, the dedup-skip assertion would be vacuous")
 	}
 
-	adapter.OnTimeline(t.Context(), entries)
-	if hits.Load() != first {
-		t.Errorf("re-fired timeline event for an already-processed ItemID hit Plex again (%d -> %d); the WasRecentlyProcessed dedup guard in handleTimeline regressed (a repeat event would seed the episode again)", first, hits.Load())
+	adapter.OnTimeline(t.Context(), createdEpisode)
+	if got := len(s.Requests()); got != first {
+		t.Errorf("re-fired timeline event for an already-processed ItemID hit Plex again (%d -> %d); the WasRecentlyProcessed dedup guard in handleTimeline regressed (a repeat event would seed the episode again)", first, got)
 	}
 }
 
 func TestTimelineSeedingOffFetchesNothing(t *testing.T) {
-	var hits atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"episode"}]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
+	s, client := newFakePlex(t)
+	s.SetItems("1", plexapi.Item{RatingKey: "1", Type: plexapi.TypeEpisode})
 
-	client := plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()})
-	entries := []notify.TimelineEntry{{ItemID: "1", Type: 4, MetadataState: "created"}}
-	run := func(seed bool) int64 {
-		c := fakeapi.NewMemory(t)
-		mgr := users.NewManager(nil)
-		mgr.Init(&plex.User{ID: "1", Name: "admin"})
-		adapter := &notifyAdapter{syncer: newTimelineSyncer(c, mgr, seed), cfg: &config{}, users: mgr, client: client, announced: new(recent.Keys)}
-		before := hits.Load()
-		adapter.OnTimeline(t.Context(), entries)
-		return hits.Load() - before
+	newTestAdapter(t, client, false, false).OnTimeline(t.Context(), createdEpisode)
+	if got := s.Requests(); len(got) != 0 {
+		t.Errorf("Plex requests with seeding off = %q, want none", got)
 	}
-
-	if n := run(false); n != 0 {
-		t.Errorf("Plex requests with seeding off = %d, want 0", n)
-	}
-	if n := run(true); n == 0 {
+	newTestAdapter(t, client, false, true).OnTimeline(t.Context(), createdEpisode)
+	if len(s.Requests()) == 0 {
 		t.Error("Plex requests with seeding on = 0, want the episode fetch")
 	}
 }
@@ -1308,17 +1133,9 @@ func TestTimelineUpdatedSkipsViewedNoRecord(t *testing.T) {
 }
 
 func TestResolvePlayEventUser_sessionResolvesNonAdmin(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[` +
-			`{"User":{"id":"9","title":"bob"},"Player":{"machineIdentifier":"mac-B"}}]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
-	adapter := &notifyAdapter{
-		cfg:    &config{},
-		client: plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()}),
-	}
+	s, client := newFakePlex(t)
+	s.SetSessions(sessionOf(9, "bob", "mac-B"))
+	adapter := &notifyAdapter{cfg: &config{}, client: client}
 
 	uid, uname, ok := adapter.resolvePlayEventUser(t.Context(),
 		notify.PlayEvent{State: "playing", RatingKey: "100", ClientIdentifier: "mac-B"})
@@ -1329,16 +1146,8 @@ func TestResolvePlayEventUser_sessionResolvesNonAdmin(t *testing.T) {
 }
 
 func TestResolvePlayEventUser_unresolvedSessionFailsClosed(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
-	adapter := &notifyAdapter{
-		cfg:    &config{},
-		client: plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()}),
-	}
+	_, client := newFakePlex(t)
+	adapter := &notifyAdapter{cfg: &config{}, client: client}
 
 	uid, uname, ok := adapter.resolvePlayEventUser(t.Context(),
 		notify.PlayEvent{State: "playing", RatingKey: "100", ClientIdentifier: "mac-missing"})
@@ -1715,18 +1524,8 @@ func TestResolveStallCounter_nilCountsNothing(t *testing.T) {
 }
 
 func TestResolvePlayEventUser_unresolvedSessionCountsTowardStall(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
-	counter := &resolveStallCounter{}
-	adapter := &notifyAdapter{
-		cfg:           &config{},
-		client:        plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()}),
-		resolveStalls: counter,
-	}
+	_, client := newFakePlex(t)
+	adapter := &notifyAdapter{cfg: &config{}, client: client, resolveStalls: &resolveStallCounter{}}
 
 	// The session list reads fine and carries nothing, so each lookup is
 	// an absence. Driving only the production resolver must reach the
@@ -1745,19 +1544,10 @@ func TestResolvePlayEventUser_unresolvedSessionCountsTowardStall(t *testing.T) {
 }
 
 func TestResolvePlayEventUser_successClearsTheStallRun(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[` +
-			`{"User":{"id":"9","title":"bob"},"Player":{"machineIdentifier":"mac-B"}}]}}`))
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
+	s, client := newFakePlex(t)
+	s.SetSessions(sessionOf(9, "bob", "mac-B"))
 	counter := &resolveStallCounter{}
-	adapter := &notifyAdapter{
-		cfg:           &config{},
-		client:        plexclient.NewFromHTTP(base, masked.NewSecret("test-token"), plexclient.Options{HTTP: srv.Client()}),
-		resolveStalls: counter,
-	}
+	adapter := &notifyAdapter{cfg: &config{}, client: client, resolveStalls: counter}
 	// A start race: the event is unattributed, then the same client
 	// resolves on a later notification, which is how production recovers.
 	adapter.skipUnattributedPlayEvent(notify.PlayEvent{ClientIdentifier: "mac-B"}, errUnattributedNoClient)
