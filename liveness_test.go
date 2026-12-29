@@ -350,6 +350,9 @@ func TestConnectAndResolveAdminRecoveryLogsTheOutageDuration(t *testing.T) {
 		if _, _, err := connectAndResolveAdmin(t.Context(), client, live); err != nil {
 			t.Fatalf("connectAndResolveAdmin = %v, want success on the retry", err)
 		}
+		if !live.serving.Load() {
+			t.Error("the app does not serve after a degraded start; a probe would restart it while Plex is away")
+		}
 		want := time.Since(start).Round(time.Second)
 		if want < startupBaseBackoff {
 			t.Fatalf("the retry came after %v, want at least %v", want, startupBaseBackoff)
