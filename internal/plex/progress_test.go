@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/plex-language-sync/internal/progress"
 	"github.com/cplieger/plexapi/v4/plextest"
 )

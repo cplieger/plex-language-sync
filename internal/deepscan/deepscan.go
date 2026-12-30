@@ -19,8 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/scheduler/v3"
-	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/streams"

@@ -17,8 +17,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/scheduler/v3"
-	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"

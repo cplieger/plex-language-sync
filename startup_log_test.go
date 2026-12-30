@@ -3,8 +3,8 @@ package main
 import (
 	"testing"
 
-	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/core/slogx/capture"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 )
 

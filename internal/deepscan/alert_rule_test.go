@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/cplieger/go/apptest/alertrules"
-	"github.com/cplieger/go/slogx"
-	"github.com/cplieger/go/slogx/capture"
+	"github.com/cplieger/go/core/slogx"
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/plex-language-sync/internal/recent"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 )
