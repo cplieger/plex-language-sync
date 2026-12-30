@@ -9,7 +9,7 @@ require (
 	github.com/cplieger/go/health/v2 v2.1.0-dev.20
 	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.51
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.93
-	github.com/cplieger/go/measure/v3 v3.0.0-dev.7
+	github.com/cplieger/go/measure/v3 v3.0.0-dev.8
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.35
 	github.com/cplieger/go/sqlitestore v1.0.0-dev.24
 	github.com/cplieger/langtag/v3 v3.3.0-dev.16
