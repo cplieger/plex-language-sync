@@ -180,7 +180,9 @@ func TestNotificationRoundTripJSON(t *testing.T) {
 type fakePlexClient struct {
 	base   *url.URL
 	client *http.Client
-	token  masked.Secret
+	// transport is what BaseTransport gives, for a test over a stand-in clock.
+	transport *http.Transport
+	token     masked.Secret
 }
 
 func (f *fakePlexClient) BaseURL() *url.URL    { return f.base }
@@ -196,10 +198,10 @@ func (f *fakePlexClient) RedirectPolicy() func(*http.Request, []*http.Request) e
 	return nil
 }
 
-// BaseTransport returns nil: the fake owns its http.Client (like any
-// WithHTTPClient-built plexapi client), so dialClient exercises its
+// BaseTransport returns nil unless a test sets one: the fake owns its http.Client
+// (like any WithHTTPClient-built plexapi client), so dialClient exercises its
 // direct httpclient.Transport fallback path.
-func (*fakePlexClient) BaseTransport() *http.Transport { return nil }
+func (f *fakePlexClient) BaseTransport() *http.Transport { return f.transport }
 
 // TestNewListener_UsesProvidedConfig confirms the Config shrinkage
 // tests can pass without mutating globals, and that a Config naming no
