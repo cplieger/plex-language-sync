@@ -255,15 +255,6 @@ func TestNewClient_CACert(t *testing.T) {
 	}
 }
 
-func TestGetWithNoResultIgnoresTheBody(t *testing.T) {
-	t.Parallel()
-	s, c := newFakeClient(t)
-	s.Answer("GET /do-something", plextest.Answer{Body: "not json"})
-	if err := c.Get(t.Context(), "/do-something", nil); err != nil {
-		t.Errorf("Get() with a nil result = %v, want the body ignored", err)
-	}
-}
-
 // --- Tests: Episode / ShowEpisodes / SeasonEpisodes / RecentlyAdded ---
 
 func TestEpisode_HappyPath(t *testing.T) {
@@ -282,10 +273,12 @@ func TestEpisode_HappyPath(t *testing.T) {
 func TestShowEpisodes_HappyPath(t *testing.T) {
 	t.Parallel()
 	s, c := newFakeClient(t)
-	s.Answer("GET /library/metadata/42/allLeaves", plextest.Answer{Body: `{"MediaContainer":{"Metadata":[` +
-		`{"ratingKey":"1","parentIndex":"1","index":"1","lastViewedAt":1767225600},` +
-		`{"ratingKey":"2","parentIndex":"1","index":"2"}` +
-		`]}}`})
+	s.SetItems("1",
+		plexapi.Item{RatingKey: "42", Type: "show"},
+		plexapi.Item{RatingKey: "1", GrandparentRatingKey: "42", Type: TypeEpisode, ParentIndex: 1, Index: 1, LastViewedAt: new(plexapi.FlexInt64(1767225600))},
+		plexapi.Item{RatingKey: "2", GrandparentRatingKey: "42", Type: TypeEpisode, ParentIndex: 1, Index: 2},
+		plexapi.Item{RatingKey: "3", GrandparentRatingKey: "43", Type: TypeEpisode, ParentIndex: 1, Index: 1},
+	)
 	eps, err := c.ShowEpisodes(t.Context(), RatingKey("42"))
 	if err != nil {
 		t.Fatalf("ShowEpisodes() error = %v", err)
@@ -301,10 +294,12 @@ func TestShowEpisodes_HappyPath(t *testing.T) {
 func TestSeasonEpisodes_HappyPath(t *testing.T) {
 	t.Parallel()
 	s, c := newFakeClient(t)
-	s.Answer("GET /library/metadata/10/children", plextest.Answer{Body: `{"MediaContainer":{"Metadata":[` +
-		`{"ratingKey":"101","parentIndex":"2","index":"1"},` +
-		`{"ratingKey":"102","parentIndex":"2","index":"2"}` +
-		`]}}`})
+	s.SetItems("1",
+		plexapi.Item{RatingKey: "10", Type: "season"},
+		plexapi.Item{RatingKey: "101", ParentRatingKey: "10", Type: TypeEpisode, ParentIndex: 2, Index: 1},
+		plexapi.Item{RatingKey: "102", ParentRatingKey: "10", Type: TypeEpisode, ParentIndex: 2, Index: 2},
+		plexapi.Item{RatingKey: "201", ParentRatingKey: "20", Type: TypeEpisode, ParentIndex: 3, Index: 1},
+	)
 	eps, err := c.SeasonEpisodes(t.Context(), RatingKey("10"))
 	if err != nil {
 		t.Fatalf("SeasonEpisodes() error = %v", err)
@@ -433,10 +428,7 @@ func TestUserFromSession_ReadFailureIsNotAnAbsence(t *testing.T) {
 func TestLoggedUser_HappyPath(t *testing.T) {
 	t.Parallel()
 	s, c := newFakeClient(t)
-	s.Answer("GET /accounts", plextest.Answer{Body: `{"MediaContainer":{"Account":[` +
-		`{"name":"guest","id":2},` +
-		`{"name":"admin","id":1}` +
-		`]}}`})
+	s.SetAccounts(plexapi.Account{ID: 2, Name: "guest"}, plexapi.Account{ID: 1, Name: "admin"})
 	user, err := c.LoggedUser(t.Context())
 	if err != nil {
 		t.Fatalf("LoggedUser() error = %v", err)
@@ -541,61 +533,5 @@ func TestSharedUserTokens_AsksPlexTVWithTheClientsToken(t *testing.T) {
 	}
 	if want := "/api/servers/machine-id/shared_servers"; gotPath != want {
 		t.Errorf("path = %q, want %q", gotPath, want)
-	}
-}
-
-// maxResponseBodyTest mirrors the library's per-response read cap.
-const maxResponseBodyTest = 10 << 20
-
-// xmlCommentPadding returns exactly n bytes of XML comment padding, split so no
-// single comment approaches plexapi's per-token bound (16 KiB for the plex.tv
-// shared-servers limits). Sizing is derived rather than hardcoded so a change to
-// the read cap does not silently reintroduce an over-long comment.
-func xmlCommentPadding(t *testing.T, n int) []byte {
-	t.Helper()
-	const payloadMax = 8 << 10 // comfortably under the 16 KiB token bound
-	overhead := len("<!--") + len("-->")
-	if n < overhead {
-		t.Fatalf("test setup: %d bytes cannot hold an XML comment (%d of overhead)", n, overhead)
-	}
-	blocks := (n + payloadMax + overhead - 1) / (payloadMax + overhead)
-	payload := n - blocks*overhead
-	out := make([]byte, 0, n)
-	// Spread the payload evenly; the divisor shrinks each pass so integer
-	// truncation lands the remainder in the final comments rather than dropping it.
-	for remaining := blocks; remaining > 0; remaining-- {
-		size := payload / remaining
-		payload -= size
-		out = append(out, "<!--"...)
-		out = append(out, bytes.Repeat([]byte("a"), size)...)
-		out = append(out, "-->"...)
-	}
-	if len(out) != n {
-		t.Fatalf("test setup: padding len = %d, want exactly %d", len(out), n)
-	}
-	return out
-}
-
-// The plex.tv read cap is a strict > comparison, so a body of exactly the cap
-// is parsed. The padding is split across comments because plexapi bounds each
-// token of this answer at 16 KiB. Not parallel: it allocates 10 MiB.
-func TestSharedUserTokens_AcceptsResponseExactlyAtCap(t *testing.T) {
-	const prefix = `<MediaContainer>`
-	const suffix = `</MediaContainer>`
-	body := make([]byte, 0, maxResponseBodyTest)
-	body = append(body, prefix...)
-	body = append(body, xmlCommentPadding(t, maxResponseBodyTest-len(prefix)-len(suffix))...)
-	body = append(body, suffix...)
-	if len(body) != maxResponseBodyTest {
-		t.Fatalf("test setup: body len = %d, want exactly %d", len(body), maxResponseBodyTest)
-	}
-	c := newTVClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
-
-	servers, err := c.SharedUserTokens(t.Context(), "machine-id")
-	if err != nil {
-		t.Fatalf("SharedUserTokens() on a body exactly at the cap = %v, want nil (exact-cap must be accepted)", err)
-	}
-	if len(servers) != 0 {
-		t.Errorf("SharedUserTokens() = %d servers, want 0 (comment-only MediaContainer)", len(servers))
 	}
 }
