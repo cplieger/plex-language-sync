@@ -26,8 +26,8 @@ github.com/cplieger/go/ssrf/v2 v2.0.0-dev.27 h1:JMM3l102ckVKrdcvwaVDwbkWU7xaEV+6
 github.com/cplieger/go/ssrf/v2 v2.0.0-dev.27/go.mod h1:T2Sf1vrn1ttglJlZRi2WBLJ2gEYXGFAg55kZeEmo2Rw=
 github.com/cplieger/langtag/v3 v3.3.0-dev.16 h1:KzbOOnYkGciuL0NNu1wUbzNmFq4iCIvwGGz8iO3Wr0g=
 github.com/cplieger/langtag/v3 v3.3.0-dev.16/go.mod h1:nGML5FFIGDLV9BbP2gIyW/pLHFzRxgxk2luuGnbvxzk=
-github.com/cplieger/plexapi/v4 v4.0.0-dev.66 h1:Db8iPDB1m6ZDTYcE5CTscSXi8kkosadxpI2klAxLKYI=
-github.com/cplieger/plexapi/v4 v4.0.0-dev.66/go.mod h1:SMaj824mI+Qj8oX0szLrU1RR45qEOmcJTbPvpn6zsPY=
+github.com/cplieger/plexapi/v4 v4.0.0-dev.67 h1:7jOQ4jyuz+vYbrUBE+orrS9C7G+eMdozG/HvTZ7GjkM=
+github.com/cplieger/plexapi/v4 v4.0.0-dev.67/go.mod h1:SMaj824mI+Qj8oX0szLrU1RR45qEOmcJTbPvpn6zsPY=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=
