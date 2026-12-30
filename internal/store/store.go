@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cplieger/go/core/filesafe"
@@ -26,8 +27,7 @@ const (
 	app          = "plex-language-sync"
 	liveFolder   = "sqlite-live"
 	backupFolder = "backups"
-	fileName     = "learned"
-	backupHour   = 2 // by the container's clock
+	fileName     = app
 )
 
 // tables is a published step from the app's first version with it on: a change
@@ -76,6 +76,7 @@ type Store struct {
 	set     *sqlitestore.Set
 	db      *sqlitestore.DB
 	backups *backup.Backups
+	hour    int
 	// failed hears of every read and save that failed for another reason than the
 	// end of its context.
 	failed func(err error, save bool)
@@ -88,22 +89,44 @@ func config(folder, version string) sqlitestore.Config {
 	}
 }
 
+// Nightly says when the nightly backup is made, how many stay and where.
+type Nightly struct {
+	Shared string // the folder for them when it is there, else one beside the store
+	Hour   int    // by the container's clock
+	Keep   int    // 0 is the library's number
+	Off    bool
+}
+
+// folder looks for Shared in the folder above it, since a share that does not answer
+// would hold up a look at itself.
+func (n *Nightly) folder(own string) string {
+	entries, _ := os.ReadDir(filepath.Dir(n.Shared))
+	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == filepath.Base(n.Shared) }) {
+		return n.Shared
+	}
+	return filepath.Join(own, backupFolder)
+}
+
 // Backups describes the backups of the store in folder, for the nights and for
 // the command "store". open may be nil for the command.
-func Backups(folder, version string, open func() *sqlitestore.Set) backup.Config {
+func Backups(folder, version string, n Nightly, open func() *sqlitestore.Set) backup.Config {
+	keep := n.Keep
+	if n.Off {
+		keep = backup.None
+	}
 	return backup.Config{
 		Store: config(folder, version), Open: open,
-		App: app, Dir: filepath.Join(folder, backupFolder),
+		App: app, Dir: n.folder(folder), Keep: map[string]backup.Keep{fileName: {Nightly: keep}},
 	}
 }
 
 // Open opens the store in folder, and makes it at a first start. version is the
 // app's own. failed may be nil.
-func Open(ctx context.Context, folder, version string, failed func(err error, save bool)) (*Store, error) {
+func Open(ctx context.Context, folder, version string, n Nightly, failed func(err error, save bool)) (*Store, error) {
 	c := config(folder, version)
 	set, err := sqlitestore.Open(ctx, c)
 	if errors.Is(err, sqlitestore.ErrMissing) && !errors.Is(err, sqlitestore.ErrLogAlone) {
-		first, readErr := firstStart(folder)
+		first, readErr := firstStart(folder, n.folder(folder))
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -120,26 +143,28 @@ func Open(ctx context.Context, folder, version string, failed func(err error, sa
 	if err != nil {
 		return nil, errors.Join(err, set.Close(ctx))
 	}
-	backups, err := backup.New(Backups(folder, version, func() *sqlitestore.Set { return set }))
+	backups, err := backup.New(Backups(folder, version, n, func() *sqlitestore.Set { return set }))
 	if err != nil {
 		return nil, errors.Join(err, set.Close(ctx))
 	}
 	if failed == nil {
 		failed = func(error, bool) {}
 	}
-	return &Store{set: set, db: db, backups: backups, failed: failed}, nil
+	return &Store{set: set, db: db, backups: backups, hour: n.Hour, failed: failed}, nil
 }
 
 // firstStart reports whether folder never had a store. A store that is gone is
-// no first start: beside it lie its log, its folders or its backups.
-func firstStart(folder string) (bool, error) {
-	for _, name := range []string{liveFolder, backupFolder} {
-		entries, err := os.ReadDir(filepath.Join(folder, name))
+// no first start: beside it lie its log, its folders or its backups. Other apps may
+// have theirs in backups.
+func firstStart(folder, backups string) (bool, error) {
+	own := filepath.Join(folder, backupFolder)
+	for _, dir := range []string{filepath.Join(folder, liveFolder), own, backups} {
+		entries, err := os.ReadDir(dir)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return false, fmt.Errorf("reading the folder %s: %w", name, filesafe.ReduceOSError(err))
+			return false, fmt.Errorf("reading the folder %s: %w", filepath.Base(dir), filesafe.ReduceOSError(err))
 		}
 		for _, e := range entries {
-			if e.Name() != "lock" {
+			if e.Name() != "lock" && (dir != backups || dir == own || strings.HasPrefix(e.Name(), app+"-")) {
 				return false, nil
 			}
 		}
@@ -165,7 +190,7 @@ func Fix(err error) string {
 // Nights makes a backup every night until ctx ends. A failed one is logged and
 // tried again an hour later.
 func (s *Store) Nights(ctx context.Context) {
-	s.backups.Nights(ctx, func() int { return backupHour })
+	s.backups.Nights(ctx, func() int { return s.hour })
 }
 
 // BackupLate reports whether a nightly backup is two hours late.

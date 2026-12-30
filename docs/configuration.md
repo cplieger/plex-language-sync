@@ -21,6 +21,8 @@ The app reads its settings once at start, so recreate the container after a chan
 | `LEARN_LANGUAGE_PROFILES` | Learn audio and subtitle pairs, and use them on new shows Plex adds | `true` |
 | `SUBTITLE_MATCH_TIER` | How far a subtitle may be from the language you chose. `same-language` refuses another region, such as `pt-PT` for `pt-BR`. | `other-region` |
 | `DEEP_SCAN_INTERVAL` | How often a scan of recent history repairs missed episodes, such as `24h` or `12h`. `off` turns it off | `24h` |
+| `BACKUP_HOUR` | The hour of the nightly backup, `0` to `23`, or `off`. [Backups](#backups) says whose clock it follows | `2` |
+| `BACKUP_KEEP` | How many nightly backups stay | `7` |
 | `IGNORE_LABELS` | Comma-separated Plex labels that leave a show out. Setting it replaces the defaults | `PAL_IGNORE,PLS_IGNORE` |
 | `IGNORE_LIBRARIES` | Comma-separated library names to leave out | _(unset)_ |
 | `PLEX_CA_CERT_PATH` | Certificate authority file for an `https://` Plex address with a self-signed or private certificate | _(unset)_ |
@@ -113,8 +115,8 @@ The app reads these once at start. A proxy needs a scheme, `http://` or `https:/
 
 | Name | Holds |
 | --- | --- |
-| `sqlite-live/` | The SQLite file `learned.db`: each user's choice for a show or season, their language habits, and the tracks the app last set on each episode |
-| `backups/` | The newest 7 nightly backups of that file |
+| `sqlite-live/` | The SQLite file `plex-language-sync.db`: each user's choice for a show or season, their language habits, and the tracks the app last set on each episode |
+| `backups/` | The newest nightly backups of that file, unless you mount a folder at `/backups` |
 | `.plex-language-sync-last-run` | When the last deep scan finished, so a restart keeps the daily schedule |
 
 Mount a folder or a named volume at `/data`. What it is called on your machine is up to you. Without one the app does not start, because what it learns would be gone with the container at the next update. To try the app without keeping anything, mount a tmpfs there.
@@ -125,7 +127,11 @@ A choice is on the disk before the app goes on, so a stop, a crash or a power cu
 
 ### Backups
 
-Every night at 2:00 by the container's clock the app writes a backup into `backups/` and reads it back to check it. When nothing has changed, the new backup takes the place of the last one, so the 7 it keeps reach further back. Let your backup program save `backups/` and leave out `sqlite-live/`, because a copy of a running app's file does not open.
+Every night at 2:00 the app writes a backup into `backups/` and reads it back to check it. When nothing has changed, the new backup takes the place of the last one, so the 7 it keeps reach further back. `BACKUP_HOUR` sets another hour or `off`, and `BACKUP_KEEP` how many stay. The clock is UTC, unless `TZ` names your time zone, such as `TZ=Europe/Paris`.
+
+To keep the backups on another disk or on a share, mount a folder at `/backups`, such as `- "/mnt/nas/backups:/backups"`. The app writes them there from the next start on, and other apps can use the same folder. Backups it has made before stay in `/data/backups`.
+
+Let your backup program save `backups/` and leave out `sqlite-live/`, because a copy of a running app's file does not open.
 
 To take a backup back:
 
@@ -154,6 +160,6 @@ A file that does not open stops the start with `store.open.refused`, and the app
 docker compose run --rm plex-language-sync store check
 ```
 
-To replace a damaged file with a backup, add `--without-today=learned` to `store restore`. `store reset learned` puts an empty file in its place, and the app learns the languages again. `store help` lists every command.
+To replace a damaged file with a backup, add `--without-today=plex-language-sync` to `store restore`. `store reset plex-language-sync` puts an empty file in its place, and the app learns the languages again. `store help` lists every command.
 
 The shared users' Plex tokens are kept in memory only and fetched from plex.tv at each start.

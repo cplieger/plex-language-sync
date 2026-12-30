@@ -22,7 +22,7 @@ import (
 
 func open(t *testing.T, folder string) *Store {
 	t.Helper()
-	s, err := Open(t.Context(), folder, "test", nil)
+	s, err := Open(t.Context(), folder, "test", Nightly{}, nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestAMissingFileIsNoFirstStart(t *testing.T) {
 			folder := t.TempDir()
 			shut(t, open(t, folder))
 			change(t, folder)
-			s, err := Open(t.Context(), folder, "test", nil)
+			s, err := Open(t.Context(), folder, "test", Nightly{}, nil)
 			if err == nil {
 				shut(t, s)
 				t.Fatal("Open made a new store, want a refusal")
@@ -216,15 +216,15 @@ func TestABackupComesBackByTheCommand(t *testing.T) {
 			if err := lose(filepath.Join(folder, liveFolder)); err != nil {
 				t.Fatal(err)
 			}
-			_, err = Open(t.Context(), folder, "test", nil)
+			_, err = Open(t.Context(), folder, "test", Nightly{}, nil)
 			var out, wrong bytes.Buffer
 			if err == nil || !strings.Contains(Fix(err), app+" store backups") {
 				t.Fatalf("Open = %v with the fix %q, want a refusal and the command", err, Fix(err))
 			}
-			if code := storecmd.Run(t.Context(), Backups(folder, "test", nil), []string{"check"}, &out, &wrong); code == 0 || !strings.Contains(out.String()+wrong.String(), "ake a backup back") {
+			if code := storecmd.Run(t.Context(), Backups(folder, "test", Nightly{}, nil), []string{"check"}, &out, &wrong); code == 0 || !strings.Contains(out.String()+wrong.String(), "ake a backup back") {
 				t.Errorf("store check = %d: %s%s, want the way out", code, &out, &wrong)
 			}
-			if code := storecmd.Run(t.Context(), Backups(folder, "test", nil), []string{"restore", made[0].Name, "--without-today=" + fileName}, &out, &wrong); code != 0 {
+			if code := storecmd.Run(t.Context(), Backups(folder, "test", Nightly{}, nil), []string{"restore", made[0].Name, "--without-today=" + fileName}, &out, &wrong); code != 0 {
 				t.Fatalf("store restore = %d: %s%s", code, &out, &wrong)
 			}
 			s = open(t, folder)
@@ -241,6 +241,59 @@ func TestABackupComesBackByTheCommand(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheBackupsGoWhereAFolderIsMounted(t *testing.T) {
+	folder, shares := t.TempDir(), t.TempDir()
+	n := Nightly{Shared: filepath.Join(shares, "backups"), Keep: 2}
+	if got, want := Backups(folder, "test", n, nil).Dir, filepath.Join(folder, "backups"); got != want {
+		t.Errorf("with nothing mounted the backups go to %s, want %s", got, want)
+	}
+	if err := os.Mkdir(n.Shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(n.Shared, "another-app-20261230T010000Z.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), folder, "test", n, nil)
+	if err != nil {
+		t.Fatalf("Open beside the backups of another app: %v", err)
+	}
+	made, err := s.backups.Run(t.Context(), backup.Nightly, "")
+	shut(t, s)
+	if err != nil || len(made) != 1 || !strings.HasPrefix(made[0].Name, "plex-language-sync-2") {
+		t.Fatalf("Run = %+v, %v, want one backup named after the app and its time", made, err)
+	}
+	if _, err := os.Stat(filepath.Join(n.Shared, made[0].Name)); err != nil {
+		t.Errorf("the backup is not in the mounted folder: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(folder, liveFolder)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(t.Context(), folder, "test", n, nil); !errors.Is(err, sqlitestore.ErrMissing) {
+		t.Errorf("Open with a lost store and its backup in the mounted folder = %v, want ErrMissing", err)
+	}
+}
+
+func TestNoNightlyBackupIsLateWhenOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		folder := t.TempDir()
+		s, err := Open(t.Context(), folder, "test", Nightly{Off: true}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); s.Nights(ctx) }()
+		time.Sleep(72 * time.Hour)
+		late := s.BackupLate()
+		stop()
+		<-done
+		shut(t, s)
+		if made, _ := os.ReadDir(filepath.Join(folder, backupFolder)); late || len(made) != 0 {
+			t.Errorf("three days with the backup off: late %v, %d files, want neither", late, len(made))
+		}
+	})
 }
 
 func TestALateBackupIsTold(t *testing.T) {
@@ -303,7 +356,7 @@ func TestWhatCouldNotBeSavedIsKnownAndSavedLater(t *testing.T) {
 
 func TestAFailedSaveIsToldAndKeepsTheOld(t *testing.T) {
 	var saves, reads int
-	s, err := Open(t.Context(), t.TempDir(), "test", func(_ error, save bool) {
+	s, err := Open(t.Context(), t.TempDir(), "test", Nightly{}, func(_ error, save bool) {
 		if save {
 			saves++
 		} else {

@@ -22,7 +22,7 @@ type Memory struct {
 // NewMemory returns an empty Memory that is closed when the test ends.
 func NewMemory(t testing.TB) *Memory {
 	t.Helper()
-	st, err := store.Open(t.Context(), t.TempDir(), "test", nil)
+	st, err := store.Open(t.Context(), t.TempDir(), "test", store.Nightly{}, nil)
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
