@@ -831,7 +831,7 @@ func TestConnectAndListen_DialErrorDropsPeerText(t *testing.T) {
 		answer func(echo string) string
 		want   string
 	}{
-		{"malformed status line", func(echo string) string { return "X-Plex-Token: masked.NewSecret(" + echo + ")\r\n\r\n" }, ""},
+		{"malformed status line", func(echo string) string { return "X-Plex-Token: masked.NewSecret(" + echo + ")\r\n\r\n" }, "websocket dial: The server's answer is not valid HTTP."},
 		{"101 with a foreign Upgrade", func(echo string) string {
 			return "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + echo + "\r\n\r\n"
 		}, errHandshakeRefused.Error()},

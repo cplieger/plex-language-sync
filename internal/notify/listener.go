@@ -375,8 +375,7 @@ var errHandshakeRefused = errors.New("the server's handshake response failed a W
 
 // dialError is a websocket.Dial failure with no text the peer wrote, since a
 // server can echo the X-Plex-Token header into its answer. A failed request is
-// reduced by httpclient.LogSafeError, which renders it from types alone; a
-// non-101 status keeps its code; any other refusal quotes the server's
+// an unansweredError; a non-101 status keeps its code; any other refusal quotes the server's
 // Connection, Upgrade, Sec-WebSocket-Accept, Sec-WebSocket-Protocol or
 // extension header (coder/websocket dial.go), so it becomes
 // errHandshakeRefused.
@@ -385,10 +384,17 @@ func dialError(err error) error {
 		return err
 	}
 	if _, ok := errors.AsType[*url.Error](err); ok {
-		return httpclient.LogSafeError(err)
+		return unansweredError{httpclient.LogSafeError(err)}
 	}
 	return errHandshakeRefused
 }
+
+// unansweredError says why no answer came in httpclient.Describe's sentence, as
+// plexapi's own calls do.
+type unansweredError struct{ error }
+
+func (e unansweredError) Error() string { return httpclient.Describe(e.error) }
+func (e unansweredError) Unwrap() error { return e.error }
 
 // dialClient returns the HTTP client for the websocket upgrade. It starts
 // from the Plex client's BaseTransport, an independent clone carrying the

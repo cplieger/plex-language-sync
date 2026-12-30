@@ -152,6 +152,6 @@ A file that does not open stops the start with `store.open.refused`, and the app
 docker compose run --rm plex-language-sync store check
 ```
 
-To replace a damaged file with a backup, add `--without-today` to `store restore`. `store reset learned` puts an empty file in its place, and the app learns the languages again. `store help` lists every command.
+To replace a damaged file with a backup, add `--without-today=learned` to `store restore`. `store reset learned` puts an empty file in its place, and the app learns the languages again. `store help` lists every command.
 
 The shared users' Plex tokens are kept in memory only and fetched from plex.tv at each start.
