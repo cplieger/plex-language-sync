@@ -41,6 +41,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/recent"
+	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/plexclient"
@@ -101,6 +102,29 @@ func TestSplitTrimEdgeCases(t *testing.T) {
 // ---------------------------------------------------------------------------
 // loadSchedulerInterval
 // ---------------------------------------------------------------------------
+
+func TestLoadNightly(t *testing.T) {
+	for _, tt := range []struct {
+		name, hour, keep string
+		want             store.Nightly
+	}{
+		{"unset", "", "", store.Nightly{Hour: 2, Keep: 7}},
+		{"midnight, one stays", "0", "1", store.Nightly{Hour: 0, Keep: 1}},
+		{"the last hour", "23", "30", store.Nightly{Hour: 23, Keep: 30}},
+		{"off", " Off ", "", store.Nightly{Hour: 2, Keep: 7, Off: true}},
+		{"no hour of a day, none kept", "24", "0", store.Nightly{Hour: 2, Keep: 7}},
+		{"no number", "2:00", "many", store.Nightly{Hour: 2, Keep: 7}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("BACKUP_HOUR", tt.hour)
+			t.Setenv("BACKUP_KEEP", tt.keep)
+			tt.want.Shared = sharedBackups
+			if got := loadNightly(); got != tt.want {
+				t.Errorf("loadNightly() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestLoadSchedulerInterval(t *testing.T) {
 	tests := []struct {
@@ -1828,7 +1852,7 @@ func TestLoadConfigWarningsOmitTheValue(t *testing.T) {
 	const token = "sentinel-misplaced-token"
 	keys := []string{
 		"LOG_LEVEL", "UPDATE_LEVEL", "UPDATE_STRATEGY", "SUBTITLE_MATCH_TIER", "DEEP_SCAN_INTERVAL",
-		"TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES",
+		"TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES", "BACKUP_HOUR", "BACKUP_KEEP",
 	}
 	env := []string{"PLEX_URL=http://plex:32400", "PLEX_TOKEN=x"}
 	for _, k := range keys {
@@ -1845,6 +1869,7 @@ func TestLoadConfigWarningsOmitTheValue(t *testing.T) {
 		`msg="invalid UPDATE_STRATEGY, defaulting to all"`:                   `want="all or next"`,
 		`msg="cannot parse SUBTITLE_MATCH_TIER, using default"`:              `want="identical, same-language, other-region, other-script, intelligible or shared-literacy" default=other-region`,
 		`msg="cannot parse interval, using default" name=DEEP_SCAN_INTERVAL`: `default=24h0m0s`,
+		`msg="invalid BACKUP_HOUR, using default"`:                           `want="0 to 23, or off" default=2`,
 	}
 	for _, k := range []string{"TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES"} {
 		records[`msg=envx.value.malformed key=`+k] = boolWant

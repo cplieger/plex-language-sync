@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/langtag/v3"
+	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 )
 
@@ -67,6 +69,7 @@ type config struct {
 	triggerOnScan     bool
 	schedulerEnabled  bool
 	languageProfiles  bool
+	nightly           store.Nightly
 }
 
 // loadConfig reads environment variables into a config value, applying
@@ -105,6 +108,7 @@ func loadConfig() config {
 	}
 	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval()
 	cfg.metricsListenAddr = loadMetricsListenAddr()
+	cfg.nightly = loadNightly()
 
 	if v := os.Getenv("IGNORE_LABELS"); v != "" {
 		cfg.ignoreLabels = splitTrim(v)
@@ -163,9 +167,18 @@ func logConfig(cfg *config) {
 		"deep_scan_interval", cfg.schedulerInterval.String(),
 		"ignore_labels", len(cfg.ignoreLabels),
 		"ignore_libraries", len(cfg.ignoreLibraries),
+		"backup_hour", backupHour(cfg.nightly),
+		"backup_keep", cfg.nightly.Keep,
 		"log_level", cfg.logLevel.String(),
 		"ca_cert_path", understood(cfg.caCertPath, filepath.IsAbs(cfg.caCertPath)),
 		"metrics_listen_addr", understood(cfg.metricsListenAddr, false)) // the listener tells it
+}
+
+func backupHour(n store.Nightly) string {
+	if n.Off {
+		return "off"
+	}
+	return strconv.Itoa(n.Hour)
 }
 
 func understood(v string, is bool) string {
@@ -228,6 +241,29 @@ func loadSchedulerInterval() (interval time.Duration, enabled bool) {
 		return 0, false
 	}
 	return s.Interval, true
+}
+
+// loadNightly reads BACKUP_HOUR and BACKUP_KEEP.
+func loadNightly() store.Nightly {
+	n := store.Nightly{Shared: sharedBackups, Hour: 2, Keep: 7}
+	switch raw := strings.TrimSpace(envx.String(envx.K("BACKUP_HOUR"))); strings.ToLower(raw) {
+	case "":
+	case "off", "disabled":
+		n.Off = true
+	default:
+		hour, err := strconv.Atoi(raw)
+		if err != nil || hour < 0 || hour > 23 {
+			slog.Warn("invalid BACKUP_HOUR, using default", "want", "0 to 23, or off", "default", n.Hour)
+			break
+		}
+		n.Hour = hour
+	}
+	if keep := envx.Int(envx.K("BACKUP_KEEP"), n.Keep); keep > 0 {
+		n.Keep = keep
+	} else {
+		slog.Warn("invalid BACKUP_KEEP, using default", "want", "1 or more; BACKUP_HOUR=off makes none", "default", n.Keep)
+	}
+	return n
 }
 
 // loadMetricsListenAddr reads METRICS_LISTEN_ADDR, the opt-in address of the
