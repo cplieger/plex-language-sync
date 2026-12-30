@@ -37,21 +37,23 @@ func TestMark_ConcurrentCallersOneWins(t *testing.T) {
 	for range 50 {
 		var (
 			k   Keys
-			won atomic.Int32
+			won [keys]atomic.Int32
 			wg  sync.WaitGroup
 		)
 		for range callers {
 			wg.Go(func() {
 				for i := range keys {
 					if k.Mark(strconv.Itoa(i)) {
-						won.Add(1)
+						won[i].Add(1)
 					}
 				}
 			})
 		}
 		wg.Wait()
-		if got := won.Load(); got != keys {
-			t.Fatalf("%d callers were told that one of %d keys is new, want one for each key", got, keys)
+		for i := range won {
+			if got := won[i].Load(); got != 1 {
+				t.Fatalf("%d callers were told that key %d is new, want one", got, i)
+			}
 		}
 	}
 }

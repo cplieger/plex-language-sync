@@ -351,8 +351,7 @@ func TestObserveSanitizesLearnedLanguagesInLog(t *testing.T) {
 
 	l.play(t, e1, 9101, 9102)
 
-	for key, raw := range map[string]string{"audio_lang": hostileAudio, "subtitle_lang": hostileSub} {
-		want := textsafe.SanitizeSingleLine(raw)
+	for key, want := range map[string]string{"audio_lang": "jpn level=ERROR  a", "subtitle_lang": "eng level=ERROR  s"} {
 		if !rec.HasAttr("language profile updated", capture.AttrName(key), want) {
 			t.Errorf("%s was not logged as %q: %v", key, want, rec.Records())
 		}
