@@ -150,6 +150,12 @@ func firstStart(folder string) (bool, error) {
 // Fix is what the operator can do about an error of Open, or "" when the error
 // says it.
 func Fix(err error) string {
+	switch {
+	case errors.Is(err, sqlitestore.ErrNotMounted): // the library names the folder below
+		return "mount a folder of the machine or a named volume at /config. Only to try the app, mount a tmpfs there"
+	case errors.Is(err, sqlitestore.ErrLocked):
+		return "stop the other container that uses this /config"
+	}
 	if fix := storecmd.Explain(app, err); fix != err.Error() {
 		return fix
 	}

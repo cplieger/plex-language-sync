@@ -24,7 +24,7 @@ stops() {
   docker run -d --name "$ID" --network none -e PLEX_URL=http://127.0.0.1:1 -e PLEX_TOKEN=made-up "$@" "$IMAGE" >/dev/null
   rc=$(timeout 20 docker wait "$ID") || fail "it runs on with $what"
   [ "$rc" = 1 ] || fail "it ends with $rc with $what, want 1"
-  grep -qE 'store.open.refused.*'"$why"'.*fix="the data folder is not mounted' <<<"$(docker logs "$ID" 2>&1)" \
+  grep -qE 'store.open.refused.*'"$why"'.*fix="mount a folder .* at /config' <<<"$(docker logs "$ID" 2>&1)" \
     || fail "the log does not say what to do with $what"
   docker rm -f -v "$ID" >/dev/null
   printf 'refused: %s\n' "$what"
