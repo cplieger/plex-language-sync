@@ -8,7 +8,6 @@ import (
 	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/plex-language-sync/internal/plex"
-	"github.com/cplieger/plexapi/v4"
 )
 
 // periodicRefreshInterval is the wait after a successful token refresh. After a
@@ -38,11 +37,7 @@ func (m *Manager) refreshTokens(ctx context.Context, adminClient *plex.Client, m
 	servers, err := adminClient.SharedUserTokens(ctx, machineID)
 	now := time.Now()
 	if err != nil {
-		level := slog.LevelWarn
-		if plexapi.KindOf(err) == plexapi.KindUnauthorized {
-			level = slog.LevelError
-		}
-		slog.Log(ctx, level, "failed to refresh shared user tokens", "error", err)
+		slog.Warn("failed to refresh shared user tokens", "error", err)
 		m.mu.Lock()
 		if m.failingSince.IsZero() {
 			m.failingSince = now
