@@ -178,13 +178,20 @@ func TestServeMetricsLogsStraysButNotScrapes(t *testing.T) {
 	}
 }
 
+// swap sets a package variable for the length of the test.
+func swap(t *testing.T, at *string, to string) {
+	t.Helper()
+	was := *at
+	*at = to
+	t.Cleanup(func() { *at = was })
+}
+
 // Not parallel: run installs its own default logger, restored at cleanup.
 func TestRunExitsOnAnUnbindableOpsAddr(t *testing.T) {
 	capture.Default(t)
 	folder := t.TempDir()
-	noFolder := dataDir
-	dataDir = folder
-	t.Cleanup(func() { dataDir = noFolder })
+	swap(t, &dataDir, folder)
+	swap(t, &healthMarkerPath, filepath.Join(t.TempDir(), "healthy"))
 	setPlexEnv(t, plextest.New(t).URL()) // refuses the token, so a start that goes on ends there
 	t.Setenv("METRICS_LISTEN_ADDR", "not an address")
 	if got := run(); got != 1 {

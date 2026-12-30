@@ -55,7 +55,7 @@ import (
 // machine's own /config: a start that goes further than its test expects finds
 // no folder and ends.
 func TestMain(m *testing.M) {
-	dataDir = filepath.Join(os.TempDir(), "plex-language-sync-no-such-folder")
+	dataDir = "/dev/null/config"
 	os.Exit(m.Run())
 }
 
