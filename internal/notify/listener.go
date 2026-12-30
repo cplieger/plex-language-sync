@@ -40,6 +40,10 @@ const wsReadLimitBytes = 1 << 20
 // transient blip.
 const persistentReconnectThreshold = 5
 
+// refusedBackoff is the longest wait before a token that Plex refuses is sent
+// again, in place of a shorter MaxBackoff.
+const refusedBackoff = 5 * time.Minute
+
 // Handler receives the Listener's events, synchronously from the read loop:
 // a slow handler delays the next read, so long work goes to a goroutine. The
 // ctx a handler gets beats Config.Loop on each HTTP request and through
@@ -144,7 +148,7 @@ func (l *Listener) Listen(ctx context.Context, h Handler) {
 		// handshake and closes at once is not redialled at MinBackoff for
 		// ever.
 		stable := connected && time.Since(handshakeAt) > stableThreshold
-		backoff = nextBackoff(backoff, minBackoff, maxBackoff, stable)
+		backoff = nextBackoff(backoff, minBackoff, longestBackoff(err, maxBackoff), stable)
 		if stable {
 			reconnects = 0
 		}
@@ -210,16 +214,28 @@ func (l *Listener) backoffBounds() (minBackoff, maxBackoff time.Duration) {
 	return minBackoff, maxBackoff
 }
 
+// longestBackoff is the ceiling after err: refusedBackoff for a refused token.
+func longestBackoff(err error, maxBackoff time.Duration) time.Duration {
+	if errors.Is(err, errTokenRefused) {
+		return max(maxBackoff, refusedBackoff)
+	}
+	return maxBackoff
+}
+
 // logDisconnect emits the per-cycle disconnect log at the level the
 // disconnect reason warrants and escalates to an ERROR on each further
 // attempt once consecutive reconnects reach the threshold. Clean
-// server-close is expected info-level; dial/read errors stay warnings. The
-// shipped error-log alert counts that ERROR.
+// server-close is expected info-level; dial/read errors stay warnings, but for a
+// token that is refused past the threshold: the shipped error-log alert counts 3
+// ERROR lines in 15 minutes, which two for each try reach at refusedBackoff.
 func logDisconnect(ctx context.Context, err error, backoff time.Duration, stable bool, reconnects int) {
 	level := slog.LevelWarn
 	reason := classifyError(err)
-	if reason == reasonServerClose {
+	switch {
+	case reason == reasonServerClose:
 		level = slog.LevelInfo
+	case errors.Is(err, errTokenRefused) && reconnects >= persistentReconnectThreshold:
+		level = slog.LevelError
 	}
 	slog.Log(ctx, level, "websocket disconnected, reconnecting",
 		"reason", reason,
@@ -261,7 +277,7 @@ func (l *Listener) connectAndListen(ctx context.Context, h Handler, downSince ti
 		resp.Body.Close()
 	}
 	if err != nil {
-		return false, time.Time{}, fmt.Errorf("%w: %w", errDialFailed, dialError(err))
+		return false, time.Time{}, fmt.Errorf("%w: %w", errDialFailed, dialError(err, resp))
 	}
 	// Stamp stability from handshake success, not dial start: a slow dial
 	// followed by a short real uptime must not be counted as "stable".
@@ -375,7 +391,10 @@ var errHandshakeRefused = errors.New("the server's handshake response failed a W
 // Connection, Upgrade, Sec-WebSocket-Accept, Sec-WebSocket-Protocol or
 // extension header (coder/websocket dial.go), so it becomes
 // errHandshakeRefused.
-func dialError(err error) error {
+func dialError(err error, resp *http.Response) error {
+	if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w: %w", errTokenRefused, err)
+	}
 	if errors.Is(err, websocket.ErrBadStatus) {
 		return err
 	}

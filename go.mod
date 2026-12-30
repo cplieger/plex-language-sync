@@ -6,9 +6,9 @@ require (
 	github.com/coder/websocket v1.8.17
 	github.com/cplieger/go/apptest v1.0.0-dev.31
 	github.com/cplieger/go/core v1.0.0-dev.12
-	github.com/cplieger/go/health/v2 v2.1.0-dev.19
+	github.com/cplieger/go/health/v2 v2.1.0-dev.20
 	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.51
-	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.92
+	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.93
 	github.com/cplieger/go/measure/v3 v3.0.0-dev.7
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.35
 	github.com/cplieger/go/sqlitestore v1.0.0-dev.24
@@ -22,7 +22,7 @@ require (
 	github.com/VictoriaMetrics/metrics v1.45.1 // indirect
 	github.com/VictoriaMetrics/metricsql v0.87.6 // indirect
 	github.com/cplieger/go/proxyrule v1.0.0-dev.4 // indirect
-	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.28 // indirect
+	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.29 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect

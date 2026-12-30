@@ -15,6 +15,9 @@ var (
 	// connection (DNS, TCP, handshake, TLS).
 	errDialFailed = errors.New("websocket dial")
 
+	// errTokenRefused marks a failed dial that Plex answered with 401.
+	errTokenRefused = errors.New("the token is refused by Plex")
+
 	// errReadLimit marks a read that exceeded the 1 MB read limit.
 	errReadLimit = errors.New("read limited")
 
