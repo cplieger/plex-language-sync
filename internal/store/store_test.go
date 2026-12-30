@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -186,6 +187,23 @@ func TestAMissingFileIsNoFirstStart(t *testing.T) {
 				t.Errorf("Open = %v with the fix %q, want ErrMissing and what to do", err, Fix(err))
 			}
 		})
+	}
+}
+
+// A forgotten mount shows at the start, and not when the next new container has
+// lost everything.
+func TestAMissingFolderIsNotMade(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "config")
+	s, err := Open(t.Context(), folder, "test", nil)
+	if err == nil {
+		shut(t, s)
+		t.Fatal("Open made the folder, want a refusal")
+	}
+	if !errors.Is(err, errNoFolder) || !strings.Contains(Fix(err), "mount") {
+		t.Errorf("Open = %v with the fix %q, want the mount", err, Fix(err))
+	}
+	if _, err := os.Stat(folder); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the folder is there after the refusal: %v", err)
 	}
 }
 

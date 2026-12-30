@@ -119,7 +119,7 @@ The app reads these once at start. A proxy needs a scheme, `http://` or `https:/
 
 A choice is on the disk before the app goes on, so a stop, a crash or a power cut loses nothing it has recorded. What it learned belongs to the Plex server it was learned on. When `PLEX_URL` leads to another server, the app starts empty there, and finds everything again when you return to the first one.
 
-`/config` has to be a folder on a local disk that the container user may write to. A folder on a network share (NFS or SMB) stops the start, because SQLite needs locks that such a share does not keep.
+`/config` has to be a folder on a local disk that the container user may write to. A folder on a network share (NFS or SMB) stops the start, because SQLite needs locks that such a share does not keep. When nothing is mounted there, the app stops too and says so, since everything it learns would be lost with the container.
 
 ### Backups
 

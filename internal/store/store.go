@@ -128,9 +128,16 @@ func Open(ctx context.Context, folder, version string, failed func(err error, sa
 	return &Store{set: set, db: db, backups: backups, failed: failed}, nil
 }
 
+// errNoFolder means that nothing is mounted. A folder made here would be gone, with
+// all that was learned, at the next new container.
+var errNoFolder = errors.New("the folder is missing")
+
 // firstStart reports whether folder never had a store. A store that is gone is
 // no first start: beside it lie its log, its folders or its backups.
 func firstStart(folder string) (bool, error) {
+	if _, err := os.Stat(folder); errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("%w: %s", errNoFolder, folder)
+	}
 	for _, name := range []string{liveFolder, backupFolder} {
 		entries, err := os.ReadDir(filepath.Join(folder, name))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -149,6 +156,8 @@ func firstStart(folder string) (bool, error) {
 // says it. The command knows each state of the file and what helps in it.
 func Fix(err error) string {
 	switch {
+	case errors.Is(err, errNoFolder):
+		return "mount a folder of the host at /config, as the README shows. Without it, what the app learns is lost with the container"
 	case errors.Is(err, sqlitestore.ErrLocked):
 		return "stop the other container that uses this /config"
 	case errors.Is(err, sqlitestore.ErrNetworkFolder):
