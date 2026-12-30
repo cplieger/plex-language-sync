@@ -6,7 +6,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 )

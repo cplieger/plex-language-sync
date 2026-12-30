@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cplieger/go/masked"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 )

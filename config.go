@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cplieger/go/envx/v3"
+	"github.com/cplieger/go/core/envx"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/core/slogx"
+	"github.com/cplieger/go/core/urlform"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpserver/v3"
-	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/scheduler/v3"
-	"github.com/cplieger/go/slogx"
-	"github.com/cplieger/go/urlform"
 	"github.com/cplieger/langtag/v3"
 	"github.com/cplieger/plex-language-sync/internal/tracksync"
 )

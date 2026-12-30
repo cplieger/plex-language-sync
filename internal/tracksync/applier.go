@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cplieger/go/keylock"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/core/keylock"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/progress"

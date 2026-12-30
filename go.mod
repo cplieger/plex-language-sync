@@ -4,22 +4,16 @@ go 1.27.5
 
 require (
 	github.com/coder/websocket v1.8.17
-	github.com/cplieger/go/apptest v1.0.0-dev.30
-	github.com/cplieger/go/envx/v3 v3.0.0-dev.26
-	github.com/cplieger/go/filesafe v1.3.0-dev.24
+	github.com/cplieger/go/apptest v1.0.0-dev.31
+	github.com/cplieger/go/core v1.0.0-dev.4
 	github.com/cplieger/go/health/v2 v2.1.0-dev.19
-	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.44
-	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.88
-	github.com/cplieger/go/keylock v1.2.0-dev.3
-	github.com/cplieger/go/masked v1.1.0-dev.5
+	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.45
+	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.88.0.20261230000413-4739d149b2c6
 	github.com/cplieger/go/measure/v3 v3.0.0-dev.7
-	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.34
-	github.com/cplieger/go/slogx v1.2.0-dev.8
-	github.com/cplieger/go/sqlitestore v1.0.0-dev.13
-	github.com/cplieger/go/textsafe v1.2.0-dev.4
-	github.com/cplieger/go/urlform v1.3.0-dev.6
+	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.35
+	github.com/cplieger/go/sqlitestore v1.0.0-dev.14
 	github.com/cplieger/langtag/v3 v3.3.0-dev.16
-	github.com/cplieger/plexapi/v4 v4.0.0-dev.65
+	github.com/cplieger/plexapi/v4 v4.0.0-dev.66
 	golang.org/x/sync v0.25.0
 	pgregory.net/rapid v1.3.0
 )
@@ -27,13 +21,8 @@ require (
 require (
 	github.com/VictoriaMetrics/metrics v1.45.1 // indirect
 	github.com/VictoriaMetrics/metricsql v0.87.6 // indirect
-	github.com/cplieger/go/core v1.0.0-dev.4 // indirect
-	github.com/cplieger/go/errcode v1.0.0-dev.10 // indirect
-	github.com/cplieger/go/jsonx/v2 v2.0.0-dev.3 // indirect
-	github.com/cplieger/go/pathinside v1.2.0-dev.4 // indirect
 	github.com/cplieger/go/proxyrule v1.0.0-dev.4 // indirect
-	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.26 // indirect
-	github.com/cplieger/go/xmlx v1.2.0-dev.1 // indirect
+	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.27 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
