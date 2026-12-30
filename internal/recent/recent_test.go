@@ -2,6 +2,9 @@ package recent
 
 import (
 	"fmt"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,6 +29,31 @@ func TestKeysCountForFiveMinutes(t *testing.T) {
 			t.Error("a forgotten key is known")
 		}
 	})
+}
+
+// Two callers seldom meet at one key, so there are many keys and rounds.
+func TestMark_ConcurrentCallersOneWins(t *testing.T) {
+	const callers, keys = 8, 1000
+	for range 50 {
+		var (
+			k   Keys
+			won atomic.Int32
+			wg  sync.WaitGroup
+		)
+		for range callers {
+			wg.Go(func() {
+				for i := range keys {
+					if k.Mark(strconv.Itoa(i)) {
+						won.Add(1)
+					}
+				}
+			})
+		}
+		wg.Wait()
+		if got := won.Load(); got != keys {
+			t.Fatalf("%d callers were told that one of %d keys is new, want one for each key", got, keys)
+		}
+	}
 }
 
 func TestOldKeysGo(t *testing.T) {

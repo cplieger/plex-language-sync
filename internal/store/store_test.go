@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/go/sqlitestore/storecmd"
@@ -71,8 +72,12 @@ func choices(t *testing.T, l *Learned, user, show string) []Choice {
 }
 
 func TestWhatWasLearnedIsThereAfterARestart(t *testing.T) {
+	logs := capture.Default(t)
 	folder := t.TempDir()
 	s := open(t, folder)
+	if got := logs.CountExact("store.created"); got != 1 {
+		t.Errorf("%d lines store.created at a first start, want 1", got)
+	}
 	l := server(t, s, "plex-a")
 	show := pick("1001", WholeShow, "1", "jpn", 1700000000)
 	if !save(t, l, show, &streams.LanguageChoice{Audio: "jpn", Subtitle: "eng"}) {
@@ -92,6 +97,9 @@ func TestWhatWasLearnedIsThereAfterARestart(t *testing.T) {
 
 	s = open(t, folder)
 	defer shut(t, s)
+	if got := logs.CountExact("store.created"); got != 1 {
+		t.Errorf("%d lines store.created after a restart, want the one of the first start", got)
+	}
 	l = server(t, s, "plex-a")
 	got := choices(t, l, "1", "1001")
 	if len(got) != 2 || !reflect.DeepEqual(got[0], *show) || got[1].Season != 0 {
@@ -99,6 +107,9 @@ func TestWhatWasLearnedIsThereAfterARestart(t *testing.T) {
 	}
 	if a, known, err := l.Applied(t.Context(), "1", "2001"); err != nil || !known || a != left {
 		t.Errorf("applied = %+v, %v, %v, want %+v", a, known, err, left)
+	}
+	if a, known, err := l.Applied(t.Context(), "2", "2001"); err != nil || known {
+		t.Errorf("another person has what was left for the first: %+v, %v, %v", a, known, err)
 	}
 	if sub, known, err := l.SubtitleFor(t.Context(), "1", "ja"); err != nil || !known || sub != "eng" {
 		t.Errorf("subtitle for Japanese = %q, %v, %v, want eng under every code of the language", sub, known, err)

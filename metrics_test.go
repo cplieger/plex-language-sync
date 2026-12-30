@@ -403,6 +403,42 @@ func TestTheAppEndsWhenTheStoreLosesTrack(t *testing.T) {
 	}
 }
 
+// A store that cannot be opened stops the start with an ERROR line, and a stop
+// that comes meanwhile is no fault. Not parallel: it swaps the default logger.
+func TestAStoreThatDoesNotOpenEndsTheStart(t *testing.T) {
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, tc := range map[string]struct {
+		ctx          context.Context
+		code, errors int
+	}{
+		"a damaged file":            {ctx: t.Context(), code: 1, errors: 1},
+		"a stop during the opening": {ctx: ended, code: 0, errors: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := capture.Default(t)
+			swap(t, &dataDir, t.TempDir())
+			live := filepath.Join(dataDir, "sqlite-live")
+			if err := os.Mkdir(live, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(live, "learned.db"), []byte("no database"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, code := openStore(tc.ctx, nil, func() {})
+			if st != nil || code != tc.code {
+				t.Errorf("openStore = %v, %d, want no store and %d", st, code, tc.code)
+			}
+			if got := rec.CountLevel(slog.LevelError, ""); got != tc.errors {
+				t.Errorf("%d ERROR lines, want %d: %q", got, tc.errors, rec.Messages())
+			}
+			if got := rec.CountLevel(slog.LevelError, "store.open.refused"); got != tc.errors {
+				t.Errorf("%d lines store.open.refused, want %d: %q", got, tc.errors, rec.Messages())
+			}
+		})
+	}
+}
+
 func TestTheOldTokenFileGoes(t *testing.T) {
 	dir := t.TempDir()
 	old := filepath.Join(dir, "tokens.json")

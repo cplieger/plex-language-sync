@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/plex-language-sync/internal/ignore"
 	"github.com/cplieger/plex-language-sync/internal/plex"
@@ -332,6 +333,29 @@ func TestObserveCommentaryChoiceSkipsProfile(t *testing.T) {
 	}
 	if got, ok := l.cache.SubtitleLangForAudio("alice", "eng"); ok {
 		t.Errorf("a commentary choice taught the profile eng->%q", got)
+	}
+}
+
+// The language codes come from the media file. Not parallel: it swaps the
+// process-global default logger.
+func TestObserveSanitizesLearnedLanguagesInLog(t *testing.T) {
+	const (
+		hostileAudio = "jpn\nlevel=ERROR \u202ea"
+		hostileSub   = "eng\nlevel=ERROR \u202es"
+	)
+	e1 := obsEp(1, 1, []streams.Stream{obsAud(9101, hostileAudio, ""), obsSub(9102, hostileSub)})
+	cfg := allShow
+	cfg.LanguageProfiles = true
+	l := newObserveLib(t, cfg, e1)
+	rec := capture.Default(t)
+
+	l.play(t, e1, 9101, 9102)
+
+	for key, raw := range map[string]string{"audio_lang": hostileAudio, "subtitle_lang": hostileSub} {
+		want := textsafe.SanitizeSingleLine(raw)
+		if !rec.HasAttr("language profile updated", capture.AttrName(key), want) {
+			t.Errorf("%s was not logged as %q: %v", key, want, rec.Records())
+		}
 	}
 }
 
