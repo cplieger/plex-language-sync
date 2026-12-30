@@ -821,10 +821,10 @@ func TestWrapReadErrorDropsTheCloseReason(t *testing.T) {
 
 func TestConnectAndListen_StaysBelowTheProxysPath(t *testing.T) {
 	t.Parallel()
-	for base, want := range map[string]string{"": "/:/websockets/notifications", "/plex": "/plex/:/websockets/notifications", "/plex/": "/plex/:/websockets/notifications"} {
+	for base, want := range map[string]string{"": "/:/websockets/notifications", "/plex": "/plex/:/websockets/notifications", "/plex/": "/plex/:/websockets/notifications", "/my%2Fplex": "/my%2Fplex/:/websockets/notifications"} {
 		asked := make(chan string, 1)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			asked <- r.URL.Path
+			asked <- r.URL.EscapedPath()
 			w.WriteHeader(http.StatusNotFound)
 		}))
 		u, err := url.Parse(srv.URL + base)
