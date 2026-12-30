@@ -44,15 +44,27 @@ stops 'the folder of version 2 as the user of the example' '/data/sqlite-live is
   --user 1000:1000 --tmpfs /config:uid=1000,gid=1000
 stops 'a volume without a name' '/data/sqlite-live is in a volume without a name' -v /data
 
-# A named volume belongs to the image's own user, so it needs no chown.
-run -v "$ID:/data"
-for _ in $(seq 1 20); do
-  log=$(docker logs "$ID" 2>&1)
-  grep -q 'initial plex connection failed' <<<"$log" && break
-  sleep 0.5
+# starts WHAT DOCKER_ARG... -- the app makes its store and waits for Plex.
+starts() {
+  local what=$1 log
+  shift
+  run "$@"
+  for _ in $(seq 1 20); do
+    log=$(docker logs "$ID" 2>&1)
+    grep -q 'initial plex connection failed' <<<"$log" && break
+    sleep 0.5
+  done
+  grep -q 'msg=store.created' <<<"$log" || fail "no store with $what"
+  [ "$(docker inspect -f '{{.State.Running}}' "$ID")" = true ] || fail "it ends with $what"
+  docker rm -f -v "$ID" >/dev/null
+  docker volume rm "$ID" >/dev/null 2>&1 || true
+  printf 'started: %s\n' "$what"
+}
+
+# Neither needs an owner or a mode, whoever the container runs as.
+for user in 65532 1000; do
+  starts "a named volume as $user" --user "$user:$user" -v "$ID:/data"
+  starts "a tmpfs as $user" --user "$user:$user" --tmpfs /data
 done
-grep -q 'msg=store.created' <<<"$log" || fail 'no store in a named volume'
-[ "$(docker inspect -f '{{.State.Running}}' "$ID")" = true ] || fail 'it ends with a named volume'
-printf 'started: a named volume\n'
 
 printf 'plex-language-sync image test: ok\n'
