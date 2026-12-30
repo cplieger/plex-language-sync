@@ -52,6 +52,7 @@ type Manager struct {
 	// failingSince is when the current run of failed token refreshes began;
 	// zero while the last refresh succeeded.
 	failingSince time.Time
+	failures     int // in a row, 0 while the last refresh succeeded
 	admin        record
 	mu           sync.Mutex
 	known        bool // plex.tv has named the shared users since the start
