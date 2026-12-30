@@ -58,6 +58,9 @@ var _ tracksync.PlexReadWriter = (*plex.Client)(nil)
 // the machine's own folder.
 var dataDir = "/data"
 
+// sharedBackups takes the backups when somebody has mounted it.
+const sharedBackups = "/backups"
+
 // lastRunStampName is the deep-analysis last-run record (a scheduler.Stamp
 // file) inside dataDir.
 const lastRunStampName = ".plex-language-sync-last-run"
@@ -93,7 +96,7 @@ func main() {
 func runStoreCommand(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return storecmd.Run(ctx, store.Backups(dataDir, version, nil), args, os.Stdout, os.Stderr)
+	return storecmd.Run(ctx, store.Backups(dataDir, version, store.Nightly{Shared: sharedBackups}, nil), args, os.Stdout, os.Stderr)
 }
 
 func run() int {
@@ -154,7 +157,7 @@ func run() int {
 
 	// The store needs no Plex answer, so it opens before the connect loop and
 	// /readyz never waits on Plex.
-	st, code := openStore(ctx, metrics, live.drain)
+	st, code := openStore(ctx, cfg.nightly, metrics, live.drain)
 	if st == nil {
 		return code
 	}
@@ -384,8 +387,8 @@ func storeFault(m *obs.Metrics) func(err error, save bool) {
 }
 
 // openStore opens the store in dataDir. A nil store ends the start with code.
-func openStore(ctx context.Context, m *obs.Metrics, drain func()) (st *store.Store, code int) {
-	st, err := store.Open(ctx, dataDir, version, storeFault(m))
+func openStore(ctx context.Context, nightly store.Nightly, m *obs.Metrics, drain func()) (st *store.Store, code int) {
+	st, err := store.Open(ctx, dataDir, version, nightly, storeFault(m))
 	if err == nil {
 		return st, 0
 	}

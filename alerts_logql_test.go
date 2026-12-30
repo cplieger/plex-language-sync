@@ -128,7 +128,7 @@ func failBackup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "backups"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	backups, err := backup.New(store.Backups(folder, "test", func() *sqlitestore.Set { return nil }))
+	backups, err := backup.New(store.Backups(folder, "test", store.Nightly{}, func() *sqlitestore.Set { return nil }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,14 +141,14 @@ func failBackup(t *testing.T) {
 func makeBackup(t *testing.T) {
 	t.Helper()
 	folder := t.TempDir()
-	st, err := store.Open(t.Context(), folder, "test", nil)
+	st, err := store.Open(t.Context(), folder, "test", store.Nightly{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if code := storecmd.Run(t.Context(), store.Backups(folder, "test", nil), []string{"backup"}, io.Discard, io.Discard); code != 0 {
+	if code := storecmd.Run(t.Context(), store.Backups(folder, "test", store.Nightly{}, nil), []string{"backup"}, io.Discard, io.Discard); code != 0 {
 		t.Errorf("store backup = %d", code)
 	}
 }

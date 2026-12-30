@@ -735,7 +735,7 @@
         "spec": {
           "id": 7,
           "title": "Nightly backup",
-          "description": "Shows while the PlexLanguageSyncBackupLate alert fires: a nightly backup of what the app learned is late. The disk of /data may be full, or the container user may not write to /data/backups. Needs the rules from alerts/promql.yaml in a ruler that stores its `ALERTS` series beside the metrics, as Prometheus and Mimir do.",
+          "description": "Shows while the PlexLanguageSyncBackupLate alert fires: a nightly backup of what the app learned is late. The disk of /data may be full, or the container user may not write to the folder. Needs the rules from alerts/promql.yaml in a ruler that stores its `ALERTS` series beside the metrics, as Prometheus and Mimir do.",
           "links": [],
           "data": {
             "kind": "QueryGroup",

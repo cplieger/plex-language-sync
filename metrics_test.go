@@ -21,6 +21,7 @@ import (
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/obs"
+	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"
 	"github.com/cplieger/plexapi/v4/plextest"
 )
@@ -422,10 +423,10 @@ func TestAStoreThatDoesNotOpenEndsTheStart(t *testing.T) {
 			if err := os.Mkdir(live, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(live, "learned.db"), []byte("no database"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(live, "plex-language-sync.db"), []byte("no database"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			st, code := openStore(tc.ctx, nil, func() {})
+			st, code := openStore(tc.ctx, store.Nightly{}, nil, func() {})
 			if st != nil || code != tc.code {
 				t.Errorf("openStore = %v, %d, want no store and %d", st, code, tc.code)
 			}
