@@ -222,15 +222,15 @@ func (l *Listener) backoffBounds() (minBackoff, maxBackoff time.Duration) {
 // disconnect reason warrants and escalates to an ERROR on each further
 // attempt once consecutive reconnects reach the threshold. Clean
 // server-close is expected info-level; dial/read errors stay warnings, but for a
-// refused token. The shipped error-log alert counts 3 ERROR lines in 15 minutes,
-// which two for each refused try reach at refusedBackoff.
+// token that is refused past the threshold: the shipped error-log alert counts 3
+// ERROR lines in 15 minutes, which two for each try reach at refusedBackoff.
 func logDisconnect(ctx context.Context, err error, backoff time.Duration, stable bool, reconnects int) {
 	level := slog.LevelWarn
 	reason := classifyError(err)
 	switch {
 	case reason == reasonServerClose:
 		level = slog.LevelInfo
-	case errors.Is(err, errTokenRefused):
+	case errors.Is(err, errTokenRefused) && reconnects >= persistentReconnectThreshold:
 		level = slog.LevelError
 	}
 	slog.Log(ctx, level, "websocket disconnected, reconnecting",

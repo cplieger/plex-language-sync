@@ -153,8 +153,8 @@ func TestListen_RefusedTokenWaitsLonger(t *testing.T) {
 			t.Errorf("the last wait was %v, want minutes and at most %v", gap, refusedBackoff)
 		}
 	})
-	if got := logs.CountLevel(slog.LevelWarn, "websocket disconnected, reconnecting"); got != 0 {
-		t.Errorf("%d WARN lines for a refused token, want ERROR", got)
+	if got := logs.CountLevel(slog.LevelWarn, "websocket disconnected, reconnecting"); got != persistentReconnectThreshold {
+		t.Errorf("%d WARN lines before the first ERROR, want %d", got, persistentReconnectThreshold)
 	}
 	// The longest wait gives 3 tries in 15 minutes at least, and each has two ERROR lines.
 	if got := logs.CountLevel(slog.LevelError, "websocket disconnected, reconnecting") + logs.CountLevel(slog.LevelError, "websocket reconnecting persistently"); got < 6*12 {
