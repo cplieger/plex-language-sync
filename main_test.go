@@ -1718,7 +1718,7 @@ func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 			env:    []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE=" + missing},
 			before: `msg=envx.secret.key_ignored key=PLEX_TOKEN file_key=PLEX_TOKEN_FILE`,
 			// The reason after "open: " is the platform's own wording.
-			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file could not be read: open: [^"\r\n]+; point PLEX_TOKEN_FILE at a readable regular file"`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file could not be read: open: [^"\r\n]+; point PLEX_TOKEN_FILE at a readable regular file"( cause=[a-z_]+)?`,
 		},
 		{
 			name:   "empty PLEX_TOKEN",
