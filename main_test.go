@@ -378,6 +378,30 @@ func TestLoadConfigLogLevelUnrecognized(t *testing.T) {
 	}
 }
 
+func TestLoadConfigLogsTheCauseOfAFailedCall(t *testing.T) {
+	setPlexEnv(t, "http://plex:32400")
+	out, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr, logger := os.Stderr, slog.Default()
+	os.Stderr = out
+	t.Cleanup(func() {
+		os.Stderr = stderr
+		slog.SetDefault(logger)
+		out.Close()
+	})
+	loadConfig()
+	slog.Warn("a call failed", "error", &url.Error{Op: "Get", URL: "http://127.0.0.1:1/", Err: syscall.ECONNREFUSED})
+	b, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), " cause=refused") {
+		t.Errorf("the log does not name the cause:\n%s", b)
+	}
+}
+
 // writeSecretFiles writes a Plex address file and a token file, each ending
 // in one line ending, and returns their paths.
 func writeSecretFiles(t *testing.T) (urlFile, tokenFile string) {

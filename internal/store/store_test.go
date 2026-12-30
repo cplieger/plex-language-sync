@@ -224,7 +224,7 @@ func TestABackupComesBackByTheCommand(t *testing.T) {
 			if code := storecmd.Run(t.Context(), Backups(folder, "test", nil), []string{"check"}, &out, &wrong); code == 0 || !strings.Contains(out.String()+wrong.String(), "ake a backup back") {
 				t.Errorf("store check = %d: %s%s, want the way out", code, &out, &wrong)
 			}
-			if code := storecmd.Run(t.Context(), Backups(folder, "test", nil), []string{"restore", made[0].Name, "--without-today=" + fileName}, &out, &wrong); code != 0 {
+			if code := storecmd.Run(t.Context(), Backups(folder, "test", nil), []string{"restore", made[0].Name, "--without-today"}, &out, &wrong); code != 0 {
 				t.Fatalf("store restore = %d: %s%s", code, &out, &wrong)
 			}
 			s = open(t, folder)
