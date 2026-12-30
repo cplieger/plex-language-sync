@@ -148,11 +148,7 @@ func (l *Listener) Listen(ctx context.Context, h Handler) {
 		// handshake and closes at once is not redialled at MinBackoff for
 		// ever.
 		stable := connected && time.Since(handshakeAt) > stableThreshold
-		longest := maxBackoff
-		if errors.Is(err, errTokenRefused) {
-			longest = max(maxBackoff, refusedBackoff)
-		}
-		backoff = nextBackoff(backoff, minBackoff, longest, stable)
+		backoff = nextBackoff(backoff, minBackoff, longestBackoff(err, maxBackoff), stable)
 		if stable {
 			reconnects = 0
 		}
@@ -218,6 +214,14 @@ func (l *Listener) backoffBounds() (minBackoff, maxBackoff time.Duration) {
 	return minBackoff, maxBackoff
 }
 
+// longestBackoff is the ceiling after err: refusedBackoff for a refused token.
+func longestBackoff(err error, maxBackoff time.Duration) time.Duration {
+	if errors.Is(err, errTokenRefused) {
+		return max(maxBackoff, refusedBackoff)
+	}
+	return maxBackoff
+}
+
 // logDisconnect emits the per-cycle disconnect log at the level the
 // disconnect reason warrants and escalates to an ERROR on each further
 // attempt once consecutive reconnects reach the threshold. Clean
@@ -277,11 +281,7 @@ func (l *Listener) connectAndListen(ctx context.Context, h Handler, downSince ti
 		resp.Body.Close()
 	}
 	if err != nil {
-		err = dialError(err)
-		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-			err = fmt.Errorf("%w: %w", errTokenRefused, err)
-		}
-		return false, time.Time{}, fmt.Errorf("%w: %w", errDialFailed, err)
+		return false, time.Time{}, fmt.Errorf("%w: %w", errDialFailed, dialError(err, resp))
 	}
 	// Stamp stability from handshake success, not dial start: a slow dial
 	// followed by a short real uptime must not be counted as "stable".
@@ -395,7 +395,10 @@ var errHandshakeRefused = errors.New("the server's handshake response failed a W
 // Connection, Upgrade, Sec-WebSocket-Accept, Sec-WebSocket-Protocol or
 // extension header (coder/websocket dial.go), so it becomes
 // errHandshakeRefused.
-func dialError(err error) error {
+func dialError(err error, resp *http.Response) error {
+	if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w: %w", errTokenRefused, err)
+	}
 	if errors.Is(err, websocket.ErrBadStatus) {
 		return err
 	}
