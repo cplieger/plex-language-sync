@@ -62,7 +62,7 @@ services:
    PLEX_TOKEN=your-plex-token
    ```
 
-   `PLEX_URL` is the address you open Plex at from another device on your network, with `http://` and the port, not `localhost`.
+   `PLEX_URL` is the address you open Plex at from another device on your network, with `http://` and the port, not `localhost`. The address your browser shows on Plex's own page works too, such as `http://192.0.2.10:32400/web/index.html#!/`. An address at `app.plex.tv` does not, because that is Plex's site and not your server.
 4. Run `docker compose up -d`.
 
 Run `docker logs plex-language-sync`. You should see `connected to plex server`. The first time you play an episode of a show, the log shows `play event detected`. If you see `cannot establish initial plex connection`, Plex rejected the token or the address reaches a different server.

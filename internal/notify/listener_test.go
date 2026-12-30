@@ -821,6 +821,27 @@ func TestWrapReadErrorDropsTheCloseReason(t *testing.T) {
 	}
 }
 
+func TestConnectAndListen_StaysBelowTheProxysPath(t *testing.T) {
+	t.Parallel()
+	for base, want := range map[string]string{"": "/:/websockets/notifications", "/plex": "/plex/:/websockets/notifications", "/plex/": "/plex/:/websockets/notifications", "/my%2Fplex": "/my%2Fplex/:/websockets/notifications"} {
+		asked := make(chan string, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked <- r.URL.EscapedPath()
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		u, err := url.Parse(srv.URL + base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := NewListener(&fakePlexClient{base: u, token: masked.NewSecret("test-token")}, DefaultConfig())
+		_, _, _ = l.connectAndListen(t.Context(), &fakeHandler{}, time.Time{})
+		srv.Close()
+		if got := <-asked; got != want {
+			t.Errorf("with Plex at %q the live connection asks %s, want %s", base, got, want)
+		}
+	}
+}
+
 func TestConnectAndListen_SaysWhyNothingAnswers(t *testing.T) {
 	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

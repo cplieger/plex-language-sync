@@ -535,3 +535,14 @@ func TestSharedUserTokens_AsksPlexTVWithTheClientsToken(t *testing.T) {
 		t.Errorf("path = %q, want %q", gotPath, want)
 	}
 }
+
+// The address that a browser shows on Plex's own page is the one people copy.
+func TestNewClient_TakesTheBrowsersAddress(t *testing.T) {
+	c, err := NewClient(Options{ServerURL: "http://plex:32400/web/index.html#!/server/0123/details?key=1", Token: masked.NewSecret("test-token")})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if got := c.BaseURL().String(); got != "http://plex:32400" {
+		t.Errorf("the client asks %s, want http://plex:32400", got)
+	}
+}

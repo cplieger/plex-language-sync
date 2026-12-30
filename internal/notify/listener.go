@@ -260,14 +260,10 @@ func logDisconnect(ctx context.Context, err error, backoff time.Duration, stable
 // a slow-but-successful dial is not mistaken for held-open uptime.
 func (l *Listener) connectAndListen(ctx context.Context, h Handler, downSince time.Time) (bool, time.Time, error) {
 	base := l.client.BaseURL()
-	scheme := "ws"
+	wsURL := base.JoinPath("/:/websockets/notifications") // below a proxy's path, as every other request
+	wsURL.Scheme = "ws"
 	if base.Scheme == "https" {
-		scheme = "wss"
-	}
-	wsURL := url.URL{
-		Scheme: scheme,
-		Host:   base.Host,
-		Path:   "/:/websockets/notifications",
+		wsURL.Scheme = "wss"
 	}
 	slog.Debug("connecting to websocket", "url", wsURL.String())
 
