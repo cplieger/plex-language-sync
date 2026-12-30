@@ -117,6 +117,8 @@ The app reads these once at start. A proxy needs a scheme, `http://` or `https:/
 | `backups/` | The newest 7 nightly backups of that file |
 | `.plex-language-sync-last-run` | When the last deep scan finished, so a restart keeps the daily schedule |
 
+Mount a folder or a named volume at `/config`. Without one the app does not start, because what it learns would be gone with the container at the next update. To try the app without keeping anything, mount a tmpfs there.
+
 A choice is on the disk before the app goes on, so a stop, a crash or a power cut loses nothing it has recorded. What it learned belongs to the Plex server it was learned on. When `PLEX_URL` leads to another server, the app starts empty there, and finds everything again when you return to the first one.
 
 `/config` has to be a folder on a local disk that the container user may write to. A folder on a network share (NFS or SMB) stops the start, because SQLite needs locks that such a share does not keep.
@@ -152,6 +154,6 @@ A file that does not open stops the start with `store.open.refused`, and the app
 docker compose run --rm plex-language-sync store check
 ```
 
-To replace a damaged file with a backup, add `--without-today` to `store restore`. `store reset learned` puts an empty file in its place, and the app learns the languages again. `store help` lists every command.
+To replace a damaged file with a backup, add `--without-today=learned` to `store restore`. `store reset learned` puts an empty file in its place, and the app learns the languages again. `store help` lists every command.
 
 The shared users' Plex tokens are kept in memory only and fetched from plex.tv at each start.

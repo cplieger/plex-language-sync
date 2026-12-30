@@ -19,9 +19,11 @@ import (
 	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
+	"github.com/cplieger/go/sqlitestore/storecmd"
 )
 
 const (
+	app          = "plex-language-sync"
 	liveFolder   = "sqlite-live"
 	backupFolder = "backups"
 	fileName     = "learned"
@@ -91,7 +93,7 @@ func config(folder, version string) sqlitestore.Config {
 func Backups(folder, version string, open func() *sqlitestore.Set) backup.Config {
 	return backup.Config{
 		Store: config(folder, version), Open: open,
-		App: "plex-language-sync", Dir: filepath.Join(folder, backupFolder),
+		App: app, Dir: filepath.Join(folder, backupFolder),
 	}
 }
 
@@ -146,19 +148,12 @@ func firstStart(folder string) (bool, error) {
 }
 
 // Fix is what the operator can do about an error of Open, or "" when the error
-// says it. The command knows each state of the file and what helps in it.
+// says it.
 func Fix(err error) string {
-	switch {
-	case errors.Is(err, sqlitestore.ErrLocked):
-		return "stop the other container that uses this /config"
-	case errors.Is(err, sqlitestore.ErrNetworkFolder):
-		return "put /config on a local disk"
-	case errors.Is(err, sqlitestore.ErrMissing), errors.Is(err, sqlitestore.ErrLogMissing), errors.Is(err, sqlitestore.ErrCopied),
-		errors.Is(err, sqlitestore.ErrDamaged), errors.Is(err, sqlitestore.ErrNewer):
-		return "stop the container and run the command \"store check\". It says what is wrong and what to do"
-	default:
-		return ""
+	if fix := storecmd.Explain(app, err); fix != err.Error() {
+		return fix
 	}
+	return ""
 }
 
 // Nights makes a backup every night until ctx ends. A failed one is logged and

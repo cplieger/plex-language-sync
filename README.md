@@ -110,7 +110,7 @@ When Plex is unreachable at start, the app keeps trying and the container stays 
 
 - `cannot establish initial plex connection`. Plex refused the token, or the address leads to another server or fails TLS. Check `.env`.
 - `required environment variable is missing or unreadable`. The `error` field names the setting and the fix.
-- `store.open.refused`. The app cannot use `/config`. The usual cause is a folder of another user. Give it to the container user, as in step 1.
+- `store.open.refused`. The app cannot use `/config`, and `fix` says what to do. Usually the folder belongs to another user, so give it to the container user as in step 1. When nobody has mounted `/config`, add the line under `volumes:`.
 - `plex still unreachable; retrying`. Use Plex's network address, not `localhost`, and check that Plex is running.
 - `failed to refresh shared user tokens`. The container cannot reach plex.tv, so a user you shared the server with is not followed. Give it a network with internet access.
 - A scrape or a health probe gets `403` with `host_not_allowed`. Add the `host` from the log to `ALLOWED_HOSTS`.
