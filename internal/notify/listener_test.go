@@ -25,6 +25,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/core/slogx/capture"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"pgregory.net/rapid"
 )
@@ -818,6 +819,25 @@ func TestWrapReadErrorDropsTheCloseReason(t *testing.T) {
 	}
 }
 
+func TestConnectAndListen_SaysWhyNothingAnswers(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &url.URL{Scheme: "http", Host: ln.Addr().String()}
+	ln.Close()
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("test-token")}, DefaultConfig())
+
+	_, _, err = l.connectAndListen(t.Context(), &fakeHandler{}, time.Time{})
+	if want := "websocket dial: Nothing answers at the server's address and port."; err == nil || err.Error() != want {
+		t.Errorf("connectAndListen() = %v, want %q", err, want)
+	}
+	if got := httpclient.CauseWord(err); got != "refused" {
+		t.Errorf("the word for the log = %q, want refused", got)
+	}
+}
+
 // TestConnectAndListen_DialErrorDropsPeerText pins that a failed upgrade
 // renders no text the server wrote: each server echoes the request's
 // X-Plex-Token into its answer, as a malformed status line, as a 101's Upgrade
@@ -831,7 +851,7 @@ func TestConnectAndListen_DialErrorDropsPeerText(t *testing.T) {
 		answer func(echo string) string
 		want   string
 	}{
-		{"malformed status line", func(echo string) string { return "X-Plex-Token: masked.NewSecret(" + echo + ")\r\n\r\n" }, ""},
+		{"malformed status line", func(echo string) string { return "X-Plex-Token: masked.NewSecret(" + echo + ")\r\n\r\n" }, "websocket dial: The server's answer is not valid HTTP."},
 		{"101 with a foreign Upgrade", func(echo string) string {
 			return "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + echo + "\r\n\r\n"
 		}, errHandshakeRefused.Error()},

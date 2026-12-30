@@ -402,6 +402,30 @@ func TestLoadConfigLogLevelUnrecognized(t *testing.T) {
 	}
 }
 
+func TestLoadConfigLogsTheCauseOfAFailedCall(t *testing.T) {
+	setPlexEnv(t, "http://plex:32400")
+	out, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr, logger := os.Stderr, slog.Default()
+	os.Stderr = out
+	t.Cleanup(func() {
+		os.Stderr = stderr
+		slog.SetDefault(logger)
+		out.Close()
+	})
+	loadConfig()
+	slog.Warn("a call failed", "error", &url.Error{Op: "Get", URL: "http://127.0.0.1:1/", Err: syscall.ECONNREFUSED})
+	b, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), " cause=refused") {
+		t.Errorf("the log does not name the cause:\n%s", b)
+	}
+}
+
 // writeSecretFiles writes a Plex address file and a token file, each ending
 // in one line ending, and returns their paths.
 func writeSecretFiles(t *testing.T) (urlFile, tokenFile string) {
@@ -1694,7 +1718,7 @@ func TestLoadConfigRefusalIsOneErrorRecord(t *testing.T) {
 			env:    []string{"PLEX_TOKEN=" + token, "PLEX_TOKEN_FILE=" + missing},
 			before: `msg=envx.secret.key_ignored key=PLEX_TOKEN file_key=PLEX_TOKEN_FILE`,
 			// The reason after "open: " is the platform's own wording.
-			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file could not be read: open: [^"\r\n]+; point PLEX_TOKEN_FILE at a readable regular file"`,
+			record: `msg="required environment variable is missing or unreadable" key=PLEX_TOKEN error="secret PLEX_TOKEN from PLEX_TOKEN_FILE: secret file could not be read: open: [^"\r\n]+; point PLEX_TOKEN_FILE at a readable regular file"( cause=[a-z_]+)?`,
 		},
 		{
 			name:   "empty PLEX_TOKEN",

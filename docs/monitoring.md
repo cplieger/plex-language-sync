@@ -45,6 +45,7 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 
 - At start it logs `configuration loaded` with every setting except `ALLOWED_HOSTS` and the proxy variables, showing of `PLEX_URL` only the server, the token and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and each ignore list as its number of entries. Then come `connected to plex server` and `authenticated as admin user`.
 - When someone besides the container user can reach the app's folder in `/data`, the start logs `sqlitestore.folder.reach_wide` once at WARN and goes on. `reach` says who.
+- When a call to Plex or plex.tv gets no usable answer, `error` says why in one sentence. Where one is known, `cause` beside it has a short word for it, such as `refused`, `dns`, `timeout` or `tls`. An answer that refuses the call stands in `error` with its status, such as `401 Unauthorized`.
 - Each play that sets or changes a choice logs `play event detected`, and each new or updated episode logs `library scan event detected`.
 - A subtitle matched past the `other-region` tier logs `track language substituted` with the codes and the `match_tier`. Closer matches log `track language matched` at DEBUG.
 - The daily deep scan logs `scheduled deep analysis starting` and `deep analysis completed`. The second line carries `unknown_users`, the number of Plex users in the history that the app does not follow, and `complete=true` when the pass covered its whole window. A pass that starts before plex.tv has named the shared users is not complete, so the next one covers its window again.

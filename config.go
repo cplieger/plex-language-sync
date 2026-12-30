@@ -80,7 +80,7 @@ func loadConfig() config {
 	// The handler goes in before the first envx read, so a malformed value warns
 	// through it. The required settings, the proxy and ALLOWED_HOSTS are read at
 	// INFO, before LOG_LEVEL applies, so no threshold hides a refusal.
-	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo})
+	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo, Cause: httpclient.CauseWord})
 	plexURL := requireEnv(envx.K("PLEX_URL")).Reveal()
 	plexToken := requireEnv(envx.K("PLEX_TOKEN"))
 	proxy := loadProxy()
