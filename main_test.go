@@ -51,6 +51,14 @@ import (
 	"github.com/cplieger/plexapi/v4/plextest"
 )
 
+// TestMain keeps every test, and every child process of one, out of the
+// machine's own /config: a start that goes further than its test expects finds
+// no folder and ends.
+func TestMain(m *testing.M) {
+	dataDir = "/dev/null/config"
+	os.Exit(m.Run())
+}
+
 // ---------------------------------------------------------------------------
 // envBool / envOr / splitTrim
 // ---------------------------------------------------------------------------

@@ -22,6 +22,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"
+	"github.com/cplieger/plexapi/v4/plextest"
 )
 
 func TestLoadMetricsListenAddr(t *testing.T) {
@@ -177,13 +178,27 @@ func TestServeMetricsLogsStraysButNotScrapes(t *testing.T) {
 	}
 }
 
+// swap sets a package variable for the length of the test.
+func swap(t *testing.T, at *string, to string) {
+	t.Helper()
+	was := *at
+	*at = to
+	t.Cleanup(func() { *at = was })
+}
+
 // Not parallel: run installs its own default logger, restored at cleanup.
 func TestRunExitsOnAnUnbindableOpsAddr(t *testing.T) {
 	capture.Default(t)
-	setPlexEnv(t, "http://plex.invalid:32400")
+	folder := t.TempDir()
+	swap(t, &dataDir, folder)
+	swap(t, &healthMarkerPath, filepath.Join(t.TempDir(), "healthy"))
+	setPlexEnv(t, plextest.New(t).URL()) // refuses the token, so a start that goes on ends there
 	t.Setenv("METRICS_LISTEN_ADDR", "not an address")
 	if got := run(); got != 1 {
 		t.Errorf("run() = %d with an unbindable METRICS_LISTEN_ADDR, want 1", got)
+	}
+	if left, err := os.ReadDir(folder); err != nil || len(left) != 0 {
+		t.Errorf("run() went on past the listener: its folder holds %v (error %v), want nothing", left, err)
 	}
 }
 
