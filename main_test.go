@@ -11,7 +11,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -711,13 +710,9 @@ func setShow(t *testing.T, s *plextest.Server, first, second plexapi.FlexInt) {
 			Media: []plexapi.Media{{Part: []plexapi.Part{{ID: part, Stream: []plexapi.Stream{audio(jpn, "jpn"), audio(jpn+1, "eng")}}}}},
 		}
 	}
-	episodes := []plexapi.Item{episode("2001", 1, 5001, 9001, first), episode("2002", 2, 5002, 9011, second)}
-	leaves, err := json.Marshal(map[string]any{"MediaContainer": map[string]any{"Metadata": episodes}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.SetItems("1", episodes...)
-	s.Answer("GET /library/metadata/1001/allLeaves", plextest.Answer{Body: string(leaves)})
+	s.SetItems("1",
+		plexapi.Item{RatingKey: "1001", Type: "show", Title: "Example Show"},
+		episode("2001", 1, 5001, 9001, first), episode("2002", 2, 5002, 9011, second))
 }
 
 // newPlayServer is a fake Plex with the admin playing on client "mac-A" and

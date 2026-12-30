@@ -344,7 +344,6 @@ func TestConnectAndResolveAdminRecoveryLogsTheOutageDuration(t *testing.T) {
 		s, client := newFakePlex(t)
 		s.Queue("GET /", plextest.Answer{Status: http.StatusServiceUnavailable},
 			plextest.Answer{Body: `{"MediaContainer":{"friendlyName":"Plex","machineIdentifier":"abc","version":"1.40"}}`})
-		s.Answer("GET /accounts", plextest.Answer{Body: `{"MediaContainer":{"Account":[{"name":"admin","id":1}]}}`})
 
 		start := time.Now()
 		if _, _, err := connectAndResolveAdmin(t.Context(), client, live); err != nil {
