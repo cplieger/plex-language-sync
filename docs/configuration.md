@@ -125,7 +125,7 @@ A choice is on the disk before the app goes on, so a stop, a crash or a power cu
 
 ### Backups
 
-Every night at 4:00 by the container's clock the app writes a backup into `backups/` and reads it back to check it. When nothing has changed, the new backup takes the place of the last one, so the 7 it keeps reach further back. Let your backup program save `backups/` and leave out `sqlite-live/`, because a copy of a running app's file does not open.
+Every night at 2:00 by the container's clock the app writes a backup into `backups/` and reads it back to check it. When nothing has changed, the new backup takes the place of the last one, so the 7 it keeps reach further back. Let your backup program save `backups/` and leave out `sqlite-live/`, because a copy of a running app's file does not open.
 
 To take a backup back:
 

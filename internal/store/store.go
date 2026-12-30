@@ -27,7 +27,7 @@ const (
 	liveFolder   = "sqlite-live"
 	backupFolder = "backups"
 	fileName     = "learned"
-	backupHour   = 4 // by the container's clock
+	backupHour   = 2 // by the container's clock
 )
 
 // tables is a published step from the app's first version with it on: a change
