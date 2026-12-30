@@ -14,7 +14,7 @@ The only thing it changes in Plex is which audio and subtitle track each episode
 
 It handles TV episodes only. Playing a movie changes nothing, and only libraries of TV shows are scanned.
 
-If the connection drops, it reconnects on its own, waiting 1 second at first and up to 30 seconds between tries.
+If the connection drops, it reconnects on its own, waiting 1 second at first and up to 30 seconds between tries. While Plex refuses the token, the wait grows up to 5 minutes.
 
 ## Matching tracks across episodes
 

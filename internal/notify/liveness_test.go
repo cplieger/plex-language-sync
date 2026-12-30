@@ -1,8 +1,12 @@
 package notify
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/core/slogx/capture"
 )
 
 // fakeLoop is a health loop whose C the test drives and which counts beats.
@@ -112,6 +117,44 @@ func TestListen_UnreachablePlexKeepsTheLoopBeating(t *testing.T) {
 	// One as Listen starts, then one after each failed dial and each backoff.
 	if got := lp.count(); got < 1+3+2 {
 		t.Errorf("beats over 3 failed dials = %d, want at least 6", got)
+	}
+}
+
+// A refused token goes out ever less, and the ERROR lines still come often enough for
+// the alert that counts 3 in 15 minutes.
+func TestListen_RefusedTokenWaitsLonger(t *testing.T) {
+	logs := capture.Default(t)
+	synctest.Test(t, func(t *testing.T) {
+		var tries []time.Time
+		refuse := &http.Transport{DisableKeepAlives: true, DialContext: func(context.Context, string, string) (net.Conn, error) {
+			tries = append(tries, time.Now())
+			client, plex := net.Pipe()
+			go func() {
+				defer plex.Close()
+				if _, err := http.ReadRequest(bufio.NewReader(plex)); err == nil {
+					_, _ = io.WriteString(plex, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+				}
+			}()
+			return client, nil
+		}}
+		base, _ := url.Parse("http://plex.example:32400/")
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Hour)
+		defer cancel()
+		cfg := DefaultConfig()
+		cfg.Loop = tickingLoop(ctx, time.Minute)
+		l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("made-up"), transport: refuse}, cfg)
+		l.Listen(ctx, &fakeHandler{})
+
+		// Each wait is between half and the whole of its backoff.
+		if n := len(tries); n < 40 || n > 85 {
+			t.Errorf("a refused token went out %d times in 3 hours, want about 55", n)
+		}
+		if gap := tries[len(tries)-1].Sub(tries[len(tries)-2]); gap < 2*time.Minute || gap > refusedBackoff {
+			t.Errorf("the last wait was %v, want minutes and at most %v", gap, refusedBackoff)
+		}
+	})
+	if got := logs.CountLevel(slog.LevelError, "websocket disconnected, reconnecting"); got == 0 {
+		t.Error("no ERROR line for a refused token")
 	}
 }
 
