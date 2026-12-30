@@ -23,7 +23,7 @@ const (
 	reasonWebSocket = "the Plex listener has stopped"
 	reasonDeepScan  = "the deep scan stopped making progress"
 	reasonTicker    = "the app stopped updating its health state"
-	reasonNotReady  = "the app has not opened /config or is shutting down"
+	reasonNotReady  = "the app has not opened /data or is shutting down"
 )
 
 // markerTime is the marker's modification time, the time of its last write.

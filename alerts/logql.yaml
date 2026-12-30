@@ -50,7 +50,7 @@ groups:
           summary: "plex-language-sync emitting repeated ERROR logs"
           description: >
             plex-language-sync logged 3 or more ERROR lines in 15m. The cause
-            is a bad setting, a store in /config that does not open or save, or a
+            is a bad setting, a store in /data that does not open or save, or a
             WebSocket that will not reconnect. Read the lines.
       - alert: PlexLanguageSyncResolutionStalled
         expr: |
@@ -94,6 +94,6 @@ groups:
         annotations:
           summary: "plex-language-sync could not save or read a choice"
           description: >
-            A save to /config or a read from it failed in the last hour, so a
+            A save to /data or a read from it failed in the last hour, so a
             choice may be missing. Read the `cache save failed` or `cache read
             failed` line. The disk may be full or failing.
