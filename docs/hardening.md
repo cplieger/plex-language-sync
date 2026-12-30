@@ -12,7 +12,7 @@ Leave it on a network that can reach the internet. On a Docker network created w
 
 ## Tokens
 
-The admin's Plex token is never logged and never written to `/config`. The start-up log shows it only as `configured`, and of `PLEX_URL` only the scheme, the host and the port, since an address can carry a token. A token copied into another setting by mistake is not printed either: the start-up log shows `PLEX_CA_CERT_PATH` only when it is an absolute path, `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and `IGNORE_LABELS` and `IGNORE_LIBRARIES` only as how many entries they hold. An unreadable `PLEX_CA_CERT_PATH` or an address the app cannot listen on stops the start with an error naming the setting and the reason, never the path or the address. Set `PLEX_TOKEN_FILE` to read it from a Docker secret rather than the environment.
+The admin's Plex token is never logged and never written to `/data`. The start-up log shows it only as `configured`, and of `PLEX_URL` only the scheme, the host and the port, since an address can carry a token. A token copied into another setting by mistake is not printed either: the start-up log shows `PLEX_CA_CERT_PATH` only when it is an absolute path, `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and `IGNORE_LABELS` and `IGNORE_LIBRARIES` only as how many entries they hold. An unreadable `PLEX_CA_CERT_PATH` or an address the app cannot listen on stops the start with an error naming the setting and the reason, never the path or the address. Set `PLEX_TOKEN_FILE` to read it from a Docker secret rather than the environment.
 
 The shared users' tokens are never written to disk. The app fetches them from plex.tv at each start and keeps them in memory.
 
@@ -24,7 +24,7 @@ A plain `http://` Plex address to another machine sends the token unencrypted, a
 - Plex item IDs must be numeric before they go into a request URL.
 - https connections use TLS 1.2 or newer, and certificate checks are always on.
 - What the app learns is one SQLite file, and a crash or a power cut leaves it whole.
-- Nobody else needs to read `/config`. When others can reach the app's folder in it, the app logs a warning and goes on.
+- Nobody else needs to read `/data`. When others can reach the app's folder in it, the app logs a warning and goes on.
 
 ## Hardened compose settings
 
@@ -38,7 +38,7 @@ The image runs without root and needs no extra privileges, so it also runs with 
       - no-new-privileges:true
 ```
 
-With `read_only: true`, plex-language-sync writes to two places. What it learns goes to the `/config` mount. The health file goes to `/dev/shm`, which stays writable under a read-only root, so no tmpfs is needed. If `/dev/shm` cannot be written, as under `ipc: none`, the healthcheck passes and the startup log says so, while `/healthz` on the metrics listener still gives the true answer.
+With `read_only: true`, plex-language-sync writes to two places. What it learns goes to the `/data` mount. The health file goes to `/dev/shm`, which stays writable under a read-only root, so no tmpfs is needed. If `/dev/shm` cannot be written, as under `ipc: none`, the healthcheck passes and the startup log says so, while `/healthz` on the metrics listener still gives the true answer.
 
 ## What the image contains
 

@@ -5,7 +5,7 @@ services:
     container_name: plex-language-sync
     restart: unless-stopped
     # Run "sudo mkdir -p /opt/appdata/plex-language-sync && sudo chown 1000:1000 /opt/appdata/plex-language-sync"
-    # before the first start, or nothing it learns is saved. If .env sets PUID and PGID, use those numbers.
+    # before the first start, or the container restarts in a loop. If .env sets PUID and PGID, use those numbers.
     user: "${PUID:-1000}:${PGID:-1000}"
 
     environment:
@@ -15,4 +15,4 @@ services:
       - "UPDATE_STRATEGY=all"  # all = every episode, next = only the episodes after the one you played
 
     volumes:
-      - "/opt/appdata/plex-language-sync:/config"  # what it learns and its schedule. Back it up
+      - "/opt/appdata/plex-language-sync:/data"  # what it learns and its schedule. Back it up

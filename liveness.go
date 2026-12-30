@@ -174,7 +174,7 @@ func (l *liveness) ready() {
 func (l *liveness) readyz() http.Handler {
 	return health.CheckHandler(health.Check{
 		Signal: health.SignalFunc(l.opened.Load),
-		Reason: "the app has not opened /config or is shutting down",
+		Reason: "the app has not opened /data or is shutting down",
 	})
 }
 

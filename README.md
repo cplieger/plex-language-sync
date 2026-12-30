@@ -50,10 +50,10 @@ services:
       - "UPDATE_STRATEGY=all"  # all = every episode, next = only the episodes after the one you played
 
     volumes:
-      - "/opt/appdata/plex-language-sync:/config"  # what it learns and its schedule. Back it up
+      - "/opt/appdata/plex-language-sync:/data"  # what it learns and its schedule. Back it up
 ```
 
-1. Create the config folder and give it to the container user: `sudo mkdir -p /opt/appdata/plex-language-sync && sudo chown 1000:1000 /opt/appdata/plex-language-sync`. If your `.env` sets `PUID` and `PGID`, use those numbers instead of `1000`.
+1. Create the data folder and give it to the container user: `sudo mkdir -p /opt/appdata/plex-language-sync && sudo chown 1000:1000 /opt/appdata/plex-language-sync`. If your `.env` sets `PUID` and `PGID`, use those numbers instead of `1000`.
 2. Find your Plex token with Plex's guide, [Finding an authentication token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). Sign in as the server's owner.
 3. Create a file named `.env` beside `compose.yaml` with these two lines:
 
@@ -94,7 +94,7 @@ Labels and library names match exactly, with case counted. Audio never switches 
 
 | Mount | Description |
 | --- | --- |
-| `/config` | What the app learns, a backup of it from each night, and the deep-scan schedule. Keep it across updates. |
+| `/data` | What the app learns, a backup of it from each night, and the deep-scan schedule. Keep it across updates. |
 
 plex-language-sync opens no port unless you set `METRICS_LISTEN_ADDR`, which serves `/metrics`, `/healthz` and `/readyz` on that address.
 
@@ -102,7 +102,7 @@ plex-language-sync opens no port unless you set `METRICS_LISTEN_ADDR`, which ser
 
 plex-language-sync listens on no port by default, and connects out only to your Plex server and plex.tv. With `METRICS_LISTEN_ADDR` set, it serves counts and health states there with no login, never a token or a user name. Publish that port only to your monitoring network.
 
-plex-language-sync never logs a Plex token or writes one to `/config`. It keeps the shared users' tokens in memory and fetches them from plex.tv at each start. A plain `http://` address to another machine sends the token unencrypted, and the app logs a warning at start when you use one. The image runs as a non-root user on a distroless base, which has no shell. [Security](docs/hardening.md) has a hardened compose setup.
+plex-language-sync never logs a Plex token or writes one to `/data`. It keeps the shared users' tokens in memory and fetches them from plex.tv at each start. A plain `http://` address to another machine sends the token unencrypted, and the app logs a warning at start when you use one. The image runs as a non-root user on a distroless base, which has no shell. [Security](docs/hardening.md) has a hardened compose setup.
 
 ## Troubleshooting
 
@@ -110,7 +110,7 @@ When Plex is unreachable at start, the app keeps trying and the container stays 
 
 - `cannot establish initial plex connection`. Plex refused the token, or the address leads to another server or fails TLS. Check `.env`.
 - `required environment variable is missing or unreadable`. The `error` field names the setting and the fix.
-- `store.open.refused`. The app cannot use `/config`. The usual cause is a folder of another user. Give it to the container user, as in step 1.
+- `store.open.refused`. The app cannot use `/data`, and `fix` says what to do. Usually the folder belongs to another user, so give it to the container user as in step 1. When nobody has mounted `/data`, add the line under `volumes:`.
 - `plex still unreachable; retrying`. Use Plex's network address, not `localhost`, and check that Plex is running.
 - `failed to refresh shared user tokens`. The container cannot reach plex.tv, so a user you shared the server with is not followed. Give it a network with internet access.
 - A scrape or a health probe gets `403` with `host_not_allowed`. Add the `host` from the log to `ALLOWED_HOSTS`.
@@ -124,7 +124,7 @@ plex-language-sync serves Prometheus metrics when you set `METRICS_LISTEN_ADDR`,
 ## Documentation
 
 - [How plex-language-sync works](docs/how-it-works.md) explains how tracks are matched and chosen, for anyone asking why a show did not follow.
-- [Configuration](docs/configuration.md) covers every setting, https and what is kept in `/config`.
+- [Configuration](docs/configuration.md) covers every setting, https and what is kept in `/data`.
 - [Troubleshooting](docs/troubleshooting.md) lists what the log says when something needs you, and what to do.
 - [Monitoring and alerts](docs/monitoring.md) covers the metrics, the dashboard, the log lines and the alert rules.
 - [Security](docs/hardening.md) covers token handling, a hardened compose setup and what the image contains.

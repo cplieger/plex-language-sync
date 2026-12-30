@@ -255,7 +255,7 @@ tests:
               instance: a
             exp_annotations:
               summary: "plex-language-sync has no backup of last night"
-              description: "A nightly backup of what the app learned is two hours late. Read the `backup.failed` line. The disk of /config may be full, or the container user may not write to /config/backups.\n"
+              description: "A nightly backup of what the app learned is two hours late. Read the `backup.failed` line. The disk of /data may be full, or the container user may not write to /data/backups.\n"
       - eval_time: 2h20m
         alertname: PlexLanguageSyncBackupLate
         exp_alerts: []
@@ -278,7 +278,7 @@ tests:
               instance: a
             exp_annotations:
               summary: "plex-language-sync could not save or read a choice"
-              description: "A save to /config or a read from it failed in the last hour, so a choice may be missing. Read the `cache save failed` or `cache read failed` line. The disk may be full or failing.\n"
+              description: "A save to /data or a read from it failed in the last hour, so a choice may be missing. Read the `cache save failed` or `cache read failed` line. The disk may be full or failing.\n"
       - eval_time: 2h30m
         alertname: PlexLanguageSyncCacheSaveFailed
         exp_alerts: []
