@@ -83,7 +83,7 @@ func New(version string) *Metrics {
 		trackUpdates: measure.NewLabeledCounter("track_updates_total",
 			"Stream selection writes to Plex, by kind (audio, subtitle) and result (set, failed).", measure.UnitCount, []string{"kind", "result"},
 			measure.WithValues("kind", string(TrackAudio), string(TrackSubtitle)), measure.WithValues("result", "set", "failed")),
-		cacheFailures: measure.NewCounter("cache_save_failures_total", "Failed saves and reads of what the app learned in /config.", measure.UnitCount),
+		cacheFailures: measure.NewCounter("cache_save_failures_total", "Failed saves and reads of what the app learned in /data.", measure.UnitCount),
 		sharedUsers:   measure.NewGauge("shared_users", "Shared Plex users the app currently follows, besides the admin.", measure.UnitNone),
 		refreshLast: measure.NewGauge("token_refresh_last_success_timestamp_seconds",
 			"Unix time plex.tv last returned the shared users' tokens; 0 before the first success.", measure.UnitSeconds),
@@ -218,7 +218,7 @@ func (m *Metrics) CacheFailed() {
 // BackupLate adds whether a nightly backup is late, as late says when the page
 // is read.
 func (m *Metrics) BackupLate(late func() bool) {
-	d := measure.NewGaugeDesc("backup_late", "1 while a nightly backup of /config is two hours late, else 0.", measure.UnitNone, nil)
+	d := measure.NewGaugeDesc("backup_late", "1 while a nightly backup of /data is two hours late, else 0.", measure.UnitNone, nil)
 	m.reg.MustRegister(measure.NewCollector(func(_ context.Context, e *measure.Emitter) error {
 		v := 0.0
 		if late() {

@@ -152,9 +152,9 @@ func firstStart(folder string) (bool, error) {
 func Fix(err error) string {
 	switch {
 	case errors.Is(err, sqlitestore.ErrNotMounted): // the library names the folder below
-		return "mount a folder of the machine or a named volume at /config. Only to try the app, mount a tmpfs there"
+		return "mount a folder of the machine or a named volume at /data. Only to try the app, mount a tmpfs there"
 	case errors.Is(err, sqlitestore.ErrLocked):
-		return "stop the other container that uses this /config"
+		return "stop the other container that uses this /data"
 	}
 	if fix := storecmd.Explain(app, err); fix != err.Error() {
 		return fix

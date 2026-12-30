@@ -1,6 +1,6 @@
 # Configuration
 
-This page lists every setting of plex-language-sync and explains the ones that need more than a table row. It covers how subtitle languages are matched, how to leave shows out, how to connect to a Plex server with its own certificate, and what the app keeps in `/config`. Read it when the quick start works and you want to change how the app behaves.
+This page lists every setting of plex-language-sync and explains the ones that need more than a table row. It covers how subtitle languages are matched, how to leave shows out, how to connect to a Plex server with its own certificate, and what the app keeps in `/data`. Read it when the quick start works and you want to change how the app behaves.
 
 ## Where settings live
 
@@ -43,7 +43,7 @@ A misspelled value for `UPDATE_LEVEL`, `UPDATE_STRATEGY`, `SUBTITLE_MATCH_TIER`,
 
 ## Keeping the token and address in files
 
-Set `PLEX_URL_FILE` and `PLEX_TOKEN_FILE` to the path of a file inside the container, instead of `PLEX_URL` and `PLEX_TOKEN`, to read each value from [a Docker secret](https://github.com/cplieger/docs/blob/main/docs/hardening.md#secrets-in-files). One trailing line ending is removed first and warns nothing. Any whitespace still around the value, such as a second line ending, is removed too, with the warning above. For the token, put only the token in a file outside any folder you keep in git, such as `/opt/appdata/secrets/plex_token.txt`, so it cannot be committed by mistake. Give that file to the container user, as for `/config`, and let no one else read it: `sudo chown 1000:1000 /opt/appdata/secrets/plex_token.txt && sudo chmod 600 /opt/appdata/secrets/plex_token.txt`. Then the service in `compose.yaml` looks like this:
+Set `PLEX_URL_FILE` and `PLEX_TOKEN_FILE` to the path of a file inside the container, instead of `PLEX_URL` and `PLEX_TOKEN`, to read each value from [a Docker secret](https://github.com/cplieger/docs/blob/main/docs/hardening.md#secrets-in-files). One trailing line ending is removed first and warns nothing. Any whitespace still around the value, such as a second line ending, is removed too, with the warning above. For the token, put only the token in a file outside any folder you keep in git, such as `/opt/appdata/secrets/plex_token.txt`, so it cannot be committed by mistake. Give that file to the container user, as for `/data`, and let no one else read it: `sudo chown 1000:1000 /opt/appdata/secrets/plex_token.txt && sudo chmod 600 /opt/appdata/secrets/plex_token.txt`. Then the service in `compose.yaml` looks like this:
 
 ```yaml
 services:
@@ -109,7 +109,7 @@ Set `HTTPS_PROXY` to the proxy's address, such as `http://proxy.lan:3128`, to se
 
 The app reads these once at start. A proxy needs a scheme, `http://` or `https://`, a host and an optional port, and no path, query or fragment, so `proxy.lan:3128` and `socks5://proxy.lan:1080` are refused. A user and password before the host, as in `http://user:password@proxy.lan:3128`, are sent to the proxy. A malformed `HTTP_PROXY` or `HTTPS_PROXY` stops the start with `invalid proxy setting`. The error names the variable whose value is refused and says `not a valid proxy setting`, but never the value, which can hold that password. When no single variable is at fault, it names every proxy variable you set. `NO_PROXY` is not checked: an entry the app cannot read is skipped, so requests to that host go through the proxy.
 
-## What is kept in `/config`
+## What is kept in `/data`
 
 | Name | Holds |
 | --- | --- |
@@ -117,11 +117,11 @@ The app reads these once at start. A proxy needs a scheme, `http://` or `https:/
 | `backups/` | The newest 7 nightly backups of that file |
 | `.plex-language-sync-last-run` | When the last deep scan finished, so a restart keeps the daily schedule |
 
-Mount a folder or a named volume at `/config`. Without one the app does not start, because what it learns would be gone with the container at the next update. To try the app without keeping anything, mount a tmpfs there.
+Mount a folder or a named volume at `/data`. What it is called on your machine is up to you. Without one the app does not start, because what it learns would be gone with the container at the next update. To try the app without keeping anything, mount a tmpfs there.
 
 A choice is on the disk before the app goes on, so a stop, a crash or a power cut loses nothing it has recorded. What it learned belongs to the Plex server it was learned on. When `PLEX_URL` leads to another server, the app starts empty there, and finds everything again when you return to the first one.
 
-`/config` has to be a folder on a local disk that the container user may write to. A folder on a network share (NFS or SMB) stops the start, because SQLite needs locks that such a share does not keep.
+`/data` has to be a folder on a local disk that the container user may write to. A folder on a network share (NFS or SMB) stops the start, because SQLite needs locks that such a share does not keep.
 
 ### Backups
 

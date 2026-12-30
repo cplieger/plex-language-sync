@@ -56,7 +56,7 @@ var _ tracksync.PlexReadWriter = (*plex.Client)(nil)
 // dataDir holds the store and the deep scan's last run. Moving it strands what
 // every existing install has learned. It is a variable so that no test reaches
 // the machine's own folder.
-var dataDir = "/config"
+var dataDir = "/data"
 
 // lastRunStampName is the deep-analysis last-run record (a scheduler.Stamp
 // file) inside dataDir.

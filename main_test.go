@@ -51,7 +51,7 @@ import (
 )
 
 // TestMain keeps every test, and every child process of one, out of the
-// machine's own /config: a start that goes further than its test expects finds
+// machine's own /data: a start that goes further than its test expects finds
 // no folder and ends.
 func TestMain(m *testing.M) {
 	dataDir = "/dev/null/config"
