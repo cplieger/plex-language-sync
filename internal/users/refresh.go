@@ -10,10 +10,13 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/plex"
 )
 
-// periodicRefreshInterval is the wait after a successful token refresh, and
-// refreshRetryInterval the wait after a failed one.
+// periodicRefreshInterval is the wait after a successful token refresh. After a
+// failed one it is firstRefreshRetry, doubled with each further failure up to
+// refreshRetryInterval, so a network that comes up just after the app costs
+// seconds.
 const (
 	periodicRefreshInterval = 12 * time.Hour
+	firstRefreshRetry       = 5 * time.Second
 	refreshRetryInterval    = 5 * time.Minute
 )
 
@@ -39,13 +42,14 @@ func (m *Manager) refreshTokens(ctx context.Context, adminClient *plex.Client, m
 		if m.failingSince.IsZero() {
 			m.failingSince = now
 		}
+		m.failures++
 		m.mu.Unlock()
 		return err
 	}
 
 	m.mu.Lock()
 	failingSince := m.failingSince
-	m.failingSince = time.Time{}
+	m.failingSince, m.failures = time.Time{}, 0
 	newShared := sharedMapFromServers(servers, m.admin.ID)
 	// Evict cached clients for users who are no longer shared or whose
 	// token rotated.
@@ -113,9 +117,7 @@ func (m *Manager) InitialRefresh(ctx context.Context, adminClient *plex.Client, 
 }
 
 // RefreshLoop refreshes the shared user tokens from plex.tv until ctx is
-// cancelled, waiting periodicRefreshInterval after a refresh that succeeded
-// and refreshRetryInterval after one that failed. It waits first, so run
-// InitialRefresh before it.
+// cancelled. It waits first (nextRefresh), so run InitialRefresh before it.
 func (m *Manager) RefreshLoop(ctx context.Context, adminClient *plex.Client, machineID string) {
 	defer slog.Info("user token refresh loop stopped")
 	slog.Info("user token refresh loop started",
@@ -129,8 +131,8 @@ func (m *Manager) RefreshLoop(ctx context.Context, adminClient *plex.Client, mac
 func (m *Manager) nextRefresh() time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.failingSince.IsZero() {
+	if m.failures == 0 {
 		return periodicRefreshInterval
 	}
-	return refreshRetryInterval
+	return min(firstRefreshRetry<<min(m.failures-1, 6), refreshRetryInterval)
 }

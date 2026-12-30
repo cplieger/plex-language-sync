@@ -16,7 +16,7 @@ A fault that only you can repair stops the app at start, so the restart policy s
 ## The container runs, but something is missing
 
 - `plex still unreachable; retrying`. Use Plex's network address, not `localhost`, and check that Plex is running. The container stays healthy meanwhile.
-- `failed to refresh shared user tokens`. The container cannot reach plex.tv, so a user you shared the server with is not followed. Give it a network with internet access. The app asks again every 5 minutes, and meanwhile follows the server's owner and the users it already knows.
+- `failed to refresh shared user tokens`. The container cannot reach plex.tv, so a user you shared the server with is not followed. Give it a network with internet access. The app keeps asking, after 5 seconds at first and up to 5 minutes later, and meanwhile follows the server's owner and the users it already knows.
 - `cache save failed`. A choice could not be saved, for example on a full disk. The `error` field says why. The app goes on, and saves the next choice when it can.
 - `cache read failed`. The app cannot read what it learned, so it follows no choice until it can. The `error` field says why. Check the disk that holds `/data`, then stop the container and run `docker compose run --rm plex-language-sync store check`.
 - `backup.failed`. The nightly backup could not be made, for example on a full disk. The `error` field says why. The app goes on and tries again every hour.

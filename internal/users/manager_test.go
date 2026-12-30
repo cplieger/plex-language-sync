@@ -530,8 +530,8 @@ func TestRefreshLoop_ExitsOnContextCancel(t *testing.T) {
 }
 
 // When plex.tv is down at the start, InitialRefresh asks once and returns, only
-// the admin is followed, and RefreshLoop asks again every five minutes until
-// plex.tv answers, then every twelve hours.
+// the admin is followed, and RefreshLoop asks again after five seconds and then
+// ever later, up to five minutes, until plex.tv answers, then every twelve hours.
 func TestRefreshRetriesUntilPlexTVAnswers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
@@ -570,14 +570,14 @@ func TestRefreshRetriesUntilPlexTVAnswers(t *testing.T) {
 			m.RefreshLoop(ctx, adminClient, "mid")
 			close(done)
 		}()
-		time.Sleep(10*time.Minute + time.Second)
+		time.Sleep(10*time.Minute + 16*time.Second)
 		if m.ClientForUser("100", adminClient) == nil || !m.SharedUsersKnown() {
 			t.Error("the shared user is not known once plex.tv answered")
 		}
 		time.Sleep(12 * time.Hour)
 		cancel()
 		<-done
-		want := []time.Duration{0, 5 * time.Minute, 10 * time.Minute, 12*time.Hour + 10*time.Minute}
+		want := []time.Duration{0, 5 * time.Second, 15 * time.Second, 35 * time.Second, 75 * time.Second, 155 * time.Second, 315 * time.Second, 615 * time.Second, 12*time.Hour + 615*time.Second}
 		if !slices.Equal(calls, want) {
 			t.Errorf("refreshes started at %v, want %v", calls, want)
 		}
