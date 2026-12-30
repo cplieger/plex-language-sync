@@ -152,3 +152,19 @@ func TestTokenRefreshRecoveryIsLoggedOnce(t *testing.T) {
 		t.Errorf("a success after a success logged a recovery; log:\n%s", again)
 	}
 }
+
+// A token that plex.tv rejects needs the operator, so the alert on ERROR lines
+// reads it. Not parallel: it swaps the process-global default logger.
+func TestRejectedTokenIsAnError(t *testing.T) {
+	for status, want := range map[int]string{http.StatusUnauthorized: "level=ERROR", http.StatusInternalServerError: "level=WARN"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		t.Cleanup(srv.Close)
+		parsed, _ := url.Parse("http://plex:32400")
+		client := plexclient.NewFromHTTP(parsed, masked.NewSecret("admin-token"), plexclient.Options{HTTP: &http.Client{}, TV: plexclient.TVClient(srv)})
+		m := NewManager(nil)
+		m.Init(&plex.User{ID: "1", Name: "admin"})
+		if log := strings.Join(refreshLog(t, m, client), "\n"); !strings.Contains(log, want+` msg="failed to refresh shared user tokens"`) {
+			t.Errorf("after a %d from plex.tv want %s; log:\n%s", status, want, log)
+		}
+	}
+}
