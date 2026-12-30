@@ -40,16 +40,19 @@ stops() {
 }
 
 stops 'no mount' '/data/sqlite-live is a part of the container'
+stops 'the folder of version 2 as the user of the example' '/data/sqlite-live is a part of the container' \
+  --user 1000:1000 --tmpfs /config:uid=1000,gid=1000
 stops 'a volume without a name' '/data/sqlite-live is in a volume without a name' -v /data
 
 # A named volume belongs to the image's own user, so it needs no chown.
 run -v "$ID:/data"
 for _ in $(seq 1 20); do
   log=$(docker logs "$ID" 2>&1)
-  grep -q 'msg=store.created' <<<"$log" && break
+  grep -q 'initial plex connection failed' <<<"$log" && break
   sleep 0.5
 done
 grep -q 'msg=store.created' <<<"$log" || fail 'no store in a named volume'
+[ "$(docker inspect -f '{{.State.Running}}' "$ID")" = true ] || fail 'it ends with a named volume'
 printf 'started: a named volume\n'
 
 printf 'plex-language-sync image test: ok\n'

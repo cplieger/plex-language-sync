@@ -53,7 +53,7 @@ services:
       - "/opt/appdata/plex-language-sync:/data"  # what it learns and its schedule. Back it up
 ```
 
-1. Create the config folder and give it to the container user: `sudo mkdir -p /opt/appdata/plex-language-sync && sudo chown 1000:1000 /opt/appdata/plex-language-sync`. If your `.env` sets `PUID` and `PGID`, use those numbers instead of `1000`.
+1. Create the data folder and give it to the container user: `sudo mkdir -p /opt/appdata/plex-language-sync && sudo chown 1000:1000 /opt/appdata/plex-language-sync`. If your `.env` sets `PUID` and `PGID`, use those numbers instead of `1000`.
 2. Find your Plex token with Plex's guide, [Finding an authentication token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). Sign in as the server's owner.
 3. Create a file named `.env` beside `compose.yaml` with these two lines:
 
