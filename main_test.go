@@ -111,7 +111,7 @@ func TestLoadNightly(t *testing.T) {
 		{"unset", "", "", store.Nightly{Hour: 2, Keep: 7}},
 		{"midnight, one stays", "0", "1", store.Nightly{Hour: 0, Keep: 1}},
 		{"the last hour", "23", "30", store.Nightly{Hour: 23, Keep: 30}},
-		{"off", "Off", "", store.Nightly{Hour: 2, Keep: 7, Off: true}},
+		{"off", " Off ", "", store.Nightly{Hour: 2, Keep: 7, Off: true}},
 		{"no hour of a day, none kept", "24", "0", store.Nightly{Hour: 2, Keep: 7}},
 		{"no number", "2:00", "many", store.Nightly{Hour: 2, Keep: 7}},
 	} {

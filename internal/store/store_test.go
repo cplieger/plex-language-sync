@@ -275,6 +275,37 @@ func TestTheBackupsGoWhereAFolderIsMounted(t *testing.T) {
 	}
 }
 
+func TestTheNightlyBackupHasItsHourAndNumber(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		folder := t.TempDir()
+		s, err := Open(t.Context(), folder, "test", Nightly{Hour: 5, Keep: 2}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := server(t, s, "plex")
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); s.Nights(ctx) }()
+		for night := range int64(4) { // an unchanged store replaces its last backup
+			save(t, l, pick("show", 1, "ann", "jpn", 100+night), nil)
+			time.Sleep(24 * time.Hour)
+		}
+		stop()
+		<-done
+		shut(t, s)
+		made, err := os.ReadDir(filepath.Join(folder, backupFolder))
+		if err != nil || len(made) != 2 {
+			t.Fatalf("after four nights there are %d backups, %v, want 2", len(made), err)
+		}
+		for _, e := range made {
+			at, err := time.Parse(app+"-20060102T150405Z.db", e.Name())
+			if err != nil || at.Local().Hour() != 5 {
+				t.Errorf("a backup is named %s (%v), want one made at 5 by the local clock", e.Name(), err)
+			}
+		}
+	})
+}
+
 func TestNoNightlyBackupIsLateWhenOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		folder := t.TempDir()

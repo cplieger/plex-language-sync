@@ -129,7 +129,7 @@ A choice is on the disk before the app goes on, so a stop, a crash or a power cu
 
 Every night at 2:00 the app writes a backup into `backups/` and reads it back to check it. When nothing has changed, the new backup takes the place of the last one, so the 7 it keeps reach further back. `BACKUP_HOUR` sets another hour or `off`, and `BACKUP_KEEP` how many stay. The clock is UTC, unless `TZ` names your time zone, such as `TZ=Europe/Paris`.
 
-To keep the backups on another disk or on a share, mount a folder at `/backups`, such as `- "/mnt/nas/backups:/backups"`. The app writes them there from the next start on, and other apps can use the same folder. Backups it has made before stay in `/data/backups`.
+To keep the backups on another disk or on a share, mount a folder at `/backups`, such as `- "/mnt/nas/backups:/backups"`. The app writes them there from the next start on, and other apps can use the same folder. A second plex-language-sync needs one of its own. Backups it has made before stay in `/data/backups`.
 
 Let your backup program save `backups/` and leave out `sqlite-live/`, because a copy of a running app's file does not open.
 

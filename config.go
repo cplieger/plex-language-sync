@@ -246,7 +246,7 @@ func loadSchedulerInterval() (interval time.Duration, enabled bool) {
 // loadNightly reads BACKUP_HOUR and BACKUP_KEEP.
 func loadNightly() store.Nightly {
 	n := store.Nightly{Shared: sharedBackups, Hour: 2, Keep: 7}
-	switch raw := envx.String(envx.K("BACKUP_HOUR")); strings.ToLower(raw) {
+	switch raw := strings.TrimSpace(envx.String(envx.K("BACKUP_HOUR"))); strings.ToLower(raw) {
 	case "":
 	case "off", "disabled":
 		n.Off = true
