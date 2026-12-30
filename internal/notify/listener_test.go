@@ -25,6 +25,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/core/slogx/capture"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"pgregory.net/rapid"
 )
@@ -815,6 +816,25 @@ func TestWrapReadErrorDropsTheCloseReason(t *testing.T) {
 		if strings.Contains(buf.String(), token) || !strings.Contains(buf.String(), "reason="+tc.wantReason) {
 			t.Errorf("logDisconnect(code %v) = %q, want reason=%s and no close reason", tc.code, buf.String(), tc.wantReason)
 		}
+	}
+}
+
+func TestConnectAndListen_SaysWhyNothingAnswers(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &url.URL{Scheme: "http", Host: ln.Addr().String()}
+	ln.Close()
+	l := NewListener(&fakePlexClient{base: base, token: masked.NewSecret("test-token")}, DefaultConfig())
+
+	_, _, err = l.connectAndListen(t.Context(), &fakeHandler{}, time.Time{})
+	if want := "websocket dial: Nothing answers at the server's address and port."; err == nil || err.Error() != want {
+		t.Errorf("connectAndListen() = %v, want %q", err, want)
+	}
+	if got := httpclient.CauseWord(err); got != "refused" {
+		t.Errorf("the word for the log = %q, want refused", got)
 	}
 }
 
