@@ -1002,8 +1002,8 @@ func TestWaitForBackgroundLoops_budgetExceeded_onlyRefreshStuck(t *testing.T) {
 
 type fakeIgnoreChecker struct{ skip bool }
 
-func (f fakeIgnoreChecker) ShouldSkipEpisode(context.Context, *streams.Episode) bool {
-	return f.skip
+func (f fakeIgnoreChecker) ShouldSkipEpisode(context.Context, *streams.Episode) (bool, error) {
+	return f.skip, nil
 }
 
 func TestHandleTimeline_ignoredEpisodeNotMarked(t *testing.T) {
@@ -1025,9 +1025,9 @@ func TestHandleTimeline_ignoredEpisodeNotMarked(t *testing.T) {
 // endAtTheCheck ends the context between the fetch of an episode and its seed.
 type endAtTheCheck context.CancelFunc
 
-func (end endAtTheCheck) ShouldSkipEpisode(context.Context, *streams.Episode) bool {
+func (end endAtTheCheck) ShouldSkipEpisode(context.Context, *streams.Episode) (bool, error) {
 	end()
-	return false
+	return false, nil
 }
 
 func TestHandleTimeline_genuineEpisodeMarkedAndDispatched(t *testing.T) {

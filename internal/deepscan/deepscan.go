@@ -21,6 +21,7 @@ import (
 
 	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/plex-language-sync/internal/ignore"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/streams"
@@ -455,8 +456,15 @@ func (s *Scheduler) processHistoryItem(
 			"key", textsafe.SanitizeSingleLine(item.RatingKey), "user", userID, "error", fetchErr)
 		return
 	}
+	err := s.sync.Reconcile(ctx, userID, ep, "scheduler")
+	if errors.Is(err, ignore.ErrUnread) {
+		consecutiveErrors.Add(1)
+		slog.Log(ctx, faults.record(err), "scheduler: skipping history item, fetch failed",
+			"key", textsafe.SanitizeSingleLine(item.RatingKey), "user", userID, "error", err)
+		return
+	}
 	consecutiveErrors.Store(0)
-	if err := s.sync.Reconcile(ctx, userID, ep, "scheduler"); err != nil {
+	if err != nil {
 		s.broken.Store(true)
 		slog.Debug("scheduler: history replay stopped", "user", userID, "error", err)
 	}
@@ -601,8 +609,16 @@ func (s *Scheduler) processRecentlyAddedEpisode(ctx context.Context, ep *streams
 			"key", textsafe.SanitizeSingleLine(ep.RatingKey), "error", fetchErr)
 		return false
 	}
-	if s.cfg.Ignore != nil && s.cfg.Ignore.ShouldSkipEpisode(ctx, full) {
-		return true
+	if s.cfg.Ignore != nil {
+		skip, err := s.cfg.Ignore.ShouldSkipEpisode(ctx, full)
+		if err != nil {
+			slog.Log(ctx, faults.record(err), "scheduler: failed to fetch recently added episode, not seeded",
+				"key", textsafe.SanitizeSingleLine(ep.RatingKey), "error", err)
+			return false
+		}
+		if skip {
+			return true
+		}
 	}
 
 	// Marked only after the fetch and the ignore check, so a failed fetch is

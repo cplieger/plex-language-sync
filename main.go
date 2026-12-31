@@ -592,7 +592,7 @@ func isFatalStartupError(err error) bool {
 // ---------------------------------------------------------------------------
 
 type episodeSkipper interface {
-	ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) bool
+	ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) (bool, error)
 }
 
 // notifyAdapter joins the notify listener to the syncer. It gates play
@@ -667,7 +667,11 @@ func (n *notifyAdapter) handlePlayEvent(ctx context.Context, ev notify.PlayEvent
 
 	// Plex re-announces the play. The store logs its own failures.
 	if err := n.syncer.Observe(ctx, userID, episode, "play"); err != nil {
-		slog.Debug("play event: stopped before the choice was applied",
+		level := slog.LevelDebug
+		if errors.Is(err, ignore.ErrUnread) && ctx.Err() == nil {
+			level = slog.LevelWarn
+		}
+		slog.Log(ctx, level, "play event: stopped before the choice was applied",
 			"key", textsafe.SanitizeSingleLine(ev.RatingKey), "user", username, "error", err)
 	}
 }
@@ -877,6 +881,19 @@ func (c *resolveStallCounter) success() stallRecovery {
 	return r
 }
 
+// leftOut reports whether ep's show or library is left out, or may be. After an
+// ignore.ErrUnread a later event or the deep scan handles the episode.
+func (n *notifyAdapter) leftOut(ctx context.Context, ep *streams.Episode) bool {
+	if n.ignore == nil {
+		return false
+	}
+	skip, err := n.ignore.ShouldSkipEpisode(ctx, ep)
+	if err != nil {
+		slog.Debug("timeline: episode left alone for now", "episode", ep.ShortName(), "error", err)
+	}
+	return skip
+}
+
 func (n *notifyAdapter) handleTimeline(ctx context.Context, entries []notify.TimelineEntry) {
 	if !n.syncer.SeedsNewEpisodes() {
 		return
@@ -902,7 +919,7 @@ func (n *notifyAdapter) handleTimeline(ctx context.Context, entries []notify.Tim
 		if episode.Type != plex.TypeEpisode {
 			continue
 		}
-		if n.ignore != nil && n.ignore.ShouldSkipEpisode(ctx, episode) {
+		if n.leftOut(ctx, episode) {
 			continue
 		}
 

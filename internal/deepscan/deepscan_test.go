@@ -84,6 +84,7 @@ func (s *fakeSyncer) SeedsNewEpisodes() bool { return !s.seedingOff }
 type fakeIgnore struct {
 	libraries   map[string]bool
 	skipEpisode bool
+	err         error
 }
 
 func (f *fakeIgnore) IgnoreLibrary(title string) bool {
@@ -93,11 +94,11 @@ func (f *fakeIgnore) IgnoreLibrary(title string) bool {
 	return f.libraries[title]
 }
 
-func (f *fakeIgnore) ShouldSkipEpisode(_ context.Context, _ *streams.Episode) bool {
+func (f *fakeIgnore) ShouldSkipEpisode(_ context.Context, _ *streams.Episode) (bool, error) {
 	if f == nil {
-		return false
+		return false, nil
 	}
-	return f.skipEpisode
+	return f.skipEpisode || f.err != nil, f.err
 }
 
 var _ skipChecker = (*fakeIgnore)(nil)
@@ -379,6 +380,32 @@ func TestProcessRecentlyAddedEpisode_SkipsIgnoredShow(t *testing.T) {
 	sched.processRecentlyAddedEpisode(t.Context(), ep, &itemFaults{})
 	if syncer.seedCalls.Load() != 0 {
 		t.Errorf("SeedEpisode called when show should have been skipped")
+	}
+}
+
+// A show whose labels cannot be read counts as one that could not be fetched:
+// nothing is seeded or marked, and the replay's breaker sees it.
+func TestUnreadLabelsCountAsAFailedFetch(t *testing.T) {
+	t.Parallel()
+	ep := &streams.Episode{RatingKey: "100", GrandparentRatingKey: "42", Type: plex.TypeEpisode}
+	plx := &fakeapi.Plex{EpisodeByKey: map[string]*streams.Episode{"100": ep}}
+	seeded, syncer := new(recent.Keys), &fakeSyncer{err: ignore.ErrUnread}
+	sched := New(
+		Config{Enable: true, Ignore: &fakeIgnore{err: ignore.ErrUnread}},
+		&Deps{Plex: plx, Seeded: seeded, UserClient: func(string) EpisodeReader { return plx }, Sync: syncer},
+	)
+
+	var added, replayed itemFaults
+	if sched.processRecentlyAddedEpisode(t.Context(), ep, &added) || seeded.Seen("100") || syncer.seedCalls.Load() != 0 {
+		t.Errorf("a new episode was handled: seen %v, seeded %d times", seeded.Seen("100"), syncer.seedCalls.Load())
+	}
+	var inARow atomic.Int32
+	sched.processHistoryItem(t.Context(), plex.HistoryItem{RatingKey: "100", AccountID: 1, Type: plex.TypeEpisode}, &inARow, &replayed, new(sync.Map))
+	if a, _ := added.summary(); a != 1 {
+		t.Errorf("the sweep counts %d failures, want 1", a)
+	}
+	if r, _ := replayed.summary(); r != 1 || inARow.Load() != 1 {
+		t.Errorf("the replay counts %d failures, %d in a row, want 1 and 1", r, inARow.Load())
 	}
 }
 

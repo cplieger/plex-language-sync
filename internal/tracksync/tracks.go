@@ -101,7 +101,8 @@ func New(cfg Config, deps Deps) *Syncer {
 // user's records. Only a Choice records anything: it learns the profile,
 // records the choice under the current level's key with played as the
 // anchor, and applies it to every episode that record governs. An error is
-// ctx's, from the lock wait or the writes, or the store's.
+// ctx's, from the lock wait or the writes, the store's, or an
+// ignore.ErrUnread, after which nothing is recorded or changed.
 func (s *Syncer) Observe(ctx context.Context, userID string, played *streams.Episode, trigger string) error {
 	username := s.users.Name(userID)
 	if played.GrandparentRatingKey == "" {
@@ -139,8 +140,9 @@ func (s *Syncer) Observe(ctx context.Context, userID string, played *streams.Epi
 		// The rest of Observe records and applies the choice.
 	}
 	// An ignored show learns and records nothing.
-	if s.cfg.Ignore != nil && s.cfg.Ignore.ShouldSkipEpisode(ctx, played) {
-		return nil
+	skip, err := s.leftOut(ctx, played)
+	if skip {
+		return err
 	}
 	slog.Info("play event detected", "episode", played.ShortName(), "user", username,
 		"trigger", trigger, "verdict", verdict.String())
@@ -182,6 +184,14 @@ func (s *Syncer) Observe(ctx context.Context, userID string, played *streams.Epi
 	written, err := s.apply.applyLocked(ctx, client, userID, p)
 	logApplied(trigger, username, played, merged, written, len(targets), "verdict", verdict.String())
 	return err
+}
+
+// leftOut reports whether ep's show or library is left out, or may be.
+func (s *Syncer) leftOut(ctx context.Context, ep *streams.Episode) (bool, error) {
+	if s.cfg.Ignore == nil {
+		return false, nil
+	}
+	return s.cfg.Ignore.ShouldSkipEpisode(ctx, ep)
 }
 
 // targets lists, through the user's client, the episodes the choice under key
@@ -248,7 +258,7 @@ func logApplied(trigger, username string, ref *streams.Episode, choice streams.P
 // skipped, and the applier leaves alone each episode the user played since
 // the app's last decision there, ep included. The client comes from userID,
 // since Plex records a write against the requesting token's user. An error is
-// ctx's or the store's.
+// ctx's, the store's or an ignore.ErrUnread.
 func (s *Syncer) Reconcile(ctx context.Context, userID string, ep *streams.Episode, trigger string) error {
 	username := s.users.Name(userID)
 	client := s.userClient(userID)
@@ -277,8 +287,9 @@ func (s *Syncer) Reconcile(ctx context.Context, userID string, ep *streams.Episo
 		return nil
 	}
 	// After the store, since the check costs a show-metadata fetch.
-	if s.cfg.Ignore != nil && s.cfg.Ignore.ShouldSkipEpisode(ctx, ep) {
-		return nil
+	skip, err := s.leftOut(ctx, ep)
+	if skip {
+		return err
 	}
 	ref := in.RefStreams()
 	targets, err := s.targets(ctx, client, choices, key, in.Anchor, ep)

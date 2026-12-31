@@ -45,7 +45,7 @@ type runLedger interface {
 // episode check once a reference exists.
 type skipChecker interface {
 	IgnoreLibrary(title string) bool
-	ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) bool
+	ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) (bool, error)
 }
 
 // syncer is the propagation this pass drives, declared here so deepscan does

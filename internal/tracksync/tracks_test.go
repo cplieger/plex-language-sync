@@ -74,8 +74,8 @@ func TestSyncer_HonoursConfigIgnore(t *testing.T) {
 			}
 			policy := ignore.New(ignore.Config{Reader: plx, Libraries: tc.ignoreLibs, Labels: tc.ignoreLabels})
 			ref := &streams.Episode{LibraryTitle: textsafe.NewUntrusted(tc.episodeLibrary), GrandparentRatingKey: tc.episodeShowKey}
-			if got := policy.ShouldSkipEpisode(t.Context(), ref); got != tc.want {
-				t.Errorf("policy.ShouldSkipEpisode = %v, want %v", got, tc.want)
+			if got, err := policy.ShouldSkipEpisode(t.Context(), ref); got != tc.want || err != nil {
+				t.Errorf("policy.ShouldSkipEpisode = %v, %v, want %v", got, err, tc.want)
 			}
 		})
 	}
@@ -352,6 +352,7 @@ func TestObserve_NonIgnoredShowStillLearnsProfile(t *testing.T) {
 	plx := &fakeapi.Plex{
 		ShowEpisodesByShow: map[string][]streams.Episode{"42": {listEp("2")}},
 		EpisodeByKey:       map[string]*streams.Episode{"2": targetNeedingAudioSwitch("2")},
+		ShowMetadataByKey:  map[string]*plex.Show{"42": {}},
 	}
 	c := fakeapi.NewMemory(t)
 	policy := ignore.New(ignore.Config{Reader: plx, Labels: []string{"SKIP"}}) // policy present but show carries no SKIP label

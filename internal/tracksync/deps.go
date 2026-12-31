@@ -65,5 +65,5 @@ type userLookup interface {
 
 // episodeSkipper is the ignore decision: should this episode be left alone.
 type episodeSkipper interface {
-	ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) bool
+	ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) (bool, error)
 }
