@@ -3,8 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/cplieger/go/health/v2"
@@ -12,59 +12,55 @@ import (
 	"github.com/cplieger/go/sqlitestore/backup"
 )
 
-// Codes are what can be wrong with the file and its backups: the codes that the
-// library has, with what they mean.
-var Codes = health.Codes{
-	{Name: sqlitestore.CondUnknown, Level: health.LevelProblem, Meaning: "Nobody knows whether a save reached the disk, so the app ends and starts again."},
-	{Name: sqlitestore.CondDamaged, Level: health.LevelProblem, Meaning: "The nightly check found damage in the file."},
-	{Name: sqlitestore.CondFailing, Level: health.LevelProblem, Meaning: "The disk has refused every save for two minutes."},
-	{Name: sqlitestore.CondFull, Level: health.LevelProblem, Meaning: "The file has reached its limit."},
-	{Name: sqlitestore.CondNearFull, Level: health.LevelWarning, Meaning: "The file is over four fifths of its limit."},
-	{Name: sqlitestore.CondDiskLow, Level: health.LevelWarning, Meaning: "The disk has less than 256 MB left, or less than the file is large."},
-	{Name: sqlitestore.CondLogLong, Level: health.LevelWarning, Meaning: "The log beside the file is over 64 MB."},
-	{Name: backup.CondLate, Level: health.LevelWarning, Meaning: "A nightly backup is two hours late."},
-	{Name: backup.CondFailed, Level: health.LevelWarning, Meaning: "The last try of a backup failed."},
-	{Name: backup.CondFolderGone, Level: health.LevelWarning, Meaning: "The folder for the backups was not there at the last try."},
-	{Name: backup.CondOldStay, Level: health.LevelWarning, Meaning: "A backup that is too old could not be removed."},
+// Codes are what can be wrong with the file and its backups.
+var Codes = slices.Concat(sqlitestore.ConditionCodes(), backup.ConditionCodes())
+
+// detail is what the condition with this code means for whoever runs the app.
+func detail(code string) string {
+	i := slices.IndexFunc(Codes, func(c health.Code) bool { return c.Name == code })
+	if i < 0 {
+		return ""
+	}
+	return Codes[i].Meaning
 }
 
-// sizeCodes are those of Codes that come from the size of the file or the disk.
-var sizeCodes = []string{sqlitestore.CondFull, sqlitestore.CondNearFull, sqlitestore.CondDiskLow, sqlitestore.CondLogLong}
-
-// began is when each condition was first read since it last ended.
-type began struct {
-	at map[string]time.Time
-	mu sync.Mutex
-}
-
-// Conditions are what is wrong now, in the order of Codes. No code has an
-// instance, so the configured ones are nil.
+// Conditions are what is wrong now, and each one that nobody can judge now as it was
+// last. The second value is the one file that the codes of the store speak of.
 func (s *Store) Conditions(ctx context.Context) ([]health.Condition, map[string][]string, error) {
 	state, err := s.db.State(ctx)
 	if err != nil && (errors.Is(err, sqlitestore.ErrClosed) || ctx.Err() != nil) {
 		return nil, nil, err
 	}
-	now := time.Now().UTC().Truncate(time.Second)
-	holds := state.Conditions()
+	now := slices.Concat(state.Conditions, s.backups.State(time.Now()).Conditions)
+	return s.known.Fill(now, state.Unasked...), map[string][]string{Codes[0].Subject: {fileName}}, nil
+}
+
+const (
+	lookEvery = time.Minute
+	// repeatEvery keeps the rules over the log firing, whose range is over twice as
+	// long. A disk that is low can stay so for months.
+	repeatEvery = time.Hour
+)
+
+// LogConditions writes a line when a condition begins and when it ends, and one every
+// hour between, until ctx ends. The first look is a minute after the start, since a
+// store that has just opened knows little of its backups.
+func (s *Store) LogConditions(ctx context.Context) {
+	said, err := health.NewConditionLog(Codes, health.ConditionLogOptions{Detail: detail, Repeat: repeatEvery})
 	if err != nil {
-		// A file too damaged to say its size: what was found out before stands.
-		holds = slices.DeleteFunc(holds, func(c string) bool { return slices.Contains(sizeCodes, c) })
+		slog.Error("store.conditions.no_log", "error", err)
+		return
 	}
-	holds = append(holds, s.backups.State(now).Conditions...)
-	s.began.mu.Lock()
-	defer s.began.mu.Unlock()
-	at := make(map[string]time.Time, len(holds))
-	var out []health.Condition
-	for _, c := range Codes {
-		if !slices.Contains(holds, c.Name) {
-			continue
+	look := time.NewTicker(lookEvery)
+	defer look.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-look.C:
 		}
-		at[c.Name] = now
-		if since, ok := s.began.at[c.Name]; ok {
-			at[c.Name] = since
+		if now, _, err := s.Conditions(ctx); err == nil {
+			said.Record(now)
 		}
-		out = append(out, health.Condition{Code: c.Name, Level: c.Level, Since: at[c.Name]})
 	}
-	s.began.at = at
-	return out, nil, nil
 }

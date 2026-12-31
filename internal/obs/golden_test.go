@@ -51,7 +51,7 @@ func TestExpositionMatchesGolden(t *testing.T) {
 	}
 	m.CacheFailed()
 	m.Conditions(store.Codes, func(context.Context) ([]health.Condition, map[string][]string, error) {
-		return []health.Condition{{Code: "backup_late"}}, nil, nil
+		return []health.Condition{{Code: "backup_late"}}, map[string][]string{store.Codes[0].Subject: {"plex-language-sync"}}, nil
 	})
 	m.SharedUsers(5)
 	m.TokenRefreshDue(24*time.Hour, base)

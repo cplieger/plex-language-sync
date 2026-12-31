@@ -30,11 +30,13 @@ import (
 
 	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/core/lifecycle"
+	"github.com/cplieger/go/core/memlimit"
 	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/storecmd"
 	"github.com/cplieger/plex-language-sync/internal/deepscan"
 	"github.com/cplieger/plex-language-sync/internal/ignore"
@@ -91,6 +93,7 @@ func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "changes" || os.Args[1] == "scan") {
 		os.Exit(runAdminCommand(os.Args[1], os.Args[2:], os.Stdout, os.Stderr))
 	}
+	memlimit.Set(memlimit.Config{Beside: sqlitestore.MemoryPerFile})
 	os.Exit(run())
 }
 
@@ -171,6 +174,7 @@ func run() int {
 
 	live.ready()
 	metrics.Conditions(store.Codes, st.Conditions)
+	wg.Go(func() { st.LogConditions(ctx) })
 	wg.Go(func() { st.Nights(ctx) })
 	var asked atomic.Pointer[deepscan.Scheduler]
 	wg.Go(func() { serveAdmin(ctx, st.Changes, &asked) })

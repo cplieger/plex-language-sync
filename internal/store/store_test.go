@@ -17,6 +17,7 @@ import (
 
 	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/health/v2"
+	"github.com/cplieger/go/health/v2/healthtest"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/go/sqlitestore/storecmd"
@@ -319,16 +320,72 @@ func isLate(t *testing.T, s *Store) bool {
 	return slices.ContainsFunc(now, func(c health.Condition) bool { return c.Code == backup.CondLate })
 }
 
-// A code the library adds needs its line in Codes, and a page and a rule.
-func TestCodesAreAllThatTheLibraryHas(t *testing.T) {
+func TestEachConditionHasASentence(t *testing.T) {
 	if err := Codes.Validate(); err != nil {
 		t.Error(err)
 	}
-	got, want := Codes.Names(), append(sqlitestore.Conditions(), backup.Conditions()...)
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("Codes has %v, the library %v", got, want)
+	healthtest.CheckDetail(t, Codes, detail)
+}
+
+// TestAFolderThatGoesAwayIsTold is a folder deleted on the host, or a disk that is no
+// longer there. A disk with little room was told before, and nobody can say now that it
+// has more.
+func TestAFolderThatGoesAwayIsTold(t *testing.T) {
+	folder := t.TempDir()
+	s := open(t, folder)
+	defer func() { _ = s.Close(t.Context()) }()
+	l := server(t, s, "plex")
+	save(t, l, pick("show", 1, "ann", "jpn", 100), nil)
+	s.known.Fill([]health.Condition{{Code: sqlitestore.CondDiskLow, ID: fileName}})
+	if err := os.RemoveAll(filepath.Join(folder, liveFolder)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.SaveChoice(t.Context(), pick("show", 1, "ann", "eng", 200), nil); !errors.Is(err, sqlitestore.ErrGone) {
+		t.Errorf("a choice saved into nothing = %v, want ErrGone", err)
+	}
+	now, files, err := s.Conditions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range Codes.Series(now, files) {
+		if c.Active {
+			got = append(got, c.Code+" "+c.ID)
+		}
+	}
+	if want := []string{sqlitestore.CondDiskLow + " " + fileName, sqlitestore.CondGone + " " + fileName}; !slices.Equal(got, want) {
+		t.Errorf("conditions = %v, want %v", got, want)
+	}
+}
+
+func TestConditionsStandInTheLog(t *testing.T) {
+	logs := capture.Default(t)
+	synctest.Test(t, func(t *testing.T) {
+		folder := t.TempDir()
+		s := open(t, folder)
+		if err := os.WriteFile(filepath.Join(folder, backupFolder), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		var loops sync.WaitGroup
+		loops.Go(func() { s.Nights(ctx) })
+		loops.Go(func() { s.LogConditions(ctx) })
+		time.Sleep(5*time.Hour + 30*time.Second)
+		if err := os.Remove(filepath.Join(folder, backupFolder)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Hour)
+		stop()
+		loops.Wait()
+		shut(t, s)
+	})
+	for line, want := range map[string]int{"condition.state.began": 2, "condition.state.ended": 2} {
+		if got := logs.CountExact(line); got != want {
+			t.Errorf("%d lines %s, want %d, for %s and %s:\n%q", got, line, want, backup.CondFailed, backup.CondLate, logs.Messages())
+		}
+	}
+	if got := logs.CountExact("condition.state.stands"); got < 4 {
+		t.Errorf("%d lines condition.state.stands in five hours, want one every hour for each", got)
 	}
 }
 
@@ -367,8 +424,8 @@ func TestAFileThatCannotBeReadIsToldAsDamaged(t *testing.T) {
 	}
 	stop()
 	night.Wait()
-	if !slices.Contains(codes, sqlitestore.CondDamaged) || slices.ContainsFunc(codes, func(c string) bool { return slices.Contains(sizeCodes, c) }) {
-		t.Errorf("conditions = %v, want %s and nothing on the size", codes, sqlitestore.CondDamaged)
+	if !slices.Contains(codes, sqlitestore.CondDamaged) || slices.Contains(codes, sqlitestore.CondDiskLow) {
+		t.Errorf("conditions = %v, want %s and nothing on the disk", codes, sqlitestore.CondDamaged)
 	}
 	_ = s.Close(t.Context())
 }

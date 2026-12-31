@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/core/filesafe"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/go/sqlitestore/storecmd"
@@ -77,7 +78,7 @@ type Store struct {
 	set     *sqlitestore.Set
 	db      *sqlitestore.DB
 	backups *backup.Backups
-	began   began
+	known   health.LastKnown
 	hour    int
 	// failed hears of every read and save that failed for another reason than the
 	// end of its context.

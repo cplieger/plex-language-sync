@@ -264,7 +264,7 @@ tests:
   # Damage fires at once and ends with a check that finds nothing.
   - interval: 5m
     input_series:
-      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_damaged",id=""}
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_damaged",id="plex-language-sync"}
         values: 0x3 1x6 0x10
     alert_rule_test:
       - eval_time: 15m
@@ -278,11 +278,37 @@ tests:
               job: plex-language-sync
               instance: a
               code: store_damaged
+              id: plex-language-sync
             exp_annotations:
               summary: "plex-language-sync's file in /data is damaged"
               description: "The nightly check found damage in the file with what the app learned. Bring back a backup with `store restore`, and look at the disk. The damaged file makes no new backup.\n"
       - eval_time: 1h
         alertname: PlexLanguageSyncStoreDamaged
+        exp_alerts: []
+
+  # A folder that went away fires after five minutes and ends when it is back.
+  - interval: 5m
+    input_series:
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_gone",id="plex-language-sync"}
+        values: 0x3 1x6 0x10
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PlexLanguageSyncStoreGone
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: PlexLanguageSyncStoreGone
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+              code: store_gone
+              id: plex-language-sync
+            exp_annotations:
+              summary: "plex-language-sync's file in /data is gone"
+              description: "The app goes on with what it knew and keeps no new choice. Bring the disk or the folder back, then restart the container.\n"
+      - eval_time: 1h
+        alertname: PlexLanguageSyncStoreGone
         exp_alerts: []
 
   # One failed save fires the save alert for an hour.
