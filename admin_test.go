@@ -19,22 +19,21 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 )
 
-// socketFolder points dataDir at a folder whose socket path is short enough for
-// Linux, which t.TempDir's is not for a long test name.
-func socketFolder(t *testing.T) {
+// socketFolder puts the socket into a folder whose path is short enough for Linux,
+// which t.TempDir's is not for a long test name.
+func socketFolder(t *testing.T) (dir string) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "pls")
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := dataDir
-	dataDir = dir
+	t.Setenv("ADMIN_SOCKET", filepath.Join(dir, "admin", "admin.sock"))
 	t.Cleanup(func() {
-		dataDir = before
 		if err := os.RemoveAll(dir); err != nil {
 			t.Error(err)
 		}
 	})
+	return dir
 }
 
 // serve answers the commands until the test ends.
@@ -158,7 +157,7 @@ func TestScanAnswersByItsExitCode(t *testing.T) {
 }
 
 func TestAdminCommandsRefuseWhatTheyDoNotKnow(t *testing.T) {
-	for _, args := range [][]string{{"changes", "yesterday"}, {"changes", "--days", "0"}, {"changes", "--user"}, {"scan", "now"}, {"scan", "--days", "2"}} {
+	for _, args := range [][]string{{"changes", "yesterday"}, {"changes", "--days", "0"}, {"changes", "--days", "91"}, {"changes", "--user"}, {"scan", "now"}, {"scan", "--days", "2"}} {
 		if code, out, errOut := command(args[0], args[1:]...); code != 2 || out != "" || errOut == "" {
 			t.Errorf("%v = %d, %q, %q, want 2 and how it is used", args, code, out, errOut)
 		}
@@ -167,8 +166,7 @@ func TestAdminCommandsRefuseWhatTheyDoNotKnow(t *testing.T) {
 
 // TestASocketThatCannotBeMadeStopsNothing: the app syncs without its commands.
 func TestASocketThatCannotBeMadeStopsNothing(t *testing.T) {
-	socketFolder(t)
-	if err := os.WriteFile(filepath.Join(dataDir, "admin"), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(socketFolder(t), "admin"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	logs := captureLogs(t, slog.LevelInfo)

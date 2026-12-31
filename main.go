@@ -172,6 +172,7 @@ func run() int {
 	wg.Go(func() { st.Nights(ctx) })
 	var asked atomic.Pointer[deepscan.Scheduler]
 	wg.Go(func() { serveAdmin(ctx, st.Changes, &asked) })
+	wg.Go(func() { st.ForgetChanges(ctx) })
 
 	// Establish the initial Plex connection and resolve the admin user. A
 	// transient failure (Plex down or unreachable at boot) marks the container

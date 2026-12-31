@@ -480,6 +480,10 @@ func TestAChangeCanBeLookedUpForNinetyDays(t *testing.T) {
 	if err := keep(other, 30); err == nil {
 		t.Fatal("the save did not fail")
 	}
+	// The same episode again, before the disk has room.
+	if err := other.SaveApplied(t.Context(), "1", "30", &streams.Applied{PartID: 30}, change(31)); err == nil {
+		t.Fatal("the save did not fail")
+	}
 	stop()
 	if err := keep(other, 60); err != nil {
 		t.Fatal(err)
@@ -502,17 +506,87 @@ func TestAChangeCanBeLookedUpForNinetyDays(t *testing.T) {
 		}
 		return episodes
 	}
-	if got := look(day(0)); !slices.Equal(got, []int{0, 30, 60}) {
-		t.Errorf("changes = %v, want all three, the oldest first", got)
+	if got := look(day(0)); !slices.Equal(got, []int{0, 30, 31, 60}) {
+		t.Errorf("changes = %v, want all four, the oldest first", got)
 	}
-	if got := look(day(31)); !slices.Equal(got, []int{60}) {
-		t.Errorf("changes since day 31 = %v, want the last", got)
+	if got := look(day(32)); !slices.Equal(got, []int{60}) {
+		t.Errorf("changes since day 32 = %v, want the last", got)
 	}
-	if err := keep(server(t, s, "plex"), 91); err != nil {
+	s.forgetChanges(t.Context(), day(30))
+	if got := look(day(0)); !slices.Equal(got, []int{30, 31, 60}) {
+		t.Errorf("changes = %v, want the one before day 30 gone", got)
+	}
+}
+
+// TestOldChangesGoWithoutANewOne is a server on which nothing changes any more.
+func TestOldChangesGoWithoutANewOne(t *testing.T) {
+	folder := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		s := open(t, folder)
+		l := server(t, s, "plex")
+		c := &Change{At: time.Now(), User: "1", Name: "Ann", Show: "Lost", Source: streams.SourceIntent}
+		if err := l.SaveApplied(t.Context(), "1", "2001", &streams.Applied{PartID: 1}, c); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); s.ForgetChanges(ctx) }()
+		kept := func() int {
+			t.Helper()
+			all, err := s.Changes(t.Context(), time.Unix(0, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(all)
+		}
+		time.Sleep((ChangeDays - 1) * 24 * time.Hour)
+		if kept() != 1 {
+			t.Error("a change was gone before its time")
+		}
+		time.Sleep(48 * time.Hour)
+		if kept() != 0 {
+			t.Error("a change was there after its time")
+		}
+		stop()
+		<-done
+		shut(t, s)
+	})
+}
+
+// TestAFileFromBeforeTheListOfChangesOpens is the update of an app that has learned
+// something already.
+func TestAFileFromBeforeTheListOfChangesOpens(t *testing.T) {
+	folder := t.TempDir()
+	before := config(folder, "before")
+	before.Files[0].Parts = []sqlitestore.Part{{Name: part.Name, Steps: part.Steps[:1]}}
+	set, err := sqlitestore.Create(t.Context(), before)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := look(day(0)); !slices.Equal(got, []int{30, 60, 91}) {
-		t.Errorf("changes = %v, want the one of more than 90 days ago gone", got)
+	db, err := set.DB(fileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Save(t.Context(), func(ctx context.Context, tx *sqlitestore.Tx) error {
+		_, err := tx.ExecContext(ctx, `insert into servers(machine) values('plex'); insert into profiles values(1, 'ann', ?, 'eng')`, streams.ProfileKey("jpn"))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := set.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	s := open(t, folder)
+	defer shut(t, s)
+	l := server(t, s, "plex")
+	if got, known, err := l.SubtitleFor(t.Context(), "ann", "jpn"); got != "eng" || !known || err != nil {
+		t.Errorf("SubtitleFor = %q, %v, %v, want what was learned before", got, known, err)
+	}
+	c := &Change{At: time.Now(), User: "1", Name: "Ann", Show: "Lost", Source: streams.SourceIntent}
+	if err := l.SaveApplied(t.Context(), "1", "2001", &streams.Applied{PartID: 1}, c); err != nil {
+		t.Errorf("no change can be kept in it: %v", err)
 	}
 }
 

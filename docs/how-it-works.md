@@ -48,7 +48,7 @@ The scan never infers a choice from what Plex reports later. A later read cannot
 
 The scan keeps its schedule across restarts, and a restart runs it straight away only when the last one finished more than one interval ago. `DEEP_SCAN_INTERVAL=off`, `disabled` or a zero duration such as `0` turns it off, and the app then works from live events only.
 
-To scan at once, run `docker exec plex-language-sync /plex-language-sync scan`. It waits until the scan is done. The exit code is 0 when the scan saw everything, and 1 when it did not, and the log then says why. It works with `DEEP_SCAN_INTERVAL=off` too.
+To scan at once, run `docker exec plex-language-sync /plex-language-sync scan`. It waits until the scan is done. The exit code is 0 when the scan went over its whole time, and 1 when it did not. The log then says why, and it names an episode that a finished scan could not read. It works with `DEEP_SCAN_INTERVAL=off` too.
 
 ## Looking up what the app changed
 

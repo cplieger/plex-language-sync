@@ -14,5 +14,8 @@ services:
       - "UPDATE_LEVEL=show"  # show = whole show, season = current season only
       - "UPDATE_STRATEGY=all"  # all = every episode, next = only the episodes after the one you played
 
+    tmpfs:
+      - "/run/plex-language-sync:size=1m,mode=0700,uid=${PUID:-1000},gid=${PGID:-1000}"  # for the commands "changes" and "scan"
+
     volumes:
       - "/opt/appdata/plex-language-sync:/data"  # what it learns and its schedule. Back it up

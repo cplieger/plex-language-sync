@@ -3,6 +3,7 @@ package tracksync
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -181,13 +182,25 @@ func (r *applyRun) change(ep *streams.Episode, before streams.Pair, got *streams
 		// Not got's: a write that stopped halfway has no basis.
 		Source: r.p.basis.Source,
 	}
+	apart(&c.AudioFrom, &c.AudioTo, streams.ID(before.Audio), got.AudioID)
 	if got.SubtitleUnknown {
 		c.SubtitleTo = "unknown"
+	} else {
+		apart(&c.SubtitleFrom, &c.SubtitleTo, streams.ID(before.Subtitle), got.SubtitleID)
 	}
 	if r.p.basis.Source == streams.SourceHousehold {
 		c.FromName = r.users.Name(r.p.basis.From)
 	}
 	return c
+}
+
+// apart adds the number a stream has in Plex to the names of two that are called the
+// same, such as a film's sound and its commentary.
+func apart(from, to *string, fromID, toID int) {
+	if *from == *to && fromID != toID {
+		*from = fmt.Sprintf("%s (stream %d)", *from, fromID)
+		*to = fmt.Sprintf("%s (stream %d)", *to, toID)
+	}
 }
 
 // put sends want's PUTs on got.PartID, updating got's ids as each is

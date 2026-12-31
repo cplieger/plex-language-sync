@@ -22,8 +22,9 @@ type Learned struct {
 	unsaved map[mark]left
 }
 
+// left is the last state of an episode, and every change that led there.
 type left struct {
-	change  *Change
+	changes []*Change
 	applied streams.Applied
 }
 
@@ -167,17 +168,20 @@ func scanApplied(rows *sql.Rows) (a streams.Applied, err error) {
 func (l *Learned) SaveApplied(ctx context.Context, user, episode string, a *streams.Applied, change *Change) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.unsaved[mark{user, episode}] = left{applied: *a, change: change}
+	last := left{applied: *a, changes: l.unsaved[mark{user, episode}].changes}
+	if change != nil {
+		last.changes = append(last.changes, change)
+	}
+	l.unsaved[mark{user, episode}] = last
 	err := l.store.save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
 		for m, last := range l.unsaved {
 			if err := saveApplied(ctx, tx, l.server, m, &last.applied); err != nil {
 				return err
 			}
-			if last.change == nil {
-				continue
-			}
-			if err := saveChange(ctx, tx, l.server, last.change); err != nil {
-				return err
+			for _, c := range last.changes {
+				if err := saveChange(ctx, tx, l.server, c); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

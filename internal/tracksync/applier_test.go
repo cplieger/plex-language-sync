@@ -636,9 +636,10 @@ func TestEachWriteCanBeLookedUp(t *testing.T) {
 		return []store.Change{c}
 	}
 	for name, tc := range map[string]struct {
-		plan func(...streams.Episode) *plan
-		has  []int
-		want []store.Change
+		plan  func(...streams.Episode) *plan
+		title string // of every stream
+		has   []int
+		want  []store.Change
 	}{
 		"their own pick": {plan: intentPlan, has: []int{engAudioID, engSubID}, want: []store.Change{base}},
 		"another user's choice": {
@@ -651,12 +652,21 @@ func TestEachWriteCanBeLookedUp(t *testing.T) {
 				c.Source, c.AudioFrom, c.SubtitleFrom = streams.SourceProfile, "stream-9001", "none"
 			}),
 		},
+		"a track of the same name": {
+			plan: intentPlan, has: []int{engAudioID, engSubID}, title: "Stereo",
+			want: with(func(c *store.Change) {
+				c.AudioFrom, c.AudioTo, c.SubtitleFrom, c.SubtitleTo = "Stereo (stream 9002)", "Stereo (stream 9001)", "Stereo", "Stereo"
+			}),
+		},
 		"nothing to change": {plan: intentPlan, has: []int{jpnAudioID, engSubID}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ep := applyTarget("2001", 5001, 0, tc.has...)
 			ep.GrandparentTitle, ep.Index = textsafe.NewUntrusted("Dragon Ball"), 2
+			for i := range ep.Media[0].Part[0].Stream {
+				ep.Media[0].Part[0].Stream[i].Title = tc.title
+			}
 			a, plx, _ := applyFixture(t, ep)
 			a.users = &fakeUsers{Names: map[string]string{"alice": "Ann", "bob": "Bob"}}
 			var got []store.Change

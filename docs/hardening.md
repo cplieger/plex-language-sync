@@ -38,7 +38,7 @@ The image runs without root and needs no extra privileges, so it also runs with 
       - no-new-privileges:true
 ```
 
-With `read_only: true`, plex-language-sync writes to two places. What it learns goes to the `/data` mount. The health file goes to `/dev/shm`, which stays writable under a read-only root, so no tmpfs is needed. If `/dev/shm` cannot be written, as under `ipc: none`, the healthcheck passes and the startup log says so, while `/healthz` on the metrics listener still gives the true answer.
+With `read_only: true`, plex-language-sync writes to three places. What it learns goes to the `/data` mount. The socket for the commands `changes` and `scan` goes to the tmpfs of the example at `/run/plex-language-sync`, and only the container user can reach it. The health file goes to `/dev/shm`, which stays writable under a read-only root. If `/dev/shm` cannot be written, as under `ipc: none`, the healthcheck passes and the startup log says so, while `/healthz` on the metrics listener still gives the true answer.
 
 ## What the image contains
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,12 +13,12 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/cplieger/go/core/envx"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/ownersock"
 	"github.com/cplieger/plex-language-sync/internal/deepscan"
@@ -28,7 +29,11 @@ import (
 // Only the running app may open its store and scan, so the commands "changes" and
 // "scan" ask it through a socket that nobody but the container's user reaches.
 
-func adminSocket() string { return filepath.Join(dataDir, "admin", "admin.sock") }
+func adminSocket() string {
+	return cmp.Or(envx.String(envx.K("ADMIN_SOCKET")), "/run/plex-language-sync/admin.sock")
+}
+
+const adminFix = "mount a tmpfs at /run/plex-language-sync for the container's user, as the example compose.yaml does"
 
 const (
 	changesPath = "/changes"
@@ -36,18 +41,17 @@ const (
 )
 
 // serveAdmin answers the two commands until ctx ends. The app goes on without the
-// socket: some folders, such as one of Docker Desktop's, take none. scans is empty
-// until Plex has answered.
+// socket. scans is empty until Plex has answered.
 func serveAdmin(ctx context.Context, changes func(context.Context, time.Time) ([]store.Change, error), scans *atomic.Pointer[deepscan.Scheduler]) {
 	ln, err := ownersock.Listen(ownersock.Config{Path: adminSocket()})
 	if err != nil {
-		slog.Warn("admin.socket.unusable", "error", err, "effect", "the commands changes and scan do not work until the next start")
+		slog.Warn("admin.socket.unusable", "error", err, "effect", "the commands changes and scan do not work until the next start", "fix", adminFix)
 		return
 	}
 	srv := httpserver.New(httpserver.Chain(adminHandler(ctx, changes, scans), httpserver.Recoverer()))
 	srv.ConnContext = ownersock.ConnContext
 	if err := httpserver.Run(ctx, srv, ln); err != nil {
-		slog.Warn("admin.socket.unusable", "error", err, "effect", "the commands changes and scan do not work until the next start")
+		slog.Warn("admin.socket.unusable", "error", err, "effect", "the commands changes and scan do not work until the next start", "fix", adminFix)
 	}
 }
 
@@ -92,7 +96,7 @@ func runAdminCommand(name string, args []string, out, errOut io.Writer) int {
 	flags.SetOutput(errOut)
 	days := 7
 	if name == "changes" {
-		flags.IntVar(&days, "days", days, "how many days to look back, at most 90")
+		flags.IntVar(&days, "days", days, fmt.Sprintf("how many days to look back, at most %d", store.ChangeDays))
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -100,7 +104,7 @@ func runAdminCommand(name string, args []string, out, errOut io.Writer) int {
 		}
 		return 2
 	}
-	if flags.NArg() > 0 || days < 1 {
+	if flags.NArg() > 0 || days < 1 || days > store.ChangeDays {
 		flags.Usage()
 		return 2
 	}
@@ -142,6 +146,9 @@ func askChanges(ctx context.Context, out io.Writer, days int) error {
 		_, _ = fmt.Fprintf(out, "The app has changed nothing in the last %d days.\n", days)
 		return nil
 	}
+	if len(all) == store.MaxChanges {
+		_, _ = fmt.Fprintf(out, "Only the newest %d changes are listed.\n", len(all))
+	}
 	for len(all) > 0 {
 		n := sameDecision(all)
 		_, _ = fmt.Fprintln(out, describe(&all[0], n))
@@ -177,7 +184,8 @@ func sameDecision(all []store.Change) int {
 	for n < len(all) {
 		next := all[n]
 		next.At, next.Season, next.Episode = all[0].At, all[0].Season, all[0].Episode
-		if next != all[0] || all[n].At.Sub(all[n-1].At) > time.Minute {
+		again := all[n].Season == all[n-1].Season && all[n].Episode == all[n-1].Episode
+		if again || next != all[0] || all[n].At.Sub(all[n-1].At) > time.Minute {
 			break
 		}
 		n++

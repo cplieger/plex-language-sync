@@ -184,7 +184,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 	// the retry.
 	scheduler.RunLoop(ctx, func(ctx context.Context) {
 		slog.Info("scheduled deep analysis starting")
+		s.live.Beat()
 		s.deepAnalysis(ctx)
+		s.live.Beat()
 	}, scheduler.LoopOptions{
 		Cadence: scheduler.Scheduled(s.cfg.Interval),
 		Last:    s.stamp.LastRun(scheduler.CountFailed),
@@ -192,7 +194,8 @@ func (s *Scheduler) Run(ctx context.Context) {
 }
 
 // Now runs a deep scan at once, also when the daily one is off, and reports
-// whether it saw everything. One that runs already is waited for instead.
+// whether it was complete. One that runs already is waited for instead. It does not
+// beat Liveness, which says that the daily one still turns.
 func (s *Scheduler) Now(ctx context.Context) (complete bool) {
 	slog.Info("deep analysis asked for by the command scan")
 	return s.deepAnalysis(ctx)
@@ -227,7 +230,6 @@ func (s *Scheduler) deepAnalysis(ctx context.Context) (complete bool) {
 // runs exactly once per singleflight key; overlapping callers share
 // its completion via dedup.Do.
 func (s *Scheduler) deepAnalysisCore(ctx context.Context) (complete bool) {
-	s.live.Beat()
 	s.broken.Store(false)
 	defer func() {
 		// Record the run ONLY when this pass fully covered its look-back
@@ -243,7 +245,6 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) (complete bool) {
 				slog.Warn("last-run stamp write failed", "error", err)
 			}
 		}
-		s.live.Beat()
 	}()
 
 	// Look back to the previous completed run so no window is missed when
