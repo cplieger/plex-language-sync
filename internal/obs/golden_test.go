@@ -3,6 +3,7 @@ package obs_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/plex-language-sync/internal/obs"
+	"github.com/cplieger/plex-language-sync/internal/store"
 )
 
 const regenerate = "UPDATE_GOLDEN=1 go test ./internal/obs/ -run TestExpositionMatchesGolden"
@@ -47,7 +50,9 @@ func TestExpositionMatchesGolden(t *testing.T) {
 		m.TrackUpdate(obs.TrackSubtitle, true)
 	}
 	m.CacheFailed()
-	m.BackupLate(func() bool { return true })
+	m.Conditions(store.Codes, func(context.Context) ([]health.Condition, map[string][]string, error) {
+		return []health.Condition{{Code: "backup_late"}}, nil, nil
+	})
 	m.SharedUsers(5)
 	m.TokenRefreshDue(24*time.Hour, base)
 	m.TokenRefreshed(base.Add(3 * time.Hour))

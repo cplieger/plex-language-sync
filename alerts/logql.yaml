@@ -50,8 +50,8 @@ groups:
           summary: "plex-language-sync emitting repeated ERROR logs"
           description: >
             plex-language-sync logged 3 or more ERROR lines in 15m. The cause
-            is a bad setting, a store in /data that does not open or save, or a
-            WebSocket that will not reconnect. Read the lines.
+            is a bad setting, a store in /data that is damaged or does not open
+            or save, or a WebSocket that will not reconnect. Read the lines.
       - alert: PlexLanguageSyncResolutionStalled
         expr: |
           sum by (container) (count_over_time(
@@ -71,7 +71,7 @@ groups:
         expr: |
           sum by (container) (count_over_time(
             {container="plex-language-sync"} |= `msg=backup.failed` [3h]
-          )) >= 3
+          )) >= 9
           or absent_over_time({container="plex-language-sync"} |= `msg=backup.made` [50h])
         for: 1h
         labels:
@@ -79,10 +79,24 @@ groups:
         annotations:
           summary: "plex-language-sync has no new backup"
           description: >
-            The nightly backup of what the app learned failed three times in
-            three hours, or none was made in two nights. Read the
+            The nightly backup of what the app learned has failed every 15
+            minutes for over two hours, or none was made in two nights. Read the
             `backup.failed` line, or check that the container runs and its log
             arrives.
+      - alert: PlexLanguageSyncStoreDamaged
+        expr: |
+          sum by (container) (count_over_time(
+            {container="plex-language-sync"} |= `msg=sqlitestore.damage.found` [26h]
+          )) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "plex-language-sync's file in /data is damaged"
+          description: >
+            The nightly check found damage in the file with what the app learned.
+            Bring back a backup with `store restore`, and look at the disk. The
+            damaged file makes no new backup.
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: |
           sum by (container) (count_over_time(

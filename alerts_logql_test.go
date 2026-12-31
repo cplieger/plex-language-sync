@@ -11,7 +11,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/core/slogx"
 	"github.com/cplieger/go/core/slogx/capture"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
@@ -46,6 +49,7 @@ func TestLogQLRules(t *testing.T) {
 		storeFault(nil)(errors.New("the disk is full"), true)
 		failBackup(t)
 		makeBackup(t)
+		damageStore(t)
 	})
 	for _, line := range lines {
 		if alertrules.Matches(t, "alerts/logql.yaml", "PlexLanguageSyncErrorLog", line) && !strings.Contains(line, "level=ERROR") {
@@ -67,6 +71,7 @@ func TestLogQLRules(t *testing.T) {
 			"PlexLanguageSyncResolutionStalled":   "",
 			"PlexLanguageSyncCacheSaveFailed":     "",
 			"PlexLanguageSyncBackupLate":          "",
+			"PlexLanguageSyncStoreDamaged":        "",
 		},
 	})
 }
@@ -134,6 +139,46 @@ func failBackup(t *testing.T) {
 	}
 	if _, err := backups.Run(t.Context(), backup.Nightly, ""); err == nil {
 		t.Error("the backup did not fail")
+	}
+}
+
+// damageStore overwrites a page of a new store and waits for the night that finds it.
+func damageStore(t *testing.T) {
+	t.Helper()
+	folder := t.TempDir()
+	st, err := store.Open(t.Context(), folder, "test", store.Nightly{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(folder, "sqlite-live", "plex-language-sync.db"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt(bytes.Repeat([]byte{0xff}, 200), 9*4096)
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = store.Open(t.Context(), folder, "test", store.Nightly{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	var night sync.WaitGroup
+	night.Go(func() { st.Nights(ctx) })
+	for damaged := false; !damaged && ctx.Err() == nil; time.Sleep(10 * time.Millisecond) {
+		now, _, _ := st.Conditions(ctx)
+		damaged = slices.ContainsFunc(now, func(c health.Condition) bool { return c.Code == "store_damaged" })
+	}
+	if ctx.Err() != nil {
+		t.Error("no night has found the damage")
+	}
+	stop()
+	night.Wait()
+	if err := st.Close(t.Context()); err != nil {
+		t.Error(err)
 	}
 }
 

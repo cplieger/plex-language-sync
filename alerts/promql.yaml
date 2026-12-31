@@ -79,7 +79,7 @@ groups:
             lines, and check that plex.tv is reachable and PLEX_TOKEN is
             still valid.
       - alert: PlexLanguageSyncBackupLate
-        expr: plex_language_sync_backup_late == 1
+        expr: plex_language_sync_condition{code="backup_late"} == 1
         for: 1h
         labels:
           severity: warning
@@ -89,6 +89,17 @@ groups:
             A nightly backup of what the app learned is two hours late. Read the
             `backup.failed` line. The disk of /data may be full, or the
             container user may not write to the folder.
+      - alert: PlexLanguageSyncStoreDamaged
+        expr: plex_language_sync_condition{code="store_damaged"} == 1
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "plex-language-sync's file in /data is damaged"
+          description: >
+            The nightly check found damage in the file with what the app learned.
+            Bring back a backup with `store restore`, and look at the disk. The
+            damaged file makes no new backup.
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: increase(plex_language_sync_cache_save_failures_total[1h]) > 0
         for: 0m

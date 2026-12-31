@@ -7,12 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/core/slogx/capture"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/go/sqlitestore/storecmd"
@@ -306,6 +309,69 @@ func TestTheNightlyBackupHasItsHourAndNumber(t *testing.T) {
 	})
 }
 
+func isLate(t *testing.T, s *Store) bool {
+	t.Helper()
+	now, _, err := s.Conditions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(now, func(c health.Condition) bool { return c.Code == backup.CondLate })
+}
+
+// A code the library adds needs its line in Codes, and a page and a rule.
+func TestCodesAreAllThatTheLibraryHas(t *testing.T) {
+	if err := Codes.Validate(); err != nil {
+		t.Error(err)
+	}
+	got, want := Codes.Names(), append(sqlitestore.Conditions(), backup.Conditions()...)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("Codes has %v, the library %v", got, want)
+	}
+}
+
+// A file whose first page is damaged cannot say its size, and is the one that has
+// to be told.
+func TestAFileThatCannotBeReadIsToldAsDamaged(t *testing.T) {
+	folder := t.TempDir()
+	s := open(t, folder)
+	f, err := os.OpenFile(filepath.Join(folder, liveFolder, fileName+".db"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt(make([]byte, 100), 0)
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	save(t, server(t, s, "plex"), pick("show", 1, "ann", "jpn", 100), nil)
+	if _, err := s.db.State(t.Context()); err == nil || errors.Is(err, sqlitestore.ErrClosed) {
+		t.Fatalf("State = %v, want an error of the damaged page, or this test shows nothing", err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	var night sync.WaitGroup
+	night.Go(func() { s.Nights(ctx) })
+	var codes []string
+	for !slices.Contains(codes, sqlitestore.CondDamaged) && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+		now, _, err := s.Conditions(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes = nil
+		for _, c := range now {
+			codes = append(codes, c.Code)
+		}
+	}
+	stop()
+	night.Wait()
+	if !slices.Contains(codes, sqlitestore.CondDamaged) || slices.ContainsFunc(codes, func(c string) bool { return slices.Contains(sizeCodes, c) }) {
+		t.Errorf("conditions = %v, want %s and nothing on the size", codes, sqlitestore.CondDamaged)
+	}
+	_ = s.Close(t.Context())
+}
+
 func TestNoNightlyBackupIsLateWhenOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		folder := t.TempDir()
@@ -317,7 +383,7 @@ func TestNoNightlyBackupIsLateWhenOff(t *testing.T) {
 		done := make(chan struct{})
 		go func() { defer close(done); s.Nights(ctx) }()
 		time.Sleep(72 * time.Hour)
-		late := s.BackupLate()
+		late := isLate(t, s)
 		stop()
 		<-done
 		shut(t, s)
@@ -338,18 +404,23 @@ func TestALateBackupIsTold(t *testing.T) {
 		done := make(chan struct{})
 		go func() { defer close(done); s.Nights(ctx) }()
 		time.Sleep(time.Hour)
-		if s.BackupLate() {
+		if isLate(t, s) {
 			t.Error("late an hour after the start")
 		}
 		time.Sleep(3 * time.Hour)
-		if !s.BackupLate() {
+		if !isLate(t, s) {
 			t.Error("a backup that fails for four hours is not late")
+		}
+		first, _, _ := s.Conditions(t.Context())
+		time.Sleep(time.Minute)
+		if again, _, _ := s.Conditions(t.Context()); !reflect.DeepEqual(first, again) {
+			t.Errorf("a minute later the conditions are %v, want still %v with the time they began", again, first)
 		}
 		if err := os.Remove(filepath.Join(folder, backupFolder)); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(90 * time.Minute)
-		if s.BackupLate() {
+		if isLate(t, s) {
 			t.Error("still late after a good backup")
 		}
 		stop()

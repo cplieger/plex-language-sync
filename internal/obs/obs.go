@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/measure/v3"
 )
 
@@ -215,16 +216,19 @@ func (m *Metrics) CacheFailed() {
 	}
 }
 
-// BackupLate adds whether a nightly backup is late, as late says when the page
-// is read.
-func (m *Metrics) BackupLate(late func() bool) {
-	d := measure.NewGaugeDesc("backup_late", "1 while a nightly backup of /data is two hours late, else 0.", measure.UnitNone, nil)
-	m.reg.MustRegister(measure.NewCollector(func(_ context.Context, e *measure.Emitter) error {
-		v := 0.0
-		if late() {
-			v = 1
+// Conditions adds the family of what is wrong with the store and its backups: a
+// series for each of codes, 1 while read names it. read is asked when the page is.
+func (m *Metrics) Conditions(codes health.Codes, read func(context.Context) ([]health.Condition, map[string][]string, error)) {
+	d := measure.NewGaugeDesc("condition", "1 while the condition with this code holds, else 0.",
+		measure.UnitNone, []string{"code", "id"}, measure.WithValues("code", codes.Names()...))
+	m.reg.MustRegister(measure.NewCollector(func(ctx context.Context, e *measure.Emitter) error {
+		active, configured, err := read(ctx)
+		if err != nil {
+			return err
 		}
-		e.Emit(d, v)
+		for _, s := range codes.Series(active, configured) {
+			e.Emit(d, boolValue(s.Active), s.Code, s.ID)
+		}
 		return nil
 	}, d))
 }

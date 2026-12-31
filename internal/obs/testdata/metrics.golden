@@ -46,6 +46,16 @@ plex_language_sync_token_refresh_last_success_timestamp_seconds 1800010800
 # HELP plex_language_sync_token_refresh_deadline_timestamp_seconds Unix time by which the next successful shared-user token refresh is due; 0 before the first refresh starts.
 # TYPE plex_language_sync_token_refresh_deadline_timestamp_seconds gauge
 plex_language_sync_token_refresh_deadline_timestamp_seconds 1800097200
-# HELP plex_language_sync_backup_late 1 while a nightly backup of /data is two hours late, else 0.
-# TYPE plex_language_sync_backup_late gauge
-plex_language_sync_backup_late 1
+# HELP plex_language_sync_condition 1 while the condition with this code holds, else 0.
+# TYPE plex_language_sync_condition gauge
+plex_language_sync_condition{code="backup_failed",id=""} 0
+plex_language_sync_condition{code="backup_folder_gone",id=""} 0
+plex_language_sync_condition{code="backup_late",id=""} 1
+plex_language_sync_condition{code="backup_old_stay",id=""} 0
+plex_language_sync_condition{code="store_damaged",id=""} 0
+plex_language_sync_condition{code="store_disk_low",id=""} 0
+plex_language_sync_condition{code="store_end_unknown",id=""} 0
+plex_language_sync_condition{code="store_limit_near",id=""} 0
+plex_language_sync_condition{code="store_limit_reached",id=""} 0
+plex_language_sync_condition{code="store_log_long",id=""} 0
+plex_language_sync_condition{code="store_saves_failing",id=""} 0
