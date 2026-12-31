@@ -82,11 +82,11 @@ The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=t
 
 ### What is written down about people
 
-At the default `LOG_LEVEL`, the log names the user each time somebody picks other tracks, together with the show and the episode. It also names them when the app sets up a new episode for them, with the other user if it copied that user's choice, and when their language preferences change. The start names the owner of the server. A user you stop sharing with appears by the number Plex gives them.
+At the default `LOG_LEVEL`, the log names the user, the show and the episode the first time somebody plays an episode of a show, and each time they pick other tracks. With `UPDATE_LEVEL=season`, that first time comes once for each season. It also names them when the app sets up a new episode for them, with the other user if it copied that user's choice, and when their language preferences change. The start names the owner of the server. A user you stop sharing with appears by the number Plex gives them.
 
-With `debug` there is a line for every play, and a play that fits no user has the device's ID instead. With `warn`, only faults name somebody. The app writes only to the container log and keeps no log file of its own, so your Docker log settings and your log collector decide how long these lines stay and who can read them.
+With `debug` there is a line for every episode somebody plays. A play the app cannot match to a user has the device's ID there, and so has the warning the app writes when that goes on. With `warn`, only faults name somebody. The app writes only to the container log and keeps no log file of its own, so your Docker log settings and your log collector decide how long these lines stay and who can read them.
 
-[`/data`](configuration.md#what-is-kept-in-data) keeps each user's choices and language preferences, and for each episode the app set, when it did so and whose choice it followed. Users stand there by the number Plex gives them, without a name. A choice that has changed since can stay in the backups until those are replaced.
+[`/data`](configuration.md#what-is-kept-in-data) keeps each user's choices with the show and the time, their language preferences, and for each episode the app set, when it did so and whose choice it followed. Users stand there by the number Plex gives them, without a name. What the app knows of a user stays when you stop sharing with them. A choice that has changed since can stay in the backups until those are replaced.
 
 ## Alerting
 
