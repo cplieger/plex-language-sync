@@ -80,6 +80,12 @@ ERROR lines are kept for failures that need you. Two kinds stop the start: a bad
 
 The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `cache read failed`, `backup.failed`, `backup.made`, `sqlitestore.damage.found` and the `level=ERROR` lines. The deep scan, token refresh and backup lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
 
+### What is written down about people
+
+At the default `LOG_LEVEL`, the log names the user, the show and the episode each time somebody picks other tracks, a new episode is set for them or their language habits change. With `debug` it does so for every play. With `warn` only a fault names somebody. The app writes only to the container log and keeps no log file of its own, so your Docker log settings and your log collector decide how long these lines stay and who can read them.
+
+[`/data`](configuration.md#what-is-kept-in-data) keeps each user's choices, language habits and the episodes the app set for them. A user stands there under the number Plex gives them, without a name. A choice somebody has changed since stays in the backups until the last backup that holds it is replaced.
+
 ## Alerting
 
 Load [`alerts/promql.yaml`](../alerts/promql.yaml) into your Prometheus-compatible ruler, or [`alerts/logql.yaml`](../alerts/logql.yaml) into Loki's ruler. Load one, not both, or each alert arrives twice under the same name. [Loading metric alert rules](https://github.com/cplieger/docs/blob/main/docs/monitoring.md#loading-metric-alert-rules) and [Loading an app's alert rules](https://github.com/cplieger/docs/blob/main/docs/monitoring.md#loading-an-apps-alert-rules) show how.
