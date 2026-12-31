@@ -728,6 +728,7 @@ func newTestAdapter(t *testing.T, client *plex.Client, triggerOnPlay, seed bool)
 		users:     mgr,
 		client:    client,
 		announced: new(recent.Keys),
+		retries:   &seedRetries{wg: new(sync.WaitGroup)},
 	}
 }
 

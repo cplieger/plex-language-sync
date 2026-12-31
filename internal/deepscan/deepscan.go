@@ -460,6 +460,8 @@ func (s *Scheduler) processHistoryItem(
 	err := s.sync.Reconcile(ctx, userID, ep, "scheduler")
 	if errors.Is(err, ignore.ErrUnread) {
 		// Not for the breaker: Plex answers, and one show must not end the replay.
+		// The pass is not complete, so the next one asks again.
+		s.broken.Store(true)
 		slog.Log(ctx, faults.record(err), "scheduler: skipping history item, fetch failed",
 			"key", textsafe.SanitizeSingleLine(item.RatingKey), "user", userID, "error", err)
 		return
@@ -612,6 +614,7 @@ func (s *Scheduler) processRecentlyAddedEpisode(ctx context.Context, ep *streams
 	if s.cfg.Ignore != nil {
 		skip, err := s.cfg.Ignore.ShouldSkipEpisode(ctx, full)
 		if err != nil {
+			s.broken.Store(true)
 			slog.Log(ctx, faults.record(err), "scheduler: failed to fetch recently added episode, not seeded",
 				"key", textsafe.SanitizeSingleLine(ep.RatingKey), "error", err)
 			return false

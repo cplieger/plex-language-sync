@@ -384,7 +384,8 @@ func TestProcessRecentlyAddedEpisode_SkipsIgnoredShow(t *testing.T) {
 }
 
 // A show whose labels cannot be read counts as one that could not be fetched:
-// nothing is seeded or marked. It never ends the replay of the other shows.
+// nothing is seeded or marked. It never ends the replay of the other shows, and
+// the pass is not complete, so the next one asks again.
 func TestUnreadLabelsCountAsAFailedFetch(t *testing.T) {
 	t.Parallel()
 	ep := &streams.Episode{RatingKey: "100", GrandparentRatingKey: "42", Type: plex.TypeEpisode}
@@ -399,6 +400,9 @@ func TestUnreadLabelsCountAsAFailedFetch(t *testing.T) {
 	if sched.processRecentlyAddedEpisode(t.Context(), ep, &added) || seeded.Seen("100") || syncer.seedCalls.Load() != 0 {
 		t.Errorf("a new episode was handled: seen %v, seeded %d times", seeded.Seen("100"), syncer.seedCalls.Load())
 	}
+	if !sched.broken.Swap(false) {
+		t.Error("the sweep counts as complete")
+	}
 	var inARow atomic.Int32
 	sched.processHistoryItem(t.Context(), plex.HistoryItem{RatingKey: "100", AccountID: 1, Type: plex.TypeEpisode}, &inARow, &replayed, new(sync.Map))
 	if a, _ := added.summary(); a != 1 {
@@ -406,6 +410,9 @@ func TestUnreadLabelsCountAsAFailedFetch(t *testing.T) {
 	}
 	if r, _ := replayed.summary(); r != 1 || inARow.Load() != 0 {
 		t.Errorf("the replay counts %d failures, %d for its breaker, want 1 and 0", r, inARow.Load())
+	}
+	if !sched.broken.Load() {
+		t.Error("the replay counts as complete")
 	}
 }
 

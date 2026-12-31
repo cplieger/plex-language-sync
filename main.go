@@ -279,6 +279,7 @@ func run() int {
 		users:         um,
 		client:        client,
 		announced:     new(recent.Keys),
+		retries:       &seedRetries{wg: &wg},
 		ignore:        ignorePolicy,
 		resolveStalls: &resolveStallCounter{},
 		metrics:       metrics,
@@ -607,7 +608,9 @@ type notifyAdapter struct {
 	client *plex.Client
 	// announced remembers the episodes handled lately.
 	announced *recent.Keys
-	ignore    episodeSkipper
+	// retries asks again for the announced episodes that could not be handled.
+	retries *seedRetries
+	ignore  episodeSkipper
 	// resolveStalls carries the identity-resolution failure run across
 	// events so the expected failures stay quiet and a real stall speaks
 	// once. A nil counter counts nothing (see resolveStallCounter).
@@ -881,59 +884,60 @@ func (c *resolveStallCounter) success() stallRecovery {
 	return r
 }
 
-// leftOut reports whether ep's show or library is left out, or may be. After an
-// ignore.ErrUnread a later event or the deep scan handles the episode.
-func (n *notifyAdapter) leftOut(ctx context.Context, ep *streams.Episode) bool {
-	if n.ignore == nil {
-		return false
-	}
-	skip, err := n.ignore.ShouldSkipEpisode(ctx, ep)
-	if err != nil {
-		slog.Debug("timeline: episode left alone for now", "episode", ep.ShortName(), "error", err)
-	}
-	return skip
-}
-
 func (n *notifyAdapter) handleTimeline(ctx context.Context, entries []notify.TimelineEntry) {
 	if !n.syncer.SeedsNewEpisodes() {
 		return
 	}
 	for i := range entries {
-		entry := &entries[i]
-		if !notify.IsRelevantTimelineEntry(entry) {
-			continue
-		}
-
-		// Marked only below, once the entry is a real episode that is not
-		// ignored, so no other entry holds back a later event for the item.
-		if n.announced.Seen(entry.ItemID) {
-			continue
-		}
-
-		episode, err := n.client.Episode(ctx, plex.RatingKey(entry.ItemID))
-		if err != nil {
-			slog.Debug("timeline: failed to fetch episode",
-				"id", textsafe.SanitizeSingleLine(entry.ItemID), "error", err)
-			continue
-		}
-		if episode.Type != plex.TypeEpisode {
-			continue
-		}
-		if n.leftOut(ctx, episode) {
-			continue
-		}
-
-		action := notify.TimelineAction(entry)
-
-		slog.Info("library scan event detected",
-			"episode", episode.ShortName(),
-			"action", action)
-
-		n.announced.Mark(entry.ItemID)
-
-		if err := n.syncer.SeedEpisode(ctx, episode, action); err != nil {
-			slog.Debug("timeline: stopped before every user was seeded", "episode", episode.ShortName(), "error", err)
-			n.announced.Forget(entry.ItemID)
+		if notify.IsRelevantTimelineEntry(&entries[i]) && !n.seedAnnounced(ctx, &entries[i]) {
+			n.retries.add(ctx, &entries[i], n.seedAnnounced)
 		}
 	}
+}
+
+// seedAnnounced seeds the episode that entry announces, unless it was seeded
+// lately or is left out. It reports false when it could not tell or not finish,
+// and entry is to be asked for again.
+func (n *notifyAdapter) seedAnnounced(ctx context.Context, entry *notify.TimelineEntry) bool {
+	// Marked only below, once the entry is a real episode that is not
+	// ignored, so no other entry holds back a later event for the item.
+	if n.announced.Seen(entry.ItemID) {
+		return true
+	}
+
+	episode, err := n.client.Episode(ctx, plex.RatingKey(entry.ItemID))
+	if err != nil {
+		slog.Debug("timeline: failed to fetch episode",
+			"id", textsafe.SanitizeSingleLine(entry.ItemID), "error", err)
+		// An answer without the item is no reason to ask again.
+		return plexapi.IsUnknownAnswer(err)
+	}
+	if episode.Type != plex.TypeEpisode {
+		return true
+	}
+	if n.ignore != nil {
+		skip, err := n.ignore.ShouldSkipEpisode(ctx, episode)
+		if err != nil {
+			slog.Debug("timeline: episode left alone for now", "episode", episode.ShortName(), "error", err)
+			return false
+		}
+		if skip {
+			return true
+		}
+	}
+
+	action := notify.TimelineAction(entry)
+
+	slog.Info("library scan event detected",
+		"episode", episode.ShortName(),
+		"action", action)
+
+	n.announced.Mark(entry.ItemID)
+
+	if err := n.syncer.SeedEpisode(ctx, episode, action); err != nil {
+		slog.Debug("timeline: stopped before every user was seeded", "episode", episode.ShortName(), "error", err)
+		n.announced.Forget(entry.ItemID)
+		return false
+	}
+	return true
 }
