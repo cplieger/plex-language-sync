@@ -76,6 +76,7 @@ type Store struct {
 	set     *sqlitestore.Set
 	db      *sqlitestore.DB
 	backups *backup.Backups
+	began   began
 	hour    int
 	// failed hears of every read and save that failed for another reason than the
 	// end of its context.
@@ -188,14 +189,9 @@ func Fix(err error) string {
 }
 
 // Nights makes a backup every night until ctx ends. A failed one is logged and
-// tried again an hour later.
+// tried again after a quarter of an hour. The hour is that of the container's clock.
 func (s *Store) Nights(ctx context.Context) {
-	s.backups.Nights(ctx, func() int { return s.hour })
-}
-
-// BackupLate reports whether a nightly backup is two hours late.
-func (s *Store) BackupLate() bool {
-	return slices.Contains(s.backups.State(time.Now()).Conditions, backup.CondLate)
+	s.backups.Nights(ctx, func() (int, *time.Location) { return s.hour, nil })
 }
 
 // Stopped is closed when nobody knows whether a save reached the disk. Nothing

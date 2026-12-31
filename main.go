@@ -165,7 +165,7 @@ func run() int {
 	removeOldTokens(dataDir)
 
 	live.ready()
-	metrics.BackupLate(st.BackupLate)
+	metrics.Conditions(store.Codes, st.Conditions)
 	wg.Go(func() { st.Nights(ctx) })
 
 	// Establish the initial Plex connection and resolve the admin user. A

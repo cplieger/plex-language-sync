@@ -11,7 +11,7 @@ require (
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.93
 	github.com/cplieger/go/measure/v3 v3.0.0-dev.8
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.37
-	github.com/cplieger/go/sqlitestore v1.0.0-dev.24
+	github.com/cplieger/go/sqlitestore v1.0.0-dev.33
 	github.com/cplieger/langtag/v3 v3.3.0-dev.16
 	github.com/cplieger/plexapi/v4 v4.0.0-dev.69
 	golang.org/x/sync v0.25.0

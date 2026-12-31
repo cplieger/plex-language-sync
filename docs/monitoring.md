@@ -6,8 +6,8 @@ This page describes the metrics, log lines, alert rules and Grafana dashboard of
 
 | You run | You get | You set up |
 | --- | --- | --- |
-| Prometheus, Mimir or VictoriaMetrics, with Alertmanager | The six metric alerts, `up` and the [dashboard](#dashboard) | `METRICS_LISTEN_ADDR`, a scrape job named `plex-language-sync`, and [`alerts/promql.yaml`](../alerts/promql.yaml) on your ruler |
-| Loki and Alertmanager, no metric store | The five log alerts | [`alerts/logql.yaml`](../alerts/logql.yaml) on Loki's ruler, with `LOG_LEVEL` at `info` |
+| Prometheus, Mimir or VictoriaMetrics, with Alertmanager | The eight metric alerts, `up` and the [dashboard](#dashboard) | `METRICS_LISTEN_ADDR`, a scrape job named `plex-language-sync`, and [`alerts/promql.yaml`](../alerts/promql.yaml) on your ruler |
+| Loki and Alertmanager, no metric store | The seven log alerts | [`alerts/logql.yaml`](../alerts/logql.yaml) on Loki's ruler, with `LOG_LEVEL` at `info` |
 | Grafana-managed alerting only | The same rules, imported into Grafana | A Prometheus or Loki data source, and the rules |
 | Docker or Unraid only | Docker health, which notifies nobody on its own | An uptime prober on `/healthz`, or something that watches Docker health |
 
@@ -31,11 +31,28 @@ No label carries a user name, a show or a token, because every label takes its v
 | `plex_language_sync_play_events_total` | counter | `outcome`: `attributed`, `skipped` | Play events handled, attributed to a user or skipped because no user could be found |
 | `plex_language_sync_track_updates_total` | counter | `kind`: `audio`, `subtitle`. `result`: `set`, `failed` | Track selections written to Plex, one per request |
 | `plex_language_sync_cache_save_failures_total` | counter | none | Failed saves and reads of what the app learned in `/data` |
-| `plex_language_sync_backup_late` | gauge | none | 1 while a nightly backup of `/data` is two hours late, else 0 |
+| `plex_language_sync_condition` | gauge | `code`, `id` | 1 while something is wrong with the store in `/data` or its backups, else 0. [Conditions](#conditions) lists the codes. `id` is empty |
 | `plex_language_sync_shared_users` | gauge | none | Shared Plex users the app follows, besides the admin |
 | `plex_language_sync_token_refresh_last_success_timestamp_seconds` | gauge | none | Unix time plex.tv last returned the shared users' tokens. 0 before the first success since the start |
 | `plex_language_sync_token_refresh_deadline_timestamp_seconds` | gauge | none | Unix time by which the next successful token refresh is due: the last success, or else the start, plus two 12-hour refresh intervals. Only a success moves it. 0 until the first refresh starts |
 | `plex_language_sync_build_info` | gauge | `version` | Always 1. `version` is the release the container runs |
+
+### Conditions
+
+`plex_language_sync_condition` has one series for each code, 0 until something is wrong.
+
+| `code` | 1 means |
+| --- | --- |
+| `store_damaged` | The nightly check found damage in the file. It stays until a later check finds none |
+| `store_disk_low` | The disk of `/data` has less than 256 MB left, or less than the file is large |
+| `store_limit_near`, `store_limit_reached` | The file is over four fifths of its limit, or has reached it |
+| `store_saves_failing` | The disk has refused every save for two minutes |
+| `store_log_long` | The log beside the file is over 64 MB, because the disk is slow |
+| `store_end_unknown` | Nobody knows whether a save reached the disk. The app ends and starts again |
+| `backup_late` | A nightly backup is two hours late |
+| `backup_failed` | The last try of a backup failed |
+| `backup_folder_gone` | The folder mounted at `/backups` was not there at the last try |
+| `backup_old_stay` | A backup that is too old could not be removed |
 
 The page also carries the Go runtime and process families (`go_*`, `process_*`) under the names Go's official Prometheus client uses, so stock Go dashboards work. Name the scrape job `plex-language-sync`, because `PlexLanguageSyncDown` selects on it. The bundled [dashboard](#dashboard) shows the `plex_language_sync_*` series in Grafana.
 
@@ -57,9 +74,9 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 - When the labels of a show cannot be read, a play logs `play event: stopped before the choice was applied` at WARN, and the show is left alone until they can. A deep scan that meets such a show ends with `complete=false`, and the next one goes over the same time again.
 - `LOG_LEVEL=debug` adds the reason each event was skipped and the detail of each track match.
 
-ERROR lines are kept for failures that need you. Two kinds stop the start: a bad setting, and a store in `/data` that cannot be opened, logged as `store.open.refused` with the reason and the fix. Four come while the app runs: a WebSocket connection that keeps failing to reconnect, a save or a read of `/data` that failed, logged as `cache save failed` or `cache read failed` at most once a minute, a nightly backup that failed, logged as `backup.failed` and tried again every hour, and a disk that did not confirm a save, after which the app starts again.
+ERROR lines are kept for failures that need you. Two kinds stop the start: a bad setting, and a store in `/data` that cannot be opened, logged as `store.open.refused` with the reason and the fix. Four come while the app runs: a WebSocket connection that keeps failing to reconnect, a save or a read of `/data` that failed, logged as `cache save failed` or `cache read failed` at most once a minute, a nightly backup that failed, logged as `backup.failed` and tried again every 15 minutes, and a disk that did not confirm a save, after which the app starts again.
 
-The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `cache read failed`, `backup.failed`, `backup.made` and the `level=ERROR` lines. The deep scan, token refresh and backup lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
+The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `cache read failed`, `backup.failed`, `backup.made`, `sqlitestore.damage.found` and the `level=ERROR` lines. The deep scan, token refresh and backup lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
 
 ## Alerting
 
@@ -76,6 +93,8 @@ Load [`alerts/promql.yaml`](../alerts/promql.yaml) into your Prometheus-compatib
 | `PlexLanguageSyncTokenRefreshStalled` | both | plex.tv has not returned the shared users' tokens in 24 hours | warning |
 | `PlexLanguageSyncCacheSaveFailed` | both | a save to `/data` or a read from it failed in the last hour | warning |
 | `PlexLanguageSyncBackupLate` | both | last night's backup is 3 hours late, or in `logql.yaml` it failed 3 times in 3 hours or none was made for 51 hours | warning |
+| `PlexLanguageSyncStoreDamaged` | both | the nightly check found damage in the file in `/data` | warning |
+| `PlexLanguageSyncStoreNoRoom` | `promql.yaml` | the disk of `/data` has been short of room, or the file near its limit, for 15 minutes | warning |
 | `PlexLanguageSyncErrorLog` | `logql.yaml` | 3 or more ERROR lines in 15 minutes, such as a token Plex rejects or a WebSocket that will not reconnect | warning |
 
 Each rule's description in its file says what to check first when it fires. Notes on each rule:
@@ -93,6 +112,8 @@ Each rule's description in its file says what to check first when it fires. Note
 - `PlexLanguageSyncErrorLog` counts ERROR lines. A fatal setting is a bad `PLEX_TOKEN`, a `PLEX_URL` that is no plain address or points at another server, a TLS failure on an `https://` `PLEX_URL`, an unusable `METRICS_LISTEN_ADDR`, a malformed `HTTP_PROXY` or `HTTPS_PROXY`, or a store in `/data` that does not open. A Plex server error that repeats, such as 501, is fatal too. The app logs it and exits, so the container restarts in a loop. An unreachable Plex at start is retried at WARN. In `alerts/logql.yaml` this rule is what reports a container that is up and failing, and in `alerts/promql.yaml` `PlexLanguageSyncWebSocketDown` does.
 - `PlexLanguageSyncCacheSaveFailed` fires for an hour after a save to `/data` or a read from it fails. `alerts/promql.yaml` counts the failures, and `alerts/logql.yaml` reads their `cache save failed` and `cache read failed` lines. Three of these lines within 15 minutes also fire `PlexLanguageSyncErrorLog`.
 - `PlexLanguageSyncBackupLate` in `alerts/promql.yaml` ends with the next good backup. The log rule counts `backup.failed` lines, so it can go on for up to 3 hours longer. It also waits for a `backup.made` line in 50 hours, two nights and a little more, so it fires too for a container that does not run or a log pipeline that stopped shipping this stream. With `BACKUP_HOUR=off`, take this rule out of `alerts/logql.yaml`. The one in `alerts/promql.yaml` stays silent then.
+- `PlexLanguageSyncStoreDamaged` ends when a nightly check finds no damage. [Take a backup back](configuration.md#backups) with `--without-today=plex-language-sync`, because today's state cannot be kept from a damaged file. The log rule reads `sqlitestore.damage.found`, which each nightly check writes while the damage is there, so it goes on for up to 26 hours after a restore.
+- `PlexLanguageSyncStoreNoRoom` is only in `alerts/promql.yaml`. A disk without room takes no backup, so in `alerts/logql.yaml` `PlexLanguageSyncBackupLate` reports it.
 - `PlexLanguageSyncResolutionStalled` follows the app's own stall. The app finds the viewer by matching each playback notification with the server's active sessions. It skips an event it cannot attribute rather than save a language choice under the wrong user. With `cause=sessions_unreadable`, the session list could not be read for 20 events in a row. With `cause=all_clients_absent`, the list was read every time but 5 different client and item pairs were missing from it, and the log's `absent_pairs` field carries that count.
 - Repetition alone never fires `PlexLanguageSyncResolutionStalled`, and a paused client never counts toward it. Three normal cases look like a missing session. Plex announces playback a few seconds before the session can be read. An idle web client keeps announcing a finished item while its tab stays open. A client whose session Plex removed keeps announcing it as paused. Individual skips log at DEBUG.
 - The metric rule holds until playback is attributed again. The log rule holds for 6 hours after the stall line and does not follow recovery, so check for a later `play event: user resolution recovered` line.

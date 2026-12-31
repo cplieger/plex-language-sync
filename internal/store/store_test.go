@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/core/slogx/capture"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
 	"github.com/cplieger/go/sqlitestore/storecmd"
@@ -306,6 +308,28 @@ func TestTheNightlyBackupHasItsHourAndNumber(t *testing.T) {
 	})
 }
 
+func isLate(t *testing.T, s *Store) bool {
+	t.Helper()
+	now, _, err := s.Conditions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(now, func(c health.Condition) bool { return c.Code == backup.CondLate })
+}
+
+// A code the library adds needs its line in Codes, and a page and a rule.
+func TestCodesAreAllThatTheLibraryHas(t *testing.T) {
+	if err := Codes.Validate(); err != nil {
+		t.Error(err)
+	}
+	got, want := Codes.Names(), append(sqlitestore.Conditions(), backup.Conditions()...)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("Codes has %v, the library %v", got, want)
+	}
+}
+
 func TestNoNightlyBackupIsLateWhenOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		folder := t.TempDir()
@@ -317,7 +341,7 @@ func TestNoNightlyBackupIsLateWhenOff(t *testing.T) {
 		done := make(chan struct{})
 		go func() { defer close(done); s.Nights(ctx) }()
 		time.Sleep(72 * time.Hour)
-		late := s.BackupLate()
+		late := isLate(t, s)
 		stop()
 		<-done
 		shut(t, s)
@@ -338,18 +362,23 @@ func TestALateBackupIsTold(t *testing.T) {
 		done := make(chan struct{})
 		go func() { defer close(done); s.Nights(ctx) }()
 		time.Sleep(time.Hour)
-		if s.BackupLate() {
+		if isLate(t, s) {
 			t.Error("late an hour after the start")
 		}
 		time.Sleep(3 * time.Hour)
-		if !s.BackupLate() {
+		if !isLate(t, s) {
 			t.Error("a backup that fails for four hours is not late")
+		}
+		first, _, _ := s.Conditions(t.Context())
+		time.Sleep(time.Minute)
+		if again, _, _ := s.Conditions(t.Context()); !reflect.DeepEqual(first, again) {
+			t.Errorf("a minute later the conditions are %v, want still %v with the time they began", again, first)
 		}
 		if err := os.Remove(filepath.Join(folder, backupFolder)); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(90 * time.Minute)
-		if s.BackupLate() {
+		if isLate(t, s) {
 			t.Error("still late after a good backup")
 		}
 		stop()

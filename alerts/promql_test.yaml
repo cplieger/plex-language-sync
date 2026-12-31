@@ -240,7 +240,7 @@ tests:
   # A backup that is late for over an hour fires, and one that came resolves it.
   - interval: 5m
     input_series:
-      - series: plex_language_sync_backup_late{job="plex-language-sync",instance="a"}
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="backup_late",id=""}
         values: 0x3 1x20 0x10
     alert_rule_test:
       - eval_time: 1h
@@ -253,11 +253,82 @@ tests:
               severity: warning
               job: plex-language-sync
               instance: a
+              code: backup_late
             exp_annotations:
               summary: "plex-language-sync has no backup of last night"
               description: "A nightly backup of what the app learned is two hours late. Read the `backup.failed` line. The disk of /data may be full, or the container user may not write to the folder.\n"
       - eval_time: 2h20m
         alertname: PlexLanguageSyncBackupLate
+        exp_alerts: []
+
+  # Damage fires at once and ends with a check that finds nothing.
+  - interval: 5m
+    input_series:
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_damaged",id=""}
+        values: 0x3 1x6 0x10
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PlexLanguageSyncStoreDamaged
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PlexLanguageSyncStoreDamaged
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+              code: store_damaged
+            exp_annotations:
+              summary: "plex-language-sync's file in /data is damaged"
+              description: "The nightly check found damage in the file with what the app learned. Bring back a backup with `store restore`, and look at the disk. The damaged file makes no new backup.\n"
+      - eval_time: 1h
+        alertname: PlexLanguageSyncStoreDamaged
+        exp_alerts: []
+
+  # A disk that stays short of room for 15 minutes fires, and a long log does not.
+  - interval: 5m
+    input_series:
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_disk_low",id=""}
+        values: 0x3 1x8 0x10
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_limit_near",id=""}
+        values: 0x3 1x8 0x10
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_limit_reached",id=""}
+        values: 0x3 1x8 0x10
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_log_long",id=""}
+        values: 1x30
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PlexLanguageSyncStoreNoRoom
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PlexLanguageSyncStoreNoRoom
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+              code: store_disk_low
+            exp_annotations:
+              summary: "plex-language-sync is running out of room in /data"
+              description: "The disk of /data has less than 256 MB left, or the file is near its limit. The next backup, update or choice may not fit. Make room on the disk.\n"
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+              code: store_limit_near
+            exp_annotations:
+              summary: "plex-language-sync is running out of room in /data"
+              description: "The disk of /data has less than 256 MB left, or the file is near its limit. The next backup, update or choice may not fit. Make room on the disk.\n"
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+              code: store_limit_reached
+            exp_annotations:
+              summary: "plex-language-sync is running out of room in /data"
+              description: "The disk of /data has less than 256 MB left, or the file is near its limit. The next backup, update or choice may not fit. Make room on the disk.\n"
+      - eval_time: 1h10m
+        alertname: PlexLanguageSyncStoreNoRoom
         exp_alerts: []
 
   # One failed save fires the save alert for an hour.
