@@ -912,8 +912,7 @@ func (n *notifyAdapter) seedAnnounced(ctx context.Context, entry *notify.Timelin
 	if err != nil {
 		slog.Debug("timeline: failed to fetch episode",
 			"id", textsafe.SanitizeSingleLine(entry.ItemID), "error", err)
-		// An answer without the item is no reason to ask again.
-		return plexapi.IsUnknownAnswer(err)
+		return false
 	}
 	if episode.Type != plex.TypeEpisode {
 		return true
