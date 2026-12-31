@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/coder/websocket v1.8.17
-	github.com/cplieger/go/apptest v1.0.0-dev.31
+	github.com/cplieger/go/apptest v1.0.0-dev.32
 	github.com/cplieger/go/core v1.0.0-dev.12
 	github.com/cplieger/go/health/v2 v2.1.0-dev.21
 	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.53
