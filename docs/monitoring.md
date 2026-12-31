@@ -23,7 +23,7 @@ No label carries a user name, a show or a token, because every label takes its v
 | --- | --- | --- | --- |
 | `plex_language_sync_websocket_connected` | gauge | none | 1 while the Plex notification stream is connected, else 0 |
 | `plex_language_sync_websocket_reconnects_total` | counter | none | Reconnect attempts after the stream dropped or failed to connect |
-| `plex_language_sync_deep_scan_last_success_timestamp_seconds` | gauge | none | Unix time the last complete deep scan finished, kept across restarts. 0 when none was ever recorded or the scan is off |
+| `plex_language_sync_deep_scan_last_success_timestamp_seconds` | gauge | none | Unix time the last complete deep scan finished, kept across restarts. 0 when none is known. With the scan off, only the command `scan` sets it, until the next restart |
 | `plex_language_sync_deep_scan_interval_seconds` | gauge | none | `DEEP_SCAN_INTERVAL` in seconds, 0 when the scan is off |
 | `plex_language_sync_deep_scan_deadline_timestamp_seconds` | gauge | none | Unix time by which the next complete deep scan is due: the last complete one, kept across restarts, or else the start, plus two intervals and 2 hours. Only a complete scan moves it. 0 when the scan is off |
 | `plex_language_sync_deep_scan_runs_total` | counter | `result`: `complete`, `incomplete` | Deep scans finished. An incomplete one stopped before it covered its window |
@@ -86,7 +86,7 @@ At the default `LOG_LEVEL`, the log names the user, the show and the episode the
 
 With `debug` there is a line for every episode somebody plays. A play the app cannot match to a user has the device's ID there, and so has the warning the app writes when that goes on. With `warn`, only faults name somebody. The app writes only to the container log and keeps no log file of its own, so your Docker log settings and your log collector decide how long these lines stay and who can read them.
 
-[`/data`](configuration.md#what-is-kept-in-data) keeps each user's choices with the show and the time, their language preferences, and for each episode the app set, when it did so and whose choice it followed. Users stand there by the number Plex gives them, without a name. What the app knows of a user stays when you stop sharing with them. A choice that has changed since can stay in the backups until those are replaced.
+[`/data`](configuration.md#what-is-kept-in-data) keeps each user's choices with the show and the time, their language preferences, and for each episode the app set, when it did so and whose choice it followed. Users stand there by the number Plex gives them. The [list of changes](how-it-works.md#looking-up-what-the-app-changed) names them, with the show and the episode, for 90 days. What the app knows of a user stays when you stop sharing with them. What is gone or replaced stays in the backups until the last one that holds it is replaced.
 
 ## Alerting
 

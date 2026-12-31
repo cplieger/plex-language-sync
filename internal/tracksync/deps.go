@@ -54,7 +54,8 @@ type memory interface {
 	SaveChoice(ctx context.Context, c *store.Choice, profile *streams.LanguageChoice) (learned bool, err error)
 	SubtitleFor(ctx context.Context, userID, audioLang string) (string, bool, error)
 	Applied(ctx context.Context, userID, episode string) (streams.Applied, bool, error)
-	SaveApplied(ctx context.Context, userID, episode string, a *streams.Applied) error
+	// change is nil when the app set nothing.
+	SaveApplied(ctx context.Context, userID, episode string, a *streams.Applied, change *store.Change) error
 }
 
 // userLookup enumerates the users to fan out to and names them for logs.

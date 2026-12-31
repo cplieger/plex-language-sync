@@ -184,18 +184,28 @@ func (s *Scheduler) Run(ctx context.Context) {
 	// the retry.
 	scheduler.RunLoop(ctx, func(ctx context.Context) {
 		slog.Info("scheduled deep analysis starting")
+		s.live.Beat()
 		s.deepAnalysis(ctx)
+		s.live.Beat()
 	}, scheduler.LoopOptions{
 		Cadence: scheduler.Scheduled(s.cfg.Interval),
 		Last:    s.stamp.LastRun(scheduler.CountFailed),
 	})
 }
 
+// Now runs a deep scan at once, also when the daily one is off, and reports
+// whether it was complete. One that runs already is waited for instead. It does not
+// beat Liveness, which says that the daily one still turns.
+func (s *Scheduler) Now(ctx context.Context) (complete bool) {
+	slog.Info("deep analysis asked for by the command scan")
+	return s.deepAnalysis(ctx)
+}
+
 // deepAnalysis runs the recent-history replay + recently-added sweep,
 // deduplicating concurrent invocations via singleflight so the ticks of
 // concurrent Run calls collapse to a single run. Callers that lose the race
 // receive no error and observe a WARN log from this method — they do NOT re-run.
-func (s *Scheduler) deepAnalysis(ctx context.Context) {
+func (s *Scheduler) deepAnalysis(ctx context.Context) (complete bool) {
 	// singleflight.Do returns shared=true to EVERY caller that received
 	// this result once a duplicate joined — including the goroutine
 	// that actually executed the callback (Do returns c.dups>0 to the
@@ -205,22 +215,21 @@ func (s *Scheduler) deepAnalysis(ctx context.Context) {
 	// flag set inside the callback: only the winner runs the callback,
 	// so `executed` stays false on every loser.
 	executed := false
-	_, _, shared := s.dedup.Do("deep_analysis", func() (any, error) {
+	result, _, shared := s.dedup.Do("deep_analysis", func() (any, error) {
 		executed = true
-		s.deepAnalysisCore(ctx)
-		return nil, nil
+		return s.deepAnalysisCore(ctx), nil
 	})
 	if shared && !executed {
 		slog.Warn("scheduler: deep analysis already in progress, skipping")
 	}
+	complete, _ = result.(bool)
+	return complete
 }
 
 // deepAnalysisCore is the actual body of a deep-analysis tick. It
 // runs exactly once per singleflight key; overlapping callers share
 // its completion via dedup.Do.
-func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
-	s.live.Beat()
-	complete := false
+func (s *Scheduler) deepAnalysisCore(ctx context.Context) (complete bool) {
 	s.broken.Store(false)
 	defer func() {
 		// Record the run ONLY when this pass fully covered its look-back
@@ -236,7 +245,6 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 				slog.Warn("last-run stamp write failed", "error", err)
 			}
 		}
-		s.live.Beat()
 	}()
 
 	// Look back to the previous completed run so no window is missed when
@@ -268,6 +276,7 @@ func (s *Scheduler) deepAnalysisCore(ctx context.Context) {
 		"since", time.Unix(sinceUnix, 0).UTC().Format(time.RFC3339),
 		"complete", complete,
 		"unknown_users", unknownUsers)
+	return complete
 }
 
 // itemFaults is one pass's per-item read-failure accounting on one path: the

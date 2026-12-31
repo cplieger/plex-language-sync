@@ -23,13 +23,16 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     sh scripts/collect-licenses.sh --name plex-language-sync .
 # A named volume and a tmpfs take the mode of the folder they cover, so it is open to
 # whatever user the container runs as. The store's own folder in it is closed.
-RUN mkdir -p /out/data
+# The commands reach the app through a socket in /run/plex-language-sync, closed to
+# everybody but the user of the image. Another user mounts a tmpfs there.
+RUN mkdir -p /out/data /out/run/plex-language-sync
 
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 COPY --chmod=755 --from=builder /plex-language-sync /plex-language-sync
 COPY --from=builder /out/usr/share/licenses /usr/share/licenses
 COPY --chmod=1777 --from=builder /out/data /data
+COPY --chmod=0700 --chown=65532:65532 --from=builder /out/run/plex-language-sync /run/plex-language-sync
 USER nonroot:nonroot
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=15s \
     CMD ["/plex-language-sync", "health"]

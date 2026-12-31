@@ -67,4 +67,22 @@ for user in 65532 1000; do
   starts "a tmpfs as $user" --user "$user:$user" --tmpfs /data
 done
 
+# answers WHAT DOCKER_ARG... -- the command "changes" reaches the app through its socket.
+answers() {
+  local what=$1 out
+  shift
+  run --tmpfs /data "$@"
+  for _ in $(seq 1 20); do
+    out=$(docker exec "$ID" /plex-language-sync changes 2>&1) && break
+    sleep 0.5
+  done
+  [ "$out" = 'The app has changed nothing in the last 7 days.' ] || fail "changes answers with $what: $out"
+  docker rm -f -v "$ID" >/dev/null
+  printf 'answered: %s\n' "$what"
+}
+
+answers "the image's own user"
+answers 'the user and the tmpfs of the example' --user 1000:1000 --read-only \
+  --tmpfs /run/plex-language-sync:size=1m,mode=0700,uid=1000,gid=1000
+
 printf 'plex-language-sync image test: ok\n'

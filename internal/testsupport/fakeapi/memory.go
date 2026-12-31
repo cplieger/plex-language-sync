@@ -98,7 +98,7 @@ func (m *Memory) SubtitleLangForAudio(user, audio string) (string, bool) {
 // RecordApplied keeps a as what the app left on an episode.
 func (m *Memory) RecordApplied(user, episode string, a streams.Applied) {
 	m.t.Helper()
-	if err := m.SaveApplied(context.Background(), user, episode, &a); err != nil {
+	if err := m.SaveApplied(context.Background(), user, episode, &a, nil); err != nil {
 		m.t.Fatalf("SaveApplied: %v", err)
 	}
 }

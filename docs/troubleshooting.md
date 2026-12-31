@@ -21,6 +21,8 @@ A fault that only you can repair stops the app at start, so the restart policy s
 - `cache save failed`. A choice could not be saved, for example on a full disk. The `error` field says why. The app goes on, and saves the next choice when it can.
 - `cache read failed`. The app cannot read what it learned, so it follows no choice until it can. The `error` field says why. Check the disk that holds `/data`, then stop the container and run `docker compose run --rm plex-language-sync store check`.
 - `backup.failed`. The nightly backup could not be made, for example on a full disk. The `error` field says why. The app goes on and tries again every 15 minutes.
+- A show has other tracks than somebody expects. `docker exec plex-language-sync /plex-language-sync changes` lists what the app changed, for whom and why, as [Looking up what the app changed](how-it-works.md#looking-up-what-the-app-changed) shows.
+- `admin.socket.unusable`. The commands `changes` and `scan` do not work, and the app itself goes on. Usually the container runs as another user than the image's own and has no folder for the socket. Add the `tmpfs:` lines of the example in the [README](../README.md#quick-start), then run `docker compose up -d`.
 - A show did not follow your choice. [How plex-language-sync works](how-it-works.md) says which episodes a choice covers. `LOG_LEVEL=debug` logs why each event was skipped.
 
 ## A scrape or a health probe is refused

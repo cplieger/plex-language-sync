@@ -30,6 +30,7 @@ The app reads its settings once at start, so recreate the container after a chan
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. `debug` shows why each event was skipped | `info` |
 | `METRICS_LISTEN_ADDR` | Address for Prometheus metrics at `/metrics`, a health check at `/healthz` and a readiness check at `/readyz`, such as `:9471`. Unset opens no port | _(unset)_ |
 | `ALLOWED_HOSTS` | Comma-separated host names your scraper and health prober use in the URL, such as `plex-language-sync`. An IP address and `localhost` need no entry | _(unset)_ |
+| `ADMIN_SOCKET` | Where the socket lies that the commands [`changes`](how-it-works.md#looking-up-what-the-app-changed) and [`scan`](how-it-works.md#the-daily-deep-scan) use to ask the running app. Its folder has to belong to the container user, with nobody else in it | `/run/plex-language-sync/admin.sock` |
 
 The port for metrics answers a request that calls it by an IP address or `localhost`. A name in the URL, such as `plex-language-sync` in `http://plex-language-sync:9471/metrics`, has to be listed in `ALLOWED_HOSTS`, and any other name gets `403`. This keeps a web page in your browser from reading the port through a name of its own. It is no login, so keep the port on your own network. A port after a name needs no entry of its own.
 
@@ -115,7 +116,7 @@ The app reads these once at start. A proxy needs a scheme, `http://` or `https:/
 
 | Name | Holds |
 | --- | --- |
-| `sqlite-live/` | The SQLite file `plex-language-sync.db`: each user's choice for a show or season, their language habits, and the tracks the app last set on each episode |
+| `sqlite-live/` | The SQLite file `plex-language-sync.db`: each user's choice for a show or season, their language habits, the tracks the app last set on each episode, and what it changed in the last 90 days |
 | `backups/` | The newest nightly backups of that file, unless you mount a folder at `/backups` |
 | `.plex-language-sync-last-run` | When the last deep scan finished, so a restart keeps the daily schedule |
 

@@ -19,7 +19,13 @@ type Learned struct {
 	mu sync.Mutex
 	// unsaved holds what the app left on episodes and could not save, as on a
 	// full disk, or the next play would read it as the user's pick.
-	unsaved map[mark]streams.Applied
+	unsaved map[mark]left
+}
+
+// left is the last state of an episode, and every change that led there.
+type left struct {
+	changes []*Change
+	applied streams.Applied
 }
 
 type mark struct{ user, episode string }
@@ -27,7 +33,7 @@ type mark struct{ user, episode string }
 // Server returns what was learned on the server Plex names machine, nothing yet
 // for one the store does not know.
 func (s *Store) Server(ctx context.Context, machine string) (*Learned, error) {
-	l := &Learned{store: s, unsaved: map[mark]streams.Applied{}}
+	l := &Learned{store: s, unsaved: map[mark]left{}}
 	err := s.save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
 		const add = "insert into servers(machine) values(?) on conflict(machine) do nothing"
 		if _, err := tx.ExecContext(ctx, add, machine); err != nil {
@@ -139,8 +145,8 @@ func (l *Learned) SubtitleFor(ctx context.Context, user, audio string) (subtitle
 func (l *Learned) Applied(ctx context.Context, user, episode string) (a streams.Applied, known bool, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if a, known = l.unsaved[mark{user, episode}]; known {
-		return a, true, nil
+	if last, waits := l.unsaved[mark{user, episode}]; waits {
+		return last.applied, true, nil
 	}
 	err = l.store.read(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
 		a, known, err = sqlitestore.One(ctx, tx, scanApplied,
@@ -157,16 +163,25 @@ func scanApplied(rows *sql.Rows) (a streams.Applied, err error) {
 	return a, err
 }
 
-// SaveApplied keeps what the app left on an episode for user, and what earlier
-// saves could not keep.
-func (l *Learned) SaveApplied(ctx context.Context, user, episode string, a *streams.Applied) error {
+// SaveApplied keeps what the app left on an episode for user, with the change that
+// led there, nil for none, and what earlier saves could not keep.
+func (l *Learned) SaveApplied(ctx context.Context, user, episode string, a *streams.Applied, change *Change) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.unsaved[mark{user, episode}] = *a
+	last := left{applied: *a, changes: l.unsaved[mark{user, episode}].changes}
+	if change != nil {
+		last.changes = append(last.changes, change)
+	}
+	l.unsaved[mark{user, episode}] = last
 	err := l.store.save(ctx, func(ctx context.Context, tx *sqlitestore.Tx) error {
-		for m, a := range l.unsaved {
-			if err := saveApplied(ctx, tx, l.server, m, &a); err != nil {
+		for m, last := range l.unsaved {
+			if err := saveApplied(ctx, tx, l.server, m, &last.applied); err != nil {
 				return err
+			}
+			for _, c := range last.changes {
+				if err := saveChange(ctx, tx, l.server, c); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

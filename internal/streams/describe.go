@@ -40,6 +40,19 @@ func Desc(s *Stream) string {
 	return fmt.Sprintf("stream-%d", s.ID)
 }
 
+// DescOf is Desc of the stream with id among list, none for id 0.
+func DescOf(list []*Stream, id int) string {
+	for _, s := range list {
+		if ID(s) == id {
+			return Desc(s)
+		}
+	}
+	if id == 0 {
+		return none
+	}
+	return fmt.Sprintf("stream-%d", id)
+}
+
 // ID returns s.ID, or 0 when s is nil: the id an Applied record stores for
 // an absent selection.
 func ID(s *Stream) int {

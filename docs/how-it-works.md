@@ -48,6 +48,21 @@ The scan never infers a choice from what Plex reports later. A later read cannot
 
 The scan keeps its schedule across restarts, and a restart runs it straight away only when the last one finished more than one interval ago. `DEEP_SCAN_INTERVAL=off`, `disabled` or a zero duration such as `0` turns it off, and the app then works from live events only.
 
+To scan at once, run `docker exec plex-language-sync /plex-language-sync scan`. It waits until the scan is done. The exit code is 0 when the scan went over its whole time, and 1 when it did not. The log then says why, and it names an episode that a finished scan could not read. It works with `DEEP_SCAN_INTERVAL=off` too.
+
+## Looking up what the app changed
+
+When somebody asks why their tracks are different, run `docker exec plex-language-sync /plex-language-sync changes`. It lists every change of the last 7 days:
+
+```text
+2026-12-31 20:15 CET  Ann  'Lost' S03E04 and 9 more  audio: from English to Japanese  subtitles: from none to English  because they picked it
+2026-12-31 21:02 CET  Bob  'Lost' S03E14  subtitles: from none to French  because of their language preferences
+```
+
+A line says when, for whom and on which episode, what was set before and after, and why. The reason is a choice of the user's own, their language preferences, or how another user watches the show. Changes that a single choice made to several episodes share a line.
+
+`changes --days 30` looks back further. The app keeps the list for 90 days, on every Plex server it was used with.
+
 ## Several users
 
 plex-language-sync reads the admin's account with `PLEX_TOKEN`, and fetches a token for each user the server is shared with from plex.tv. It refreshes that list while running, so a user you add or remove is picked up. Each user keeps their own choices, and each change is written with that user's own token, because Plex records a track choice per user. When it has no working token for a user, it skips the change rather than writing it under the admin.

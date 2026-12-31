@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -93,7 +94,7 @@ func TestWhatWasLearnedIsThereAfterARestart(t *testing.T) {
 		Basis: streams.Basis{From: "2", Version: 1700000000, Source: streams.SourceHousehold},
 		At:    1700000100, PartID: 5001, AudioID: 9001, SubtitleUnknown: true,
 	}
-	if err := l.SaveApplied(t.Context(), "1", "2001", &left); err != nil {
+	if err := l.SaveApplied(t.Context(), "1", "2001", &left, nil); err != nil {
 		t.Fatal(err)
 	}
 	shut(t, s)
@@ -208,7 +209,7 @@ func TestABackupComesBackByTheCommand(t *testing.T) {
 			choice := pick("show", 1, "ann", "jpn", 100)
 			save(t, l, choice, &streams.LanguageChoice{Audio: "jpn", Subtitle: "eng"})
 			left := streams.Applied{Basis: streams.Basis{Source: 1, Version: 2, From: "ann"}, PartID: 7, AudioID: 8, SubtitleID: 9, At: 100}
-			if err := l.SaveApplied(t.Context(), "ann", "2002", &left); err != nil {
+			if err := l.SaveApplied(t.Context(), "ann", "2002", &left, nil); err != nil {
 				t.Fatal(err)
 			}
 			made, err := s.backups.Run(t.Context(), backup.Nightly, "")
@@ -435,14 +436,14 @@ func TestWhatCouldNotBeSavedIsKnownAndSavedLater(t *testing.T) {
 	l := server(t, s, "plex")
 	first, second := streams.Applied{PartID: 1, AudioID: 2, At: 100}, streams.Applied{PartID: 3, AudioID: 4, At: 200}
 	stop := storetest.RefuseSaves(t, s.db, errors.New("the disk is full"))
-	if err := l.SaveApplied(t.Context(), "ann", "2001", &first); err == nil {
+	if err := l.SaveApplied(t.Context(), "ann", "2001", &first, nil); err == nil {
 		t.Fatal("the save did not fail")
 	}
 	if got, known, err := l.Applied(t.Context(), "ann", "2001"); got != first || !known || err != nil {
 		t.Errorf("Applied = %+v, %v, %v, want what the app left", got, known, err)
 	}
 	stop()
-	if err := l.SaveApplied(t.Context(), "ann", "2002", &second); err != nil {
+	if err := l.SaveApplied(t.Context(), "ann", "2002", &second, nil); err != nil {
 		t.Fatal(err)
 	}
 	shut(t, s)
@@ -453,6 +454,139 @@ func TestWhatCouldNotBeSavedIsKnownAndSavedLater(t *testing.T) {
 		if got, known, err := l.Applied(t.Context(), "ann", episode); got != want || !known || err != nil {
 			t.Errorf("Applied(%s) after a restart = %+v, %v, %v, want %+v", episode, got, known, err, want)
 		}
+	}
+}
+
+func TestAChangeCanBeLookedUpForNinetyDays(t *testing.T) {
+	folder := t.TempDir()
+	s := open(t, folder)
+	l := server(t, s, "plex")
+	day := func(n int) time.Time { return time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).AddDate(0, 0, n) }
+	change := func(n int) *Change {
+		return &Change{
+			At: day(n), User: "1", Name: "Ann", Show: "Dragon Ball", Season: 1, Episode: n,
+			AudioFrom: "eng", AudioTo: "jpn", SubtitleFrom: "none", SubtitleTo: "eng", Source: streams.SourceHousehold, FromName: "Bob",
+		}
+	}
+	keep := func(l *Learned, n int) error {
+		return l.SaveApplied(t.Context(), "1", strconv.Itoa(n), &streams.Applied{PartID: n}, change(n))
+	}
+	if err := keep(l, 0); err != nil {
+		t.Fatal(err)
+	}
+	// On another server, and at first on a full disk.
+	other := server(t, s, "another")
+	stop := storetest.RefuseSaves(t, s.db, errors.New("the disk is full"))
+	if err := keep(other, 30); err == nil {
+		t.Fatal("the save did not fail")
+	}
+	// The same episode again, before the disk has room.
+	if err := other.SaveApplied(t.Context(), "1", "30", &streams.Applied{PartID: 30}, change(31)); err == nil {
+		t.Fatal("the save did not fail")
+	}
+	stop()
+	if err := keep(other, 60); err != nil {
+		t.Fatal(err)
+	}
+	shut(t, s)
+	s = open(t, folder)
+	defer shut(t, s)
+
+	look := func(since time.Time) (episodes []int) {
+		t.Helper()
+		all, err := s.Changes(t.Context(), since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range all {
+			if want := *change(all[i].Episode); all[i] != want {
+				t.Errorf("change = %+v, want %+v", all[i], want)
+			}
+			episodes = append(episodes, all[i].Episode)
+		}
+		return episodes
+	}
+	if got := look(day(0)); !slices.Equal(got, []int{0, 30, 31, 60}) {
+		t.Errorf("changes = %v, want all four, the oldest first", got)
+	}
+	if got := look(day(32)); !slices.Equal(got, []int{60}) {
+		t.Errorf("changes since day 32 = %v, want the last", got)
+	}
+	s.forgetChanges(t.Context(), day(30))
+	if got := look(day(0)); !slices.Equal(got, []int{30, 31, 60}) {
+		t.Errorf("changes = %v, want the one before day 30 gone", got)
+	}
+}
+
+// TestOldChangesGoWithoutANewOne is a server on which nothing changes any more.
+func TestOldChangesGoWithoutANewOne(t *testing.T) {
+	folder := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		s := open(t, folder)
+		l := server(t, s, "plex")
+		c := &Change{At: time.Now(), User: "1", Name: "Ann", Show: "Lost", Source: streams.SourceIntent}
+		if err := l.SaveApplied(t.Context(), "1", "2001", &streams.Applied{PartID: 1}, c); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); s.ForgetChanges(ctx) }()
+		kept := func() int {
+			t.Helper()
+			all, err := s.Changes(t.Context(), time.Unix(0, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(all)
+		}
+		time.Sleep((ChangeDays - 1) * 24 * time.Hour)
+		if kept() != 1 {
+			t.Error("a change was gone before its time")
+		}
+		time.Sleep(48 * time.Hour)
+		if kept() != 0 {
+			t.Error("a change was there after its time")
+		}
+		stop()
+		<-done
+		shut(t, s)
+	})
+}
+
+// TestAFileFromBeforeTheListOfChangesOpens is the update of an app that has learned
+// something already.
+func TestAFileFromBeforeTheListOfChangesOpens(t *testing.T) {
+	folder := t.TempDir()
+	before := config(folder, "before")
+	before.Files[0].Parts = []sqlitestore.Part{{Name: part.Name, Steps: part.Steps[:1]}}
+	set, err := sqlitestore.Create(t.Context(), before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := set.DB(fileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Save(t.Context(), func(ctx context.Context, tx *sqlitestore.Tx) error {
+		_, err := tx.ExecContext(ctx, `insert into servers(machine) values('plex'); insert into profiles values(1, 'ann', ?, 'eng')`, streams.ProfileKey("jpn"))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := set.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	s := open(t, folder)
+	defer shut(t, s)
+	l := server(t, s, "plex")
+	if got, known, err := l.SubtitleFor(t.Context(), "ann", "jpn"); got != "eng" || !known || err != nil {
+		t.Errorf("SubtitleFor = %q, %v, %v, want what was learned before", got, known, err)
+	}
+	c := &Change{At: time.Now(), User: "1", Name: "Ann", Show: "Lost", Source: streams.SourceIntent}
+	if err := l.SaveApplied(t.Context(), "1", "2001", &streams.Applied{PartID: 1}, c); err != nil {
+		t.Errorf("no change can be kept in it: %v", err)
 	}
 }
 
@@ -515,12 +649,15 @@ func TestTablesAndQueries(t *testing.T) {
 	storetest.NoScan(t, db, "choices", "select user, season, picked_at, choice from choices where server = ? and show = ? and user = ?")
 	storetest.NoScan(t, db, "choices", "select user, season, picked_at, choice from choices where server = ? and show = ?")
 	storetest.NoScan(t, db, "applied", "select part from applied where server = ? and user = ? and episode = ?")
+	storetest.NoScan(t, db, "changes", "select name from changes where changed_at between ? and ? order by changed_at desc, id desc limit ?")
 
 	err := db.Save(t.Context(), func(ctx context.Context, tx *sqlitestore.Tx) error {
 		_, err := tx.ExecContext(ctx, `insert into servers(machine) values('plex');
 			insert into choices values(1, '1001', 'ann', 1, 100000, '{}');
 			insert into profiles values(1, 'ann', 'jpn', 'eng');
-			insert into applied values(1, 'ann', '2001', 100000, 1, 2, 'bob', 7, 8, 9, 0)`)
+			insert into applied values(1, 'ann', '2001', 100000, 1, 2, 'bob', 7, 8, 9, 0);
+			insert into changes(server, changed_at, user, name, show, season, episode, audio_from, audio_to, subtitle_from, subtitle_to, source, from_name)
+				values(1, 100000, '1', 'Ann', 'Dragon Ball', 1, 2, 'eng', 'jpn', 'none', 'eng', 2, 'Bob')`)
 		return err
 	})
 	if err != nil {

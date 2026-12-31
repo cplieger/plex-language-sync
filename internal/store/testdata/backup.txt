@@ -1,4 +1,5 @@
 applied: server, user, episode, written_at, source, version, from_user, part, audio, subtitle, subtitle_unknown
+changes: id, server, changed_at, user, name, show, season, episode, audio_from, audio_to, subtitle_from, subtitle_to, source, from_name
 choices: server, show, user, season, picked_at, choice
 profiles: server, user, audio, subtitle
 servers: id, machine

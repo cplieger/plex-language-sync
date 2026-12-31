@@ -10,10 +10,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/langtag/v3"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/progress"
+	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/fakeapi"
 	"github.com/cplieger/plex-language-sync/internal/testsupport/metrictest"
@@ -604,10 +606,85 @@ func TestApplyFailedRequest(t *testing.T) {
 	}
 }
 
+// changeLog keeps what a person can look up later.
+type changeLog struct {
+	memory
+	all *[]store.Change
+}
+
+func (l changeLog) SaveApplied(ctx context.Context, user, episode string, a *streams.Applied, change *store.Change) error {
+	if change != nil {
+		*l.all = append(*l.all, *change)
+	}
+	return l.memory.SaveApplied(ctx, user, episode, a, change)
+}
+
+func TestEachWriteCanBeLookedUp(t *testing.T) {
+	t.Parallel()
+	household := func(eps ...streams.Episode) *plan {
+		p := intentPlan(eps...)
+		p.basis, p.userList = streams.Basis{From: "bob", Version: 100, Source: streams.SourceHousehold}, false
+		return p
+	}
+	base := store.Change{
+		At: time.Unix(500, 0), User: "alice", Name: "Ann", Show: "Dragon Ball", Season: 1, Episode: 2,
+		AudioFrom: "stream-9002", AudioTo: "stream-9001", SubtitleFrom: "stream-9011", SubtitleTo: "stream-9011", Source: streams.SourceIntent,
+	}
+	with := func(edit func(*store.Change)) []store.Change {
+		c := base
+		edit(&c)
+		return []store.Change{c}
+	}
+	for name, tc := range map[string]struct {
+		plan  func(...streams.Episode) *plan
+		title string // of every stream
+		has   []int
+		want  []store.Change
+	}{
+		"their own pick": {plan: intentPlan, has: []int{engAudioID, engSubID}, want: []store.Change{base}},
+		"another user's choice": {
+			plan: household, has: []int{engAudioID, engSubID},
+			want: with(func(c *store.Change) { c.Source, c.FromName = streams.SourceHousehold, "Bob" }),
+		},
+		"their habit, the subtitle alone": {
+			plan: profilePlan, has: []int{jpnAudioID},
+			want: with(func(c *store.Change) {
+				c.Source, c.AudioFrom, c.SubtitleFrom = streams.SourceProfile, "stream-9001", "none"
+			}),
+		},
+		"a track of the same name": {
+			plan: intentPlan, has: []int{engAudioID, engSubID}, title: "Stereo",
+			want: with(func(c *store.Change) {
+				c.AudioFrom, c.AudioTo, c.SubtitleFrom, c.SubtitleTo = "Stereo (stream 9002)", "Stereo (stream 9001)", "Stereo", "Stereo"
+			}),
+		},
+		"nothing to change": {plan: intentPlan, has: []int{jpnAudioID, engSubID}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ep := applyTarget("2001", 5001, 0, tc.has...)
+			ep.GrandparentTitle, ep.Index = textsafe.NewUntrusted("Dragon Ball"), 2
+			for i := range ep.Media[0].Part[0].Stream {
+				ep.Media[0].Part[0].Stream[i].Title = tc.title
+			}
+			a, plx, _ := applyFixture(t, ep)
+			a.users = &fakeUsers{Names: map[string]string{"alice": "Ann", "bob": "Bob"}}
+			var got []store.Change
+			a.store = changeLog{memory: a.store, all: &got}
+			if _, err := a.applyLocked(t.Context(), plx, "alice", tc.plan(ep)); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("changes = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 // fullDisk is a store that saves no record.
 type fullDisk struct{ memory }
 
-func (fullDisk) SaveApplied(context.Context, string, string, *streams.Applied) error {
+func (fullDisk) SaveApplied(context.Context, string, string, *streams.Applied, *store.Change) error {
 	return errors.New("the disk is full")
 }
 

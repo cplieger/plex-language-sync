@@ -2595,3 +2595,32 @@ func TestDeepAnalysisCore_AFailingStoreLeavesThePassIncomplete(t *testing.T) {
 		t.Error("a pass with a failing store was recorded as complete")
 	}
 }
+
+// TestNow_runs_with_the_daily_scan_off is the command "scan" beside
+// DEEP_SCAN_INTERVAL=off.
+func TestNow_runs_with_the_daily_scan_off(t *testing.T) {
+	for name, tc := range map[string]struct {
+		plex interface {
+			plexReader
+			EpisodeReader
+		}
+		want bool
+	}{
+		"everything seen":      {plex: &fakeapi.Plex{}, want: true},
+		"Plex does not answer": {plex: &fetchErrPlex{Plex: &fakeapi.Plex{}, historyErr: errors.New("no answer")}, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := testStamp(t)
+			s := New(Config{}, &Deps{
+				Plex: tc.plex, Seeded: new(recent.Keys), Stamp: st,
+				UserClient: func(string) EpisodeReader { return tc.plex }, Sync: &fakeSyncer{},
+			})
+			if got := s.Now(t.Context()); got != tc.want {
+				t.Errorf("Now = %v, want %v", got, tc.want)
+			}
+			if _, recorded := st.Last(); recorded != tc.want {
+				t.Errorf("recorded as a complete scan = %v, want %v", recorded, tc.want)
+			}
+		})
+	}
+}

@@ -40,7 +40,7 @@ services:
     container_name: plex-language-sync
     restart: unless-stopped
     # Run "sudo mkdir -p /opt/appdata/plex-language-sync && sudo chown 1000:1000 /opt/appdata/plex-language-sync"
-    # before the first start, or nothing it learns is saved. If .env sets PUID and PGID, use those numbers.
+    # before the first start, or the container restarts in a loop. If .env sets PUID and PGID, use those numbers.
     user: "${PUID:-1000}:${PGID:-1000}"
 
     environment:
@@ -48,6 +48,9 @@ services:
       - PLEX_TOKEN  # from .env, the server owner's Plex token. docs/configuration.md shows how to read it from a Docker secret
       - "UPDATE_LEVEL=show"  # show = whole show, season = current season only
       - "UPDATE_STRATEGY=all"  # all = every episode, next = only the episodes after the one you played
+
+    tmpfs:
+      - "/run/plex-language-sync:size=1m,mode=0700,uid=${PUID:-1000},gid=${PGID:-1000}"  # for the commands "changes" and "scan"
 
     volumes:
       - "/opt/appdata/plex-language-sync:/data"  # what it learns and its schedule. Back it up

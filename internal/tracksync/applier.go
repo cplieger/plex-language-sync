@@ -3,6 +3,7 @@ package tracksync
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/cplieger/plex-language-sync/internal/obs"
 	"github.com/cplieger/plex-language-sync/internal/plex"
 	"github.com/cplieger/plex-language-sync/internal/progress"
+	"github.com/cplieger/plex-language-sync/internal/store"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plexapi/v4"
 )
@@ -160,11 +162,45 @@ func (r *applyRun) write(ctx context.Context, ep *streams.Episode, part int) (bo
 	// Also when the app stops: without this record the next play reads the app's
 	// own write as the user's pick. What cannot be saved the store keeps in
 	// memory and tells, so the rest of the show goes on.
-	_ = r.store.SaveApplied(context.WithoutCancel(ctx), r.userID, ep.RatingKey, &got)
+	_ = r.store.SaveApplied(context.WithoutCancel(ctx), r.userID, ep.RatingKey, &got, r.change(ep, cur, &got, changed))
 	if err != nil {
 		return true, r.failed(ctx, msg, ep, err)
 	}
 	return changed, nil
+}
+
+// change is what a person can look up later, nil when nothing was set.
+func (r *applyRun) change(ep *streams.Episode, before streams.Pair, got *streams.Applied, changed bool) *store.Change {
+	if !changed {
+		return nil
+	}
+	c := &store.Change{
+		At: time.Unix(got.At, 0), User: r.userID, Name: r.username,
+		Show: ep.GrandparentTitle.SingleLine(), Season: ep.SeasonNum(), Episode: ep.Num(),
+		AudioFrom: streams.Desc(before.Audio), AudioTo: streams.DescOf(streams.Audio(ep), got.AudioID),
+		SubtitleFrom: streams.Desc(before.Subtitle), SubtitleTo: streams.DescOf(streams.Subtitle(ep), got.SubtitleID),
+		// Not got's: a write that stopped halfway has no basis.
+		Source: r.p.basis.Source,
+	}
+	apart(&c.AudioFrom, &c.AudioTo, streams.ID(before.Audio), got.AudioID)
+	if got.SubtitleUnknown {
+		c.SubtitleTo = "unknown"
+	} else {
+		apart(&c.SubtitleFrom, &c.SubtitleTo, streams.ID(before.Subtitle), got.SubtitleID)
+	}
+	if r.p.basis.Source == streams.SourceHousehold {
+		c.FromName = r.users.Name(r.p.basis.From)
+	}
+	return c
+}
+
+// apart adds the number a stream has in Plex to the names of two that are called the
+// same, such as a film's sound and its commentary.
+func apart(from, to *string, fromID, toID int) {
+	if *from == *to && fromID != toID {
+		*from = fmt.Sprintf("%s (stream %d)", *from, fromID)
+		*to = fmt.Sprintf("%s (stream %d)", *to, toID)
+	}
 }
 
 // put sends want's PUTs on got.PartID, updating got's ids as each is
