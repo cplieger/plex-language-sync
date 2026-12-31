@@ -121,13 +121,13 @@ func loadConfig() config {
 		cfg.ignoreLibraries = splitTrim(v)
 	}
 
-	if r > 0 {
-		os.Exit(1)
-	}
 	level, recognized := slogx.ParseLevel(envx.String(envx.K("LOG_LEVEL")), slog.LevelInfo)
 	if !recognized {
 		slog.Warn("invalid LOG_LEVEL, using default",
 			"want", "debug, info, warn or error, optionally with an offset such as warn+1", "default", "info")
+	}
+	if r > 0 {
+		os.Exit(1)
 	}
 	levelVar.Set(level)
 	cfg.logLevel = level

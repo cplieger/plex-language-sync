@@ -35,7 +35,7 @@ The port for metrics answers a request that calls it by an IP address or `localh
 
 ## What a wrong value does
 
-A value the app does not understand stops the start, because its default can change more in Plex than you meant. The log has one ERROR line for each such setting, with its name in `key` and what it takes in `want`, so all of them show at the first start. The line never shows the value you set, in case a secret ended up in the wrong setting. Only `LOG_LEVEL` falls back to `info` with a warning, and an entry of `ALLOWED_HOSTS` or `NO_PROXY` that cannot match is left out with one.
+A value the app does not understand stops the start, because its default can change more in Plex than you meant. The log has one ERROR line for each such setting, with its name in `key` and what it takes in `want`, so all of them show at the first start. The line never shows the value you set, in case a secret ended up in the wrong setting. Only `LOG_LEVEL` falls back to `info` with a warning, and an entry of `ALLOWED_HOSTS` that cannot match is left out with one.
 
 - `DEEP_SCAN_INTERVAL` takes `off`, `disabled` or a zero duration such as `0s` to turn the deep scan off. A negative duration stops the start.
 - `LOG_LEVEL` ignores case, and takes `warning` for `warn` and an offset such as `info+2`.

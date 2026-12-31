@@ -71,7 +71,7 @@ On Unraid, open the **Apps** tab, search for plex-language-sync and click **Inst
 
 ## Configuration reference
 
-Settings are environment variables. The app reads them once at start, so run `docker compose up -d` after a change. An unrecognized value logs a warning and falls back to its default. [Configuration](docs/configuration.md#every-setting) lists every setting, with those for a proxy and for a certificate of your own.
+Settings are environment variables. The app reads them once at start, so run `docker compose up -d` after a change. A value the app does not understand stops the start, and the log names the setting. [Configuration](docs/configuration.md#every-setting) lists every setting, with those for a proxy and for a certificate of your own.
 
 | Variable | Description | Default |
 | --- | --- | --- |
