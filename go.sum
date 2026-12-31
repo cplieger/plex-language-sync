@@ -6,12 +6,12 @@ github.com/coder/websocket v1.8.17 h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1Jd
 github.com/coder/websocket v1.8.17/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
 github.com/cplieger/go/apptest v1.0.0-dev.32 h1:bq2I/nhZ8XpjTm7U6CsoiURj3jFLmJblSyHCcAR9vXw=
 github.com/cplieger/go/apptest v1.0.0-dev.32/go.mod h1:8K6Ja9oc5fMrszjAVvUd08xxZpkSQtpsyQ0TVjTRDVY=
-github.com/cplieger/go/core v1.0.0-dev.14 h1:7RSK+WD1bd3TQUrLgvy+gT4PEFqNRCUYPLyy8Nx1GtU=
-github.com/cplieger/go/core v1.0.0-dev.14/go.mod h1:FnD53nYilmQUwmG0mqWiQi0Fbo7jGRWtFO6noBApFlQ=
+github.com/cplieger/go/core v1.0.0-dev.19 h1:Chw4Ni5yZB9bYzY9jQs4r0D93ARK0dpONGOKVA/tiS4=
+github.com/cplieger/go/core v1.0.0-dev.19/go.mod h1:FnD53nYilmQUwmG0mqWiQi0Fbo7jGRWtFO6noBApFlQ=
 github.com/cplieger/go/health/v2 v2.1.0-dev.21 h1:5Y5dzeQRNb4583u2Z5Lu6QAALGQWTB5gqUZ5JSGZDAE=
 github.com/cplieger/go/health/v2 v2.1.0-dev.21/go.mod h1:+bLmDExfVXiVWZgu4uoNivKxvOCyUnSuBlNeYXJdQPA=
-github.com/cplieger/go/httpclient/v2 v2.0.0-dev.53 h1:1Eocdg4nDuGJFPxAdmint7cIQZSRfjpTAcdBz2Er8Hg=
-github.com/cplieger/go/httpclient/v2 v2.0.0-dev.53/go.mod h1:NKbAwipXZpi/jYws7f140cb+p3LTvdwth3zbGMhr2+w=
+github.com/cplieger/go/httpclient/v2 v2.0.0-dev.55 h1:koLRNARzBOsPAvc3jPlp2yPw9k66d3GSdaqoHSmOVaU=
+github.com/cplieger/go/httpclient/v2 v2.0.0-dev.55/go.mod h1:XazbdgV6Rxu0uAGrqWaxnEFA/qnW0zcuY2dcClYpwro=
 github.com/cplieger/go/httpserver/v3 v3.0.0-dev.96 h1:2mo0IyOIRClEni/LN9F0X4ruh/Wrs/O5LMI86bLuai4=
 github.com/cplieger/go/httpserver/v3 v3.0.0-dev.96/go.mod h1:dSCaAC+b9PyUHZQKAg2VjzAI6FRKNW6aEKQK3OoG2YA=
 github.com/cplieger/go/measure/v3 v3.0.0-dev.8 h1:gnP0LcuozggCzcMtRmR9nJjCB8sqJOwCmUiJpkG7xw8=
