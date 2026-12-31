@@ -78,20 +78,22 @@ func TestChangesTellsWhatTheAppSetAndWhy(t *testing.T) {
 		AudioFrom: "English", AudioTo: "English", SubtitleFrom: "none", SubtitleTo: "French",
 		Source: streams.SourceHousehold, FromName: "Ann",
 	}
+	seededNext := seeded
+	seededNext.Episode = 5
 	habit := seeded
 	habit.Source, habit.FromName = streams.SourceProfile, ""
 	var asked time.Time
 	serve(t, func(_ context.Context, since time.Time) ([]store.Change, error) {
 		asked = since
-		return []store.Change{pick(2, 0), pick(3, 0), pick(4, 2*time.Second), seeded, habit, pick(5, time.Minute)}, nil
+		return []store.Change{pick(2, 0), seeded, pick(3, 0), seededNext, habit, pick(4, 2*time.Second), pick(5, 2*time.Minute), pick(5, 2*time.Minute)}, nil
 	}, nil)
 
 	code, out, errOut := command("changes", "--days", "2")
 	when := at.Local().Format("2006-01-02 15:04 MST")
 	want := when + "  Ann  'Dragon Ball' S01E02 and 2 more  audio: from English to Japanese  subtitles: from none to English  because they picked it\n" +
-		when + "  Bob  'Lost' S03E04  subtitles: from none to French  because Ann watches the show this way\n" +
+		when + "  Bob  'Lost' S03E04 and 1 more  subtitles: from none to French  because Ann watches the show this way\n" +
 		when + "  Bob  'Lost' S03E04  subtitles: from none to French  because of their language preferences\n" +
-		at.Add(time.Minute).Local().Format("2006-01-02 15:04 MST") + "  Ann  'Dragon Ball' S01E05  audio: from English to Japanese  subtitles: from none to English  because they picked it\n"
+		strings.Repeat(at.Add(2*time.Minute).Local().Format("2006-01-02 15:04 MST")+"  Ann  'Dragon Ball' S01E05  audio: from English to Japanese  subtitles: from none to English  because they picked it\n", 2)
 	if code != 0 || out != want || errOut != "" {
 		t.Errorf("changes = %d\n%s%s\nwant 0\n%s", code, out, errOut, want)
 	}
@@ -102,7 +104,7 @@ func TestChangesTellsWhatTheAppSetAndWhy(t *testing.T) {
 
 func TestChangesSaysWhenThereAreNoneOrNoAnswer(t *testing.T) {
 	socketFolder(t)
-	if code, out, errOut := command("changes"); code != 1 || out != "" || errOut == "" {
+	if code, out, errOut := command("changes"); code != 1 || out != "" || !strings.Contains(errOut, "/run/plex-language-sync") {
 		t.Errorf("without a running app: %d, %q, %q, want 1 and a reason", code, out, errOut)
 	}
 	var fault error

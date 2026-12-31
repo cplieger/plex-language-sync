@@ -23,7 +23,7 @@ No label carries a user name, a show or a token, because every label takes its v
 | --- | --- | --- | --- |
 | `plex_language_sync_websocket_connected` | gauge | none | 1 while the Plex notification stream is connected, else 0 |
 | `plex_language_sync_websocket_reconnects_total` | counter | none | Reconnect attempts after the stream dropped or failed to connect |
-| `plex_language_sync_deep_scan_last_success_timestamp_seconds` | gauge | none | Unix time the last complete deep scan finished, kept across restarts. 0 when none was ever recorded or the scan is off |
+| `plex_language_sync_deep_scan_last_success_timestamp_seconds` | gauge | none | Unix time the last complete deep scan finished, kept across restarts. 0 when none is known. With the scan off, only the command `scan` sets it, until the next restart |
 | `plex_language_sync_deep_scan_interval_seconds` | gauge | none | `DEEP_SCAN_INTERVAL` in seconds, 0 when the scan is off |
 | `plex_language_sync_deep_scan_deadline_timestamp_seconds` | gauge | none | Unix time by which the next complete deep scan is due: the last complete one, kept across restarts, or else the start, plus two intervals and 2 hours. Only a complete scan moves it. 0 when the scan is off |
 | `plex_language_sync_deep_scan_runs_total` | counter | `result`: `complete`, `incomplete` | Deep scans finished. An incomplete one stopped before it covered its window |

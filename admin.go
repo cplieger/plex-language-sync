@@ -121,6 +121,10 @@ func runAdminCommand(name string, args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+// errNoSocket covers a folder that is not there, one of another user and an app that
+// is not running: the command cannot tell them apart.
+var errNoSocket = errors.New("the app cannot be asked. Its log says admin.socket.unusable when it has no socket. Then " + adminFix + ". Otherwise wait until the container has started")
+
 var errScanIncomplete = errors.New("the scan ended before it had seen everything, and the app's log says why. The next one goes over the same time again")
 
 func askScan(ctx context.Context, out io.Writer) error {
@@ -149,10 +153,8 @@ func askChanges(ctx context.Context, out io.Writer, days int) error {
 	if len(all) == store.MaxChanges {
 		_, _ = fmt.Fprintf(out, "Only the newest %d changes are listed.\n", len(all))
 	}
-	for len(all) > 0 {
-		n := sameDecision(all)
-		_, _ = fmt.Fprintln(out, describe(&all[0], n))
-		all = all[n:]
+	for _, d := range decisions(all) {
+		_, _ = fmt.Fprintln(out, d.line())
 	}
 	return nil
 }
@@ -164,6 +166,9 @@ func ask(ctx context.Context, method, path string, into any) error {
 	}
 	resp, err := ownersock.Client(adminSocket()).Do(req)
 	if refused, ok := errors.AsType[*ownersock.Error](err); ok {
+		if refused.Code == ownersock.CodeDenied || refused.Code == ownersock.CodeUnavailable {
+			return errNoSocket
+		}
 		return errors.New(refused.Hint)
 	}
 	if err != nil {
@@ -177,26 +182,40 @@ func ask(ctx context.Context, method, path string, into any) error {
 	return json.NewDecoder(resp.Body).Decode(into)
 }
 
-// sameDecision counts the changes at the head of all that say the same about
-// episodes of one show, as after a pick for the whole show.
-func sameDecision(all []store.Change) int {
-	n := 1
-	for n < len(all) {
-		next := all[n]
-		next.At, next.Season, next.Episode = all[0].At, all[0].Season, all[0].Episode
-		again := all[n].Season == all[n-1].Season && all[n].Episode == all[n-1].Episode
-		if again || next != all[0] || all[n].At.Sub(all[n-1].At) > time.Minute {
-			break
-		}
-		n++
-	}
-	return n
+// decision is what one choice changed: the same on several episodes of a show.
+type decision struct {
+	first, last *store.Change
+	episodes    int
 }
 
-func describe(c *store.Change, episodes int) string {
+// decisions puts the changes of one choice together, the oldest first. Those of
+// several people and shows can lie between each other, since the app works through
+// new episodes one by one and for everybody.
+func decisions(all []store.Change) []*decision {
+	var list []*decision
+	open := map[store.Change]*decision{}
+	for i := range all {
+		c := &all[i]
+		key := *c
+		key.At, key.Season, key.Episode = time.Time{}, 0, 0
+		d := open[key]
+		again := d != nil && d.last.Season == c.Season && d.last.Episode == c.Episode
+		if d == nil || again || c.At.Sub(d.last.At) > time.Minute {
+			d = &decision{first: c}
+			open[key] = d
+			list = append(list, d)
+		}
+		d.last = c
+		d.episodes++
+	}
+	return list
+}
+
+func (d *decision) line() string {
+	c := d.first
 	line := fmt.Sprintf("%s  %s  '%s' S%02dE%02d", c.At.Local().Format("2006-01-02 15:04 MST"), c.Name, c.Show, c.Season, c.Episode)
-	if episodes > 1 {
-		line += fmt.Sprintf(" and %d more", episodes-1)
+	if d.episodes > 1 {
+		line += fmt.Sprintf(" and %d more", d.episodes-1)
 	}
 	if c.AudioFrom != c.AudioTo {
 		line += fmt.Sprintf("  audio: from %s to %s", c.AudioFrom, c.AudioTo)
