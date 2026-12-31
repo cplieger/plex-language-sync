@@ -15,8 +15,8 @@ import (
 // Codes are what can be wrong with the file and its backups.
 var Codes = slices.Concat(sqlitestore.ConditionCodes(), backup.ConditionCodes())
 
-// Detail is what the condition with this code means for whoever runs the app.
-func Detail(code string) string {
+// detail is what the condition with this code means for whoever runs the app.
+func detail(code string) string {
 	i := slices.IndexFunc(Codes, func(c health.Code) bool { return c.Name == code })
 	if i < 0 {
 		return ""
@@ -46,7 +46,7 @@ const (
 // hour between, until ctx ends. The first look is a minute after the start, since a
 // store that has just opened knows little of its backups.
 func (s *Store) LogConditions(ctx context.Context) {
-	said, err := health.NewConditionLog(Codes, health.ConditionLogOptions{Detail: Detail, Repeat: repeatEvery})
+	said, err := health.NewConditionLog(Codes, health.ConditionLogOptions{Detail: detail, Repeat: repeatEvery})
 	if err != nil {
 		slog.Error("store.conditions.no_log", "error", err)
 		return

@@ -324,7 +324,7 @@ func TestEachConditionHasASentence(t *testing.T) {
 	if err := Codes.Validate(); err != nil {
 		t.Error(err)
 	}
-	healthtest.CheckDetail(t, Codes, Detail)
+	healthtest.CheckDetail(t, Codes, detail)
 }
 
 // TestAFolderThatGoesAwayIsTold is a folder deleted on the host, or a disk that is no
