@@ -63,8 +63,6 @@ func TestLogQLRules(t *testing.T) {
 			"PlexLanguageSyncErrorLog":      "PlexLanguageSyncWebSocketDown",
 			"PlexLanguageSyncDown":          "PlexLanguageSyncErrorLog",
 			"PlexLanguageSyncWebSocketDown": "PlexLanguageSyncErrorLog",
-			// A disk without room takes no backup.
-			"PlexLanguageSyncStoreNoRoom": "PlexLanguageSyncBackupLate",
 		},
 		Released: map[string]string{
 			"PlexLanguageSyncDeepScanStalled":     "",

@@ -20,10 +20,13 @@ func TestPromQLRules(t *testing.T) {
 		NoRule: map[string]string{
 			"store_end_unknown":   "the app ends and starts again, which PlexLanguageSyncDown sees when it goes on",
 			"store_saves_failing": "PlexLanguageSyncCacheSaveFailed counts each failed save",
-			"store_log_long":      "the log shrinks by itself, and store_disk_low tells when it does not fit",
+			"store_disk_low":      "whoever has a disk watches it, and a save that finds no room rings PlexLanguageSyncCacheSaveFailed",
+			"store_limit_near":    "the app sets no limit",
+			"store_limit_reached": "the app sets no limit",
+			"store_log_long":      "the log shrinks by itself, and it costs room alone",
 			"backup_failed":       "PlexLanguageSyncBackupLate tells it when the next tries fail too",
 			"backup_folder_gone":  "PlexLanguageSyncBackupLate tells it when the folder stays away",
-			"backup_old_stay":     "it costs room alone, which store_disk_low tells",
+			"backup_old_stay":     "it costs room alone",
 		},
 		Build: func(_ testing.TB, read alertrules.ConditionRead) *measure.Registry {
 			m := New("test")
@@ -39,7 +42,6 @@ func TestPromQLRules(t *testing.T) {
 			"PlexLanguageSyncCacheSaveFailed":     "",
 			"PlexLanguageSyncBackupLate":          "",
 			"PlexLanguageSyncStoreDamaged":        "",
-			"PlexLanguageSyncStoreNoRoom":         "",
 		},
 	})
 }

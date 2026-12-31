@@ -71,7 +71,7 @@ groups:
         expr: |
           sum by (container) (count_over_time(
             {container="plex-language-sync"} |= `msg=backup.failed` [3h]
-          )) >= 3
+          )) >= 9
           or absent_over_time({container="plex-language-sync"} |= `msg=backup.made` [50h])
         for: 1h
         labels:
@@ -79,8 +79,8 @@ groups:
         annotations:
           summary: "plex-language-sync has no new backup"
           description: >
-            The nightly backup of what the app learned failed three times in
-            three hours, or none was made in two nights. Read the
+            The nightly backup of what the app learned has failed every 15
+            minutes for over two hours, or none was made in two nights. Read the
             `backup.failed` line, or check that the container runs and its log
             arrives.
       - alert: PlexLanguageSyncStoreDamaged
