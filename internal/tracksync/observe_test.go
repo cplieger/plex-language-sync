@@ -261,6 +261,30 @@ func TestObserveIgnoredShowRecordsNothing(t *testing.T) {
 	}
 }
 
+// Plex re-announces a play, so the choice is recorded once the labels can be read.
+func TestObserveWaitsForLabelsItCannotRead(t *testing.T) {
+	t.Parallel()
+	e1 := obsEp(1, 1, []streams.Stream{obsAud(9101, "jpn", ""), obsAud(9102, "eng", "")}, 9102)
+	e2 := obsEp(1, 2, []streams.Stream{obsAud(9201, "jpn", ""), obsAud(9202, "eng", "")}, 9202)
+	l := newObserveLib(t, allShow, e1, e2)
+	cfg := allShow
+	cfg.Ignore = ignore.New(ignore.Config{Reader: l.plx, Labels: []string{"SKIP"}})
+	l.s = newSyncer(cfg, l.plx, l.cache, &fakeUsers{})
+
+	if err := l.s.Observe(t.Context(), "alice", played(e1, 9101), "play"); !errors.Is(err, ignore.ErrUnread) {
+		t.Errorf("Observe = %v, want ignore.ErrUnread", err)
+	}
+	if _, ok := l.cache.IntentFor("alice", obsShow); ok || len(l.plx.Writes()) != 0 {
+		t.Errorf("a show whose labels cannot be read was changed: choice recorded %v, writes %v", ok, l.plx.Writes())
+	}
+
+	l.plx.ShowMetadataByKey = map[string]*plex.Show{obsShow: {}}
+	l.play(t, e1, 9101)
+	if _, ok := l.cache.IntentFor("alice", obsShow); !ok || len(l.plx.Writes()) == 0 {
+		t.Error("the same play recorded or changed nothing once the labels could be read")
+	}
+}
+
 func TestObserveFirstPlayOfSeededEpisodeRecordsIntent(t *testing.T) {
 	t.Parallel()
 	e1 := obsEp(1, 1, []streams.Stream{obsAud(9101, "jpn", ""), obsAud(9102, "eng", "")}, 9102)

@@ -271,18 +271,22 @@ func run() int {
 	// which writes the store's log again.
 	lost := endWhenLost(ctx, st.Stopped(), cancel)
 
-	wsCfg := notify.DefaultConfig()
-	wsCfg.Loop = live.websocket
-	notify.NewListener(client, wsCfg).Listen(ctx, &notifyAdapter{
+	adapter := &notifyAdapter{
 		syncer:        syncer,
 		cfg:           &cfg,
 		users:         um,
 		client:        client,
 		announced:     new(recent.Keys),
+		retries:       new(seedRetries),
 		ignore:        ignorePolicy,
 		resolveStalls: &resolveStallCounter{},
 		metrics:       metrics,
-	})
+	}
+	wg.Go(func() { adapter.retries.run(ctx, adapter.seedAnnounced) })
+
+	wsCfg := notify.DefaultConfig()
+	wsCfg.Loop = live.websocket
+	notify.NewListener(client, wsCfg).Listen(ctx, adapter)
 
 	if lost.Load() {
 		return 1
@@ -592,7 +596,7 @@ func isFatalStartupError(err error) bool {
 // ---------------------------------------------------------------------------
 
 type episodeSkipper interface {
-	ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) bool
+	ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) (bool, error)
 }
 
 // notifyAdapter joins the notify listener to the syncer. It gates play
@@ -607,7 +611,9 @@ type notifyAdapter struct {
 	client *plex.Client
 	// announced remembers the episodes handled lately.
 	announced *recent.Keys
-	ignore    episodeSkipper
+	// retries asks again for the announced episodes that could not be handled.
+	retries *seedRetries
+	ignore  episodeSkipper
 	// resolveStalls carries the identity-resolution failure run across
 	// events so the expected failures stay quiet and a real stall speaks
 	// once. A nil counter counts nothing (see resolveStallCounter).
@@ -667,7 +673,11 @@ func (n *notifyAdapter) handlePlayEvent(ctx context.Context, ev notify.PlayEvent
 
 	// Plex re-announces the play. The store logs its own failures.
 	if err := n.syncer.Observe(ctx, userID, episode, "play"); err != nil {
-		slog.Debug("play event: stopped before the choice was applied",
+		level := slog.LevelDebug
+		if errors.Is(err, ignore.ErrUnread) && ctx.Err() == nil {
+			level = slog.LevelWarn
+		}
+		slog.Log(ctx, level, "play event: stopped before the choice was applied",
 			"key", textsafe.SanitizeSingleLine(ev.RatingKey), "user", username, "error", err)
 	}
 }
@@ -882,41 +892,58 @@ func (n *notifyAdapter) handleTimeline(ctx context.Context, entries []notify.Tim
 		return
 	}
 	for i := range entries {
-		entry := &entries[i]
-		if !notify.IsRelevantTimelineEntry(entry) {
-			continue
-		}
-
-		// Marked only below, once the entry is a real episode that is not
-		// ignored, so no other entry holds back a later event for the item.
-		if n.announced.Seen(entry.ItemID) {
-			continue
-		}
-
-		episode, err := n.client.Episode(ctx, plex.RatingKey(entry.ItemID))
-		if err != nil {
-			slog.Debug("timeline: failed to fetch episode",
-				"id", textsafe.SanitizeSingleLine(entry.ItemID), "error", err)
-			continue
-		}
-		if episode.Type != plex.TypeEpisode {
-			continue
-		}
-		if n.ignore != nil && n.ignore.ShouldSkipEpisode(ctx, episode) {
-			continue
-		}
-
-		action := notify.TimelineAction(entry)
-
-		slog.Info("library scan event detected",
-			"episode", episode.ShortName(),
-			"action", action)
-
-		n.announced.Mark(entry.ItemID)
-
-		if err := n.syncer.SeedEpisode(ctx, episode, action); err != nil {
-			slog.Debug("timeline: stopped before every user was seeded", "episode", episode.ShortName(), "error", err)
-			n.announced.Forget(entry.ItemID)
+		if notify.IsRelevantTimelineEntry(&entries[i]) && !n.seedAnnounced(ctx, &entries[i]) {
+			n.retries.add(&entries[i])
 		}
 	}
+}
+
+// seedAnnounced seeds the episode that entry announces, unless it was seeded
+// lately or is left out. It reports false when it could not tell or not finish,
+// and entry is to be asked for again.
+func (n *notifyAdapter) seedAnnounced(ctx context.Context, entry *notify.TimelineEntry) bool {
+	// Marked only below, once the entry is a real episode that is not
+	// ignored, so no other entry holds back a later event for the item.
+	if n.announced.Seen(entry.ItemID) {
+		return true
+	}
+
+	episode, err := n.client.Episode(ctx, plex.RatingKey(entry.ItemID))
+	if err != nil {
+		slog.Debug("timeline: failed to fetch episode",
+			"id", textsafe.SanitizeSingleLine(entry.ItemID), "error", err)
+		return false
+	}
+	if episode.Type != plex.TypeEpisode {
+		return true
+	}
+	if n.ignore != nil {
+		skip, err := n.ignore.ShouldSkipEpisode(ctx, episode)
+		if err != nil {
+			slog.Debug("timeline: episode left alone for now", "episode", episode.ShortName(), "error", err)
+			return false
+		}
+		if skip {
+			return true
+		}
+	}
+
+	// A retry and a new announcement can meet here: the one that seeds asks
+	// again itself when it fails.
+	if !n.announced.Mark(entry.ItemID) {
+		return true
+	}
+
+	action := notify.TimelineAction(entry)
+
+	slog.Info("library scan event detected",
+		"episode", episode.ShortName(),
+		"action", action)
+
+	if err := n.syncer.SeedEpisode(ctx, episode, action); err != nil {
+		slog.Debug("timeline: stopped before every user was seeded", "episode", episode.ShortName(), "error", err)
+		n.announced.Forget(entry.ItemID)
+		return false
+	}
+	return true
 }

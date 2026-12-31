@@ -83,6 +83,7 @@ func TestPolicyShouldSkipEpisode(t *testing.T) {
 		name      string
 		libraries []string
 		labels    []string
+		wantErr   error
 		want      bool
 	}{
 		{
@@ -112,18 +113,25 @@ func TestPolicyShouldSkipEpisode(t *testing.T) {
 			want:   false,
 		},
 		{
-			name:   "ShowMetadata error returns false",
-			labels: []string{"SKIP"},
+			name:    "labels that cannot be read count as a match",
+			labels:  []string{"SKIP"},
+			ref:     &streams.Episode{LibraryTitle: textsafe.NewUntrusted("TV"), GrandparentRatingKey: "42"},
+			reader:  &stubReader{err: errors.New("boom")},
+			want:    true,
+			wantErr: ErrUnread,
+		},
+		{
+			name:   "no labels to look for, so nothing is read",
 			ref:    &streams.Episode{LibraryTitle: textsafe.NewUntrusted("TV"), GrandparentRatingKey: "42"},
 			reader: &stubReader{err: errors.New("boom")},
 			want:   false,
 		},
 		{
-			name:   "empty grandparent short-circuits ShowMetadata",
+			name:   "an episode that names no show counts as a match",
 			labels: []string{"SKIP"},
 			ref:    &streams.Episode{LibraryTitle: textsafe.NewUntrusted("TV"), GrandparentRatingKey: ""},
-			reader: nil, // never called
-			want:   false,
+			reader: &stubReader{show: &plex.Show{}},
+			want:   true,
 		},
 		{
 			// A non-empty grandparent with a nil reader must still skip
@@ -144,8 +152,8 @@ func TestPolicyShouldSkipEpisode(t *testing.T) {
 				cfg.Reader = tc.reader
 			}
 			p := New(cfg)
-			if got := p.ShouldSkipEpisode(t.Context(), tc.ref); got != tc.want {
-				t.Errorf("ShouldSkipEpisode = %v, want %v", got, tc.want)
+			if got, err := p.ShouldSkipEpisode(t.Context(), tc.ref); got != tc.want || !errors.Is(err, tc.wantErr) {
+				t.Errorf("ShouldSkipEpisode = %v, %v, want %v, %v", got, err, tc.want, tc.wantErr)
 			}
 		})
 	}
@@ -171,24 +179,5 @@ func TestPolicyConstructorDefensiveCopy(t *testing.T) {
 	}
 	if !p.ignoreShowLabels([]streams.Label{{Tag: "SKIP"}}) {
 		t.Error("New Labels contents corrupted")
-	}
-}
-
-// TestPolicyShouldSkipEpisodeEmptyGrandparentSkipsLabelFetch isolates the
-// empty-grandparent half of the "GrandparentRatingKey == \"\" || reader == nil"
-// guard from the nil-reader half. ShouldSkipEpisode is 100% statement-covered,
-// but no existing case pairs an empty grandparent with a non-nil reader, so a
-// regression dropping the GrandparentRatingKey == "" check survives. Here the
-// reader is non-nil AND its show carries a matching ignore label: the empty
-// grandparent must short-circuit to false before that label is ever fetched;
-// dropping the check would fetch the show and return true.
-func TestPolicyShouldSkipEpisodeEmptyGrandparentSkipsLabelFetch(t *testing.T) {
-	t.Parallel()
-	reader := &stubReader{show: &plex.Show{Label: []streams.Label{{Tag: "SKIP"}}}}
-	p := New(Config{Reader: reader, Labels: []string{"SKIP"}})
-	ref := &streams.Episode{LibraryTitle: textsafe.NewUntrusted("TV"), GrandparentRatingKey: ""}
-	if p.ShouldSkipEpisode(t.Context(), ref) {
-		t.Error("ShouldSkipEpisode with empty GrandparentRatingKey = true, want false " +
-			"(the empty-grandparent guard must short-circuit before the show-label fetch)")
 	}
 }

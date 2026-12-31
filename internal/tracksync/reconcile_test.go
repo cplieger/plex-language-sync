@@ -203,6 +203,22 @@ func TestReconcileIgnoredShowSkips(t *testing.T) {
 	}
 }
 
+func TestReconcileLeavesAShowWithUnreadLabelsAlone(t *testing.T) {
+	t.Parallel()
+	plx := &fakeapi.Plex{ShowEpisodesByShow: map[string][]streams.Episode{"42": {listEp("2")}}}
+	c := fakeapi.NewMemory(t)
+	seedIntent(c, 1000)
+	policy := ignore.New(ignore.Config{Reader: plx, Labels: []string{"SKIP"}})
+	s := newSyncer(Config{UpdateLevel: LevelShow, Ignore: policy}, plx, c, &fakeUsers{})
+
+	if err := s.Reconcile(t.Context(), "1", replayedEpisode(), "scheduler"); !errors.Is(err, ignore.ErrUnread) {
+		t.Errorf("Reconcile = %v, want ignore.ErrUnread, which the pass counts", err)
+	}
+	if got := plx.CallNames(); !slices.Equal(got, []string{"ShowMetadata:42"}) {
+		t.Errorf("requests = %v, want only the show's labels", got)
+	}
+}
+
 func TestReconcileLockCancelled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e1 := obsEp(1, 1, []streams.Stream{obsAud(9101, "jpn", ""), obsAud(9102, "eng", "")}, 9102)

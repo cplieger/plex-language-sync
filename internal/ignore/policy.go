@@ -12,6 +12,8 @@ package ignore
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 
@@ -26,6 +28,9 @@ import (
 type metadataReader interface {
 	ShowMetadata(ctx context.Context, showRatingKey plex.RatingKey) (*plex.Show, error)
 }
+
+// ErrUnread means that Plex did not say whether a show carries an ignore label.
+var ErrUnread = errors.New("the labels of the show cannot be read, so it is left alone")
 
 // Config configures New. Named fields because Libraries and Labels are
 // two adjacent []string: a transposition type-checks, and the policy
@@ -89,30 +94,32 @@ func (p *Policy) ignoreShowLabels(labels []streams.Label) bool {
 // reach this from paths where the episode reference is absent without
 // guarding at every call site.
 //
-// On ShowMetadata fetch failure the method returns false (do not skip):
-// conservatism here trades a single episode processed against a
-// transient Plex blip for never silently dropping work on a real
-// error.
-func (p *Policy) ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) bool {
+// When the labels cannot be read, it returns true and an ErrUnread: the caller
+// leaves the episode alone and asks again later, because a show the user left
+// out is never changed.
+func (p *Policy) ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) (bool, error) {
 	if ref == nil {
-		return false
+		return false, nil
 	}
 	if p.IgnoreLibrary(ref.LibraryTitle.Raw()) {
 		slog.Debug("library ignored", "library", ref.LibraryTitle)
-		return true
+		return true, nil
 	}
-	if ref.GrandparentRatingKey == "" || p.reader == nil {
-		return false
+	if p.reader == nil || len(p.labels) == 0 {
+		return false, nil
+	}
+	if ref.GrandparentRatingKey == "" {
+		// No ErrUnread: asking again would never name the show.
+		slog.Debug("episode without a show left alone", "episode", ref.ShortName())
+		return true, nil
 	}
 	show, err := p.reader.ShowMetadata(ctx, plex.RatingKey(ref.GrandparentRatingKey))
 	if err != nil {
-		slog.Debug("ignore: show metadata fetch failed, not skipping",
-			"show", ref.GrandparentTitle, "error", err)
-		return false
+		return true, fmt.Errorf("%w: %w", ErrUnread, err)
 	}
 	if p.ignoreShowLabels(show.Label) {
 		slog.Debug("show ignored", "show", ref.GrandparentTitle)
-		return true
+		return true, nil
 	}
-	return false
+	return false, nil
 }

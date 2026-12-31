@@ -71,7 +71,7 @@ To go back to a variable, replace its `_FILE` entry in the service, such as `- P
 
 Add a label to a show in Plex to leave it out. By default the labels are `PAL_IGNORE` and `PLS_IGNORE`. `IGNORE_LABELS` takes a comma-separated list. Setting it replaces both defaults, so list them again if you still want them. `IGNORE_LIBRARIES` takes a comma-separated list of library names to leave out entirely. Both match the exact name, with upper and lower case counted. The start-up log shows how many entries each list holds, not the names.
 
-A show you leave out is never changed, and plex-language-sync does not learn your language habits from it either.
+A show you leave out is never changed, and plex-language-sync does not learn your language habits from it either. When the app cannot read a show's labels, it leaves the show alone and asks again: about every 10 seconds while you watch, and for a new episode after 10 seconds, then ever later for an hour, and in the next deep scan unless that is off.
 
 ## How far a subtitle match may reach
 
