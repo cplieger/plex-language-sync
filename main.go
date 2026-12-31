@@ -271,19 +271,22 @@ func run() int {
 	// which writes the store's log again.
 	lost := endWhenLost(ctx, st.Stopped(), cancel)
 
-	wsCfg := notify.DefaultConfig()
-	wsCfg.Loop = live.websocket
-	notify.NewListener(client, wsCfg).Listen(ctx, &notifyAdapter{
+	adapter := &notifyAdapter{
 		syncer:        syncer,
 		cfg:           &cfg,
 		users:         um,
 		client:        client,
 		announced:     new(recent.Keys),
-		retries:       &seedRetries{wg: &wg},
+		retries:       new(seedRetries),
 		ignore:        ignorePolicy,
 		resolveStalls: &resolveStallCounter{},
 		metrics:       metrics,
-	})
+	}
+	wg.Go(func() { adapter.retries.run(ctx, adapter.seedAnnounced) })
+
+	wsCfg := notify.DefaultConfig()
+	wsCfg.Loop = live.websocket
+	notify.NewListener(client, wsCfg).Listen(ctx, adapter)
 
 	if lost.Load() {
 		return 1
@@ -890,7 +893,7 @@ func (n *notifyAdapter) handleTimeline(ctx context.Context, entries []notify.Tim
 	}
 	for i := range entries {
 		if notify.IsRelevantTimelineEntry(&entries[i]) && !n.seedAnnounced(ctx, &entries[i]) {
-			n.retries.add(ctx, &entries[i], n.seedAnnounced)
+			n.retries.add(&entries[i])
 		}
 	}
 }

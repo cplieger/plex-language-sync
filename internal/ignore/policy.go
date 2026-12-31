@@ -109,7 +109,9 @@ func (p *Policy) ShouldSkipEpisode(ctx context.Context, ref *streams.Episode) (b
 		return false, nil
 	}
 	if ref.GrandparentRatingKey == "" {
-		return true, fmt.Errorf("%w: Plex names no show for the episode", ErrUnread)
+		// No ErrUnread: asking again would never name the show.
+		slog.Debug("episode without a show left alone", "episode", ref.ShortName())
+		return true, nil
 	}
 	show, err := p.reader.ShowMetadata(ctx, plex.RatingKey(ref.GrandparentRatingKey))
 	if err != nil {

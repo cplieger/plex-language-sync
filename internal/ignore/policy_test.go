@@ -127,12 +127,11 @@ func TestPolicyShouldSkipEpisode(t *testing.T) {
 			want:   false,
 		},
 		{
-			name:    "an episode that names no show counts as a match",
-			labels:  []string{"SKIP"},
-			ref:     &streams.Episode{LibraryTitle: textsafe.NewUntrusted("TV"), GrandparentRatingKey: ""},
-			reader:  &stubReader{show: &plex.Show{}},
-			want:    true,
-			wantErr: ErrUnread,
+			name:   "an episode that names no show counts as a match",
+			labels: []string{"SKIP"},
+			ref:    &streams.Episode{LibraryTitle: textsafe.NewUntrusted("TV"), GrandparentRatingKey: ""},
+			reader: &stubReader{show: &plex.Show{}},
+			want:   true,
 		},
 		{
 			// A non-empty grandparent with a nil reader must still skip

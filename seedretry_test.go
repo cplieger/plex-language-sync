@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"slices"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,8 +16,8 @@ import (
 // unreadUntil is a show whose labels cannot be read before a time.
 type unreadUntil struct {
 	readable time.Time
-	asked    []time.Duration
 	start    time.Time
+	asked    []time.Duration
 }
 
 func (u *unreadUntil) ShouldSkipEpisode(context.Context, *streams.Episode) (bool, error) {
@@ -29,23 +28,24 @@ func (u *unreadUntil) ShouldSkipEpisode(context.Context, *streams.Episode) (bool
 	return false, nil
 }
 
-func TestANewEpisodeIsAskedForAgain(t *testing.T) {
-	seconds := func(all ...int) (out []time.Duration) {
-		for _, s := range all {
-			out = append(out, time.Duration(s)*time.Second)
-		}
-		return out
+func seconds(all ...int) (out []time.Duration) {
+	for _, s := range all {
+		out = append(out, time.Duration(s)*time.Second)
 	}
+	return out
+}
+
+// theHour is when an episode is asked for that is never answered.
+var theHour = seconds(10, 30, 70, 150, 310, 610, 910, 1210, 1510, 1810, 2110, 2410, 2710, 3010, 3310, 3610)
+
+func TestANewEpisodeIsAskedForAgain(t *testing.T) {
 	for name, c := range map[string]struct {
-		readable time.Duration
 		want     []time.Duration
+		readable time.Duration
 		seeded   bool
 	}{
 		"until the labels can be read": {readable: time.Minute, want: seconds(0, 10, 30, 70), seeded: true},
-		"for an hour at most": {
-			readable: 24 * time.Hour,
-			want:     seconds(0, 10, 30, 70, 150, 310, 610, 910, 1210, 1510, 1810, 2110, 2410, 2710, 3010, 3310, 3610),
-		},
+		"for an hour at most":          {readable: 24 * time.Hour, want: append(seconds(0), theHour...)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -56,56 +56,65 @@ func TestANewEpisodeIsAskedForAgain(t *testing.T) {
 				adapter.ignore = show
 
 				adapter.OnTimeline(t.Context(), createdEpisode)
-				adapter.OnTimeline(t.Context(), createdEpisode)
-				adapter.retries.wg.Wait()
+				go adapter.retries.run(t.Context(), adapter.seedAnnounced)
+				time.Sleep(c.want[len(c.want)-1] + time.Second)
+				synctest.Wait()
+				seeded := adapter.announced.Seen("1")
+				time.Sleep(3 * time.Hour)
+				synctest.Wait()
 
-				show.asked = show.asked[1:] // the second announcement asked at once too
 				if !slices.Equal(show.asked, c.want) {
 					t.Errorf("asked after %v, want %v", show.asked, c.want)
 				}
-				if got := adapter.announced.Seen("1"); got != c.seeded {
-					t.Errorf("seeded = %v, want %v", got, c.seeded)
+				if seeded != c.seeded {
+					t.Errorf("seeded = %v, want %v", seeded, c.seeded)
 				}
 			})
 		})
 	}
 }
 
-// An episode announced while others wait has its own waits and its own hour.
-func TestALaterEpisodeWaitsByItself(t *testing.T) {
+// Each episode has its own waits and its own hour, also beside a slow answer.
+func TestEachEpisodeWaitsByItself(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		start, asked := time.Now(), map[string][]time.Duration{}
-		never := func(_ context.Context, e *notify.TimelineEntry) bool {
-			asked[e.ItemID] = append(asked[e.ItemID], time.Since(start))
-			return false
+		since, asked := map[string]time.Time{}, map[string][]time.Duration{}
+		r := new(seedRetries)
+		add := func(id string) {
+			since[id] = time.Now()
+			r.add(&notify.TimelineEntry{ItemID: id})
 		}
-		r := &seedRetries{wg: new(sync.WaitGroup)}
-		r.add(t.Context(), &notify.TimelineEntry{ItemID: "1"}, never)
-		time.Sleep(59*time.Minute + 5*time.Second)
-		r.add(t.Context(), &notify.TimelineEntry{ItemID: "2"}, never)
-		r.wg.Wait()
-
-		if got := asked["2"]; len(got) != len(asked["1"]) || got[0] > 59*time.Minute+20*time.Second {
-			t.Errorf("the later episode was asked for after %v, want as often as the first, %d times, and within 15 seconds", got, len(asked["1"]))
+		add("1")
+		go r.run(t.Context(), func(_ context.Context, e *notify.TimelineEntry) bool {
+			asked[e.ItemID] = append(asked[e.ItemID], time.Since(since[e.ItemID]))
+			return false
+		})
+		time.Sleep(59*time.Minute + 50*time.Second)
+		synctest.Wait()
+		add("2")
+		time.Sleep(3 * time.Hour)
+		synctest.Wait()
+		if !slices.Equal(asked["1"], theHour) || !slices.Equal(asked["2"], theHour) {
+			t.Errorf("asked after %v and %v, want both after %v", asked["1"], asked["2"], theHour)
 		}
 	})
 }
 
-func TestTheRetriesOfNewEpisodesEndWithTheApp(t *testing.T) {
+// The retry finds the episode marked by the announcement that is seeding it, and
+// that one fails: the episode stays.
+func TestAnEpisodeAnnouncedAnewDuringTheRetryStays(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s, client := newFakePlex(t)
-		s.SetItems("1", plexapi.Item{RatingKey: "1", Type: plexapi.TypeEpisode})
-		adapter := newTestAdapter(t, client, false, true)
-		show := &unreadUntil{start: time.Now(), readable: time.Now().Add(24 * time.Hour)}
-		adapter.ignore = show
-		ctx, cancel := context.WithCancel(t.Context())
-
-		adapter.OnTimeline(ctx, createdEpisode)
-		cancel()
-		adapter.retries.wg.Wait()
-
-		if took := time.Since(show.start); took != 0 {
-			t.Errorf("the retries went on for %v after the stop", took)
+		r, entry, asked := new(seedRetries), &notify.TimelineEntry{ItemID: "1"}, 0
+		r.add(entry)
+		go r.run(t.Context(), func(context.Context, *notify.TimelineEntry) bool {
+			if asked++; asked == 1 {
+				r.add(entry)
+			}
+			return true
+		})
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if asked != 2 {
+			t.Errorf("asked %d times, want 2: once more after the new announcement", asked)
 		}
 	})
 }

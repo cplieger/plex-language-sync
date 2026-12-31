@@ -23,10 +23,8 @@ const (
 // announced them. An episode that is played before it is seeded passes Plex's
 // default for the user's pick, so the daily deep scan alone would be late.
 type seedRetries struct {
-	wg      *sync.WaitGroup
 	waiting []seedRetry
 	mu      sync.Mutex
-	running bool
 }
 
 // seedRetry is one episode with its own waits.
@@ -34,33 +32,32 @@ type seedRetry struct {
 	entry       notify.TimelineEntry
 	since, next time.Time
 	wait        time.Duration
+	again       bool // announced anew since it was last asked for
 }
 
-// add has seed asked for entry again, by one goroutine for all entries that ends
-// with ctx or when none is left. seed reports whether it is done with one.
-func (r *seedRetries) add(ctx context.Context, entry *notify.TimelineEntry, seed func(context.Context, *notify.TimelineEntry) bool) {
+// add keeps entry to be asked for again.
+func (r *seedRetries) add(entry *notify.TimelineEntry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	same := func(w seedRetry) bool { return w.entry.ItemID == entry.ItemID }
-	if ctx.Err() != nil || len(r.waiting) >= maxSeedRetries || slices.ContainsFunc(r.waiting, same) {
-		return
+	for i := range r.waiting {
+		if r.waiting[i].entry.ItemID == entry.ItemID {
+			r.waiting[i].again = true
+			return
+		}
 	}
-	now := time.Now()
-	r.waiting = append(r.waiting, seedRetry{entry: *entry, since: now, next: now.Add(firstSeedRetry), wait: firstSeedRetry})
-	if !r.running {
-		r.running = true
-		r.wg.Go(func() { r.run(ctx, seed) })
+	if len(r.waiting) < maxSeedRetries {
+		now := time.Now()
+		r.waiting = append(r.waiting, seedRetry{entry: *entry, since: now, next: now.Add(firstSeedRetry), wait: firstSeedRetry})
 	}
 }
 
+// run has seed asked for each entry whose wait is over, until ctx ends. seed
+// reports whether it is done with one. ctx is the app's and not the one of the
+// Plex listener, whose requests beat the listener's health loop.
 func (r *seedRetries) run(ctx context.Context, seed func(context.Context, *notify.TimelineEntry) bool) {
 	for httpclient.SleepCtx(ctx, firstSeedRetry) == nil {
-		done := make(map[string]bool)
 		for _, w := range r.due() {
-			done[w.entry.ItemID] = seed(ctx, &w.entry)
-		}
-		if r.settle(done) {
-			return
+			r.settle(w.entry.ItemID, seed(ctx, &w.entry))
 		}
 	}
 }
@@ -69,25 +66,30 @@ func (r *seedRetries) run(ctx context.Context, seed func(context.Context, *notif
 func (r *seedRetries) due() []seedRetry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(r.waiting), func(w seedRetry) bool { return time.Now().Before(w.next) })
+	var out []seedRetry
+	for i := range r.waiting {
+		if w := &r.waiting[i]; !time.Now().Before(w.next) {
+			w.again = false
+			out = append(out, *w)
+		}
+	}
+	return out
 }
 
-// settle takes out the entries that are done or have waited long enough, doubles
-// the wait of the others that were asked for, and reports whether none is left.
-func (r *seedRetries) settle(asked map[string]bool) bool {
+// settle takes out an entry that was asked for when it is done or has waited long
+// enough, and doubles its wait otherwise. One that was announced anew meanwhile
+// stays, because that announcement could not be handled either.
+func (r *seedRetries) settle(id string, done bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now()
+	r.waiting = slices.DeleteFunc(r.waiting, func(w seedRetry) bool {
+		return w.entry.ItemID == id && !w.again && (done || now.Sub(w.since) >= seedRetryFor)
+	})
 	for i := range r.waiting {
-		if w := &r.waiting[i]; !now.Before(w.next) {
+		if w := &r.waiting[i]; w.entry.ItemID == id {
 			w.wait = min(2*w.wait, longestSeedRetry)
 			w.next = now.Add(w.wait)
 		}
 	}
-	r.waiting = slices.DeleteFunc(r.waiting, func(w seedRetry) bool {
-		done, was := asked[w.entry.ItemID]
-		return done || was && now.Sub(w.since) >= seedRetryFor
-	})
-	r.running = len(r.waiting) > 0
-	return !r.running
 }
