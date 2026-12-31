@@ -43,7 +43,7 @@ No label carries a user name, a show or a token, because every label takes its v
 
 | `code` | 1 means |
 | --- | --- |
-| `store_gone` | The file was deleted or replaced while the app ran, or its disk is gone. The app goes on with what it knew and keeps no new choice |
+| `store_gone` | The file was deleted or replaced while the app ran, or its folder is no longer there. A disk that answers with errors shows as `store_saves_failing` instead. The app goes on with what it knew and keeps no new choice |
 | `store_damaged` | The nightly check found damage in the file. It stays until a later check finds none |
 | `store_disk_low` | The disk of `/data` has less than 256 MB left, or less than the file is large |
 | `store_limit_near`, `store_limit_reached` | Never, because the app sets no limit for the file |
@@ -66,7 +66,7 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 - The first line of each start, `lifecycle.app.started`, names the version. `docker exec plex-language-sync /plex-language-sync version` prints it too.
 - At start it logs `configuration loaded` with every setting except `ALLOWED_HOSTS` and the proxy variables, showing of `PLEX_URL` only the server, the token and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and each ignore list as its number of entries. Then come `connected to plex server` and `authenticated as admin user`.
 - When someone besides the container user can reach the app's folder in `/data`, the start logs `sqlitestore.folder.reach_wide` once at WARN and goes on. `reach` says who.
-- With a memory limit on the container, the app keeps to most of it. A `memlimit.limit.near` warning means that the container needs more memory. The variable `GOMEMLIMIT` sets a limit of your own in its place.
+- With a memory limit of 88 MiB or more on the container, the app keeps to most of it. A `memlimit.limit.near` warning means that the container needs more memory. The variable `GOMEMLIMIT` sets a limit of your own in its place.
 - When a call to Plex or plex.tv gets no usable answer, `error` says why in one sentence. Where one is known, `cause` beside it has a short word for it, such as `refused`, `dns`, `timeout` or `tls`. An answer that refuses the call stands in `error` with its status, such as `401 Unauthorized`.
 - Each play that sets or changes a choice logs `play event detected`, and each new or updated episode logs `library scan event detected`.
 - A subtitle matched past the `other-region` tier logs `track language substituted` with the codes and the `match_tier`. Closer matches log `track language matched` at DEBUG.
@@ -82,7 +82,7 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 
 ERROR lines are kept for failures that need you. Two kinds stop the start: a bad setting, and a store in `/data` that cannot be opened, logged as `store.open.refused` with the reason and the fix. Six come while the app runs: a WebSocket connection that keeps failing to reconnect, a save or a read of `/data` that failed, logged as `cache save failed` or `cache read failed` at most once a minute, a nightly backup that failed, logged as `backup.failed` and tried again every 15 minutes, damage that the nightly check found, logged as `sqlitestore.damage.found`, a file that is no longer in its place, logged as `sqlitestore.file.not_in_place`, and a disk that did not confirm a save, after which the app starts again. What is wrong with the store or its backups has a `condition.state.began` line beside these, which `PlexLanguageSyncErrorLog` does not count.
 
-The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `cache read failed`, `backup.failed`, `backup.made`, `sqlitestore.damage.found` and the `level=ERROR` lines. The deep scan, token refresh and backup lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
+The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `cache read failed`, `backup.failed`, `backup.made`, `sqlitestore.damage.found`, `condition.state.*` with `code=store_gone`, `lifecycle.app.started` and the `level=ERROR` lines. The deep scan, token refresh, backup and start lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
 
 ### What is written down about people
 
@@ -108,7 +108,7 @@ Load [`alerts/promql.yaml`](../alerts/promql.yaml) into your Prometheus-compatib
 | `PlexLanguageSyncCacheSaveFailed` | both | a save to `/data` or a read from it failed in the last hour | warning |
 | `PlexLanguageSyncBackupLate` | both | last night's backup is 3 hours late, or in `logql.yaml` it failed 9 times in 3 hours or none was made for 51 hours | warning |
 | `PlexLanguageSyncStoreDamaged` | both | the nightly check found damage in the file in `/data` | warning |
-| `PlexLanguageSyncStoreGone` | both | the file in `/data` has not been in its place for 5 minutes, such as after its folder was deleted or its disk was lost | warning |
+| `PlexLanguageSyncStoreGone` | both | the file in `/data` has not been in its place for 5 minutes, such as after its folder was deleted | warning |
 | `PlexLanguageSyncErrorLog` | `logql.yaml` | 3 or more ERROR lines in 15 minutes, such as a token Plex rejects or a WebSocket that will not reconnect | warning |
 
 Each rule's description in its file says what to check first when it fires. Notes on each rule:
