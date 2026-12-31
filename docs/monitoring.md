@@ -82,9 +82,11 @@ The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=t
 
 ### What is written down about people
 
-At the default `LOG_LEVEL`, the log names the user, the show and the episode each time somebody picks other tracks, a new episode is set for them or their language habits change. With `debug` it does so for every play. With `warn` only a fault names somebody. The app writes only to the container log and keeps no log file of its own, so your Docker log settings and your log collector decide how long these lines stay and who can read them.
+At the default `LOG_LEVEL`, the log names the user each time somebody picks other tracks, together with the show and the episode. It also names them when the app sets up a new episode for them, with the other user if it copied that user's choice, and when their language preferences change. The start names the owner of the server. A user you stop sharing with appears by the number Plex gives them.
 
-[`/data`](configuration.md#what-is-kept-in-data) keeps each user's choices, language habits and the episodes the app set for them. A user stands there under the number Plex gives them, without a name. A choice somebody has changed since stays in the backups until the last backup that holds it is replaced.
+With `debug` there is a line for every play, and a play that fits no user has the device's ID instead. With `warn`, only faults name somebody. The app writes only to the container log and keeps no log file of its own, so your Docker log settings and your log collector decide how long these lines stay and who can read them.
+
+[`/data`](configuration.md#what-is-kept-in-data) keeps each user's choices and language preferences, and for each episode the app set, when it did so and whose choice it followed. Users stand there by the number Plex gives them, without a name. A choice that has changed since can stay in the backups until those are replaced.
 
 ## Alerting
 
