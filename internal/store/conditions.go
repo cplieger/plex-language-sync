@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -27,6 +28,9 @@ var Codes = health.Codes{
 	{Name: backup.CondOldStay, Level: health.LevelWarning, Meaning: "A backup that is too old could not be removed."},
 }
 
+// sizeCodes are those of Codes that come from the size of the file or the disk.
+var sizeCodes = []string{sqlitestore.CondFull, sqlitestore.CondNearFull, sqlitestore.CondDiskLow, sqlitestore.CondLogLong}
+
 // began is when each condition was first read since it last ended.
 type began struct {
 	at map[string]time.Time
@@ -37,11 +41,16 @@ type began struct {
 // instance, so the configured ones are nil.
 func (s *Store) Conditions(ctx context.Context) ([]health.Condition, map[string][]string, error) {
 	state, err := s.db.State(ctx)
-	if err != nil {
+	if err != nil && (errors.Is(err, sqlitestore.ErrClosed) || ctx.Err() != nil) {
 		return nil, nil, err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	holds := append(state.Conditions(), s.backups.State(now).Conditions...)
+	holds := state.Conditions()
+	if err != nil {
+		// A file too damaged to say its size: what was found out before stands.
+		holds = slices.DeleteFunc(holds, func(c string) bool { return slices.Contains(sizeCodes, c) })
+	}
+	holds = append(holds, s.backups.State(now).Conditions...)
 	s.began.mu.Lock()
 	defer s.began.mu.Unlock()
 	at := make(map[string]time.Time, len(holds))

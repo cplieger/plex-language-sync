@@ -50,8 +50,8 @@ groups:
           summary: "plex-language-sync emitting repeated ERROR logs"
           description: >
             plex-language-sync logged 3 or more ERROR lines in 15m. The cause
-            is a bad setting, a store in /data that does not open or save, or a
-            WebSocket that will not reconnect. Read the lines.
+            is a bad setting, a store in /data that is damaged or does not open
+            or save, or a WebSocket that will not reconnect. Read the lines.
       - alert: PlexLanguageSyncResolutionStalled
         expr: |
           sum by (container) (count_over_time(

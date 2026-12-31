@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -328,6 +329,47 @@ func TestCodesAreAllThatTheLibraryHas(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("Codes has %v, the library %v", got, want)
 	}
+}
+
+// A file whose first page is damaged cannot say its size, and is the one that has
+// to be told.
+func TestAFileThatCannotBeReadIsToldAsDamaged(t *testing.T) {
+	folder := t.TempDir()
+	s := open(t, folder)
+	f, err := os.OpenFile(filepath.Join(folder, liveFolder, fileName+".db"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt(make([]byte, 100), 0)
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	save(t, server(t, s, "plex"), pick("show", 1, "ann", "jpn", 100), nil)
+	if _, err := s.db.State(t.Context()); err == nil || errors.Is(err, sqlitestore.ErrClosed) {
+		t.Fatalf("State = %v, want an error of the damaged page, or this test shows nothing", err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	var night sync.WaitGroup
+	night.Go(func() { s.Nights(ctx) })
+	var codes []string
+	for !slices.Contains(codes, sqlitestore.CondDamaged) && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+		now, _, err := s.Conditions(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes = nil
+		for _, c := range now {
+			codes = append(codes, c.Code)
+		}
+	}
+	stop()
+	night.Wait()
+	if !slices.Contains(codes, sqlitestore.CondDamaged) || slices.ContainsFunc(codes, func(c string) bool { return slices.Contains(sizeCodes, c) }) {
+		t.Errorf("conditions = %v, want %s and nothing on the size", codes, sqlitestore.CondDamaged)
+	}
+	_ = s.Close(t.Context())
 }
 
 func TestNoNightlyBackupIsLateWhenOff(t *testing.T) {
