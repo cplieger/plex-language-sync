@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/core/filesafe"
+	"github.com/cplieger/go/core/lifecycle"
 	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpclient/v2"
@@ -65,10 +66,6 @@ const sharedBackups = "/backups"
 // file) inside dataDir.
 const lastRunStampName = ".plex-language-sync-last-run"
 
-// version is the release this binary is, stamped by the Dockerfile's
-// BUILD_VERSION build argument; an unstamped build reports "dev".
-var version = "dev"
-
 // shutdownWaitBudget bounds how long run() waits for the background loops
 // (user-token refresh and scheduler) before it closes the store. A save that
 // runs then is waited for apart, and every earlier one is on the disk.
@@ -82,6 +79,9 @@ const storeCloseBudget = 3 * time.Second
 // ---------------------------------------------------------------------------
 
 func main() {
+	if versionCommand(os.Args[1:], os.Stdout) {
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "health" {
 		runHealthProbe(healthMarkerPath)
 	}
@@ -106,6 +106,8 @@ func run() int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	setupLog()
+	lifecycle.Begin(nil, "plex-language-sync", version)
 	cfg := loadConfig()
 	logConfig(&cfg)
 

@@ -87,13 +87,17 @@ func (r *refusals) misspelled(key envx.Key, want string) {
 	r.add("a setting has a value the app does not understand", "key", key.String(), "want", want)
 }
 
+func setupLog() *slog.LevelVar {
+	return slogx.Setup(slogx.Options{Level: slog.LevelInfo, Cause: httpclient.CauseWord})
+}
+
 // loadConfig reads environment variables into a config value, applying the
 // defaults. It ends the process via os.Exit(1), after an ERROR for each, when
 // settings are missing, unreadable or not understood. LOG_LEVEL alone falls back.
 func loadConfig() config {
 	// The handler goes in before the first envx read, so a malformed value is told
 	// through it. LOG_LEVEL applies last, so no threshold hides a refusal.
-	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo, Cause: httpclient.CauseWord})
+	levelVar := setupLog()
 	var r refusals
 	cfg := config{
 		plexURL:          requireEnv(&r, envx.K("PLEX_URL")).Reveal(),

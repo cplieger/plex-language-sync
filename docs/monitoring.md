@@ -62,6 +62,7 @@ No alert reads `store_disk_low`, since how full a disk may get is yours to decid
 
 The app writes `key=value` text lines to standard error, with times in UTC.
 
+- The first line of each start, `lifecycle.app.started`, names the version. `docker exec plex-language-sync /plex-language-sync version` prints it too.
 - At start it logs `configuration loaded` with every setting except `ALLOWED_HOSTS` and the proxy variables, showing of `PLEX_URL` only the server, the token and `METRICS_LISTEN_ADDR` only as `configured` or `unset`, and each ignore list as its number of entries. Then come `connected to plex server` and `authenticated as admin user`.
 - When someone besides the container user can reach the app's folder in `/data`, the start logs `sqlitestore.folder.reach_wide` once at WARN and goes on. `reach` says who.
 - When a call to Plex or plex.tv gets no usable answer, `error` says why in one sentence. Where one is known, `cause` beside it has a short word for it, such as `refused`, `dns`, `timeout` or `tls`. An answer that refuses the call stands in `error` with its status, such as `401 Unauthorized`.
