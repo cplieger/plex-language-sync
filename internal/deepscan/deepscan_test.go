@@ -384,7 +384,7 @@ func TestProcessRecentlyAddedEpisode_SkipsIgnoredShow(t *testing.T) {
 }
 
 // A show whose labels cannot be read counts as one that could not be fetched:
-// nothing is seeded or marked, and the replay's breaker sees it.
+// nothing is seeded or marked. It never ends the replay of the other shows.
 func TestUnreadLabelsCountAsAFailedFetch(t *testing.T) {
 	t.Parallel()
 	ep := &streams.Episode{RatingKey: "100", GrandparentRatingKey: "42", Type: plex.TypeEpisode}
@@ -404,8 +404,8 @@ func TestUnreadLabelsCountAsAFailedFetch(t *testing.T) {
 	if a, _ := added.summary(); a != 1 {
 		t.Errorf("the sweep counts %d failures, want 1", a)
 	}
-	if r, _ := replayed.summary(); r != 1 || inARow.Load() != 1 {
-		t.Errorf("the replay counts %d failures, %d in a row, want 1 and 1", r, inARow.Load())
+	if r, _ := replayed.summary(); r != 1 || inARow.Load() != 0 {
+		t.Errorf("the replay counts %d failures, %d for its breaker, want 1 and 0", r, inARow.Load())
 	}
 }
 

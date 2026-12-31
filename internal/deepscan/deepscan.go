@@ -456,14 +456,14 @@ func (s *Scheduler) processHistoryItem(
 			"key", textsafe.SanitizeSingleLine(item.RatingKey), "user", userID, "error", fetchErr)
 		return
 	}
+	consecutiveErrors.Store(0)
 	err := s.sync.Reconcile(ctx, userID, ep, "scheduler")
 	if errors.Is(err, ignore.ErrUnread) {
-		consecutiveErrors.Add(1)
+		// Not for the breaker: Plex answers, and one show must not end the replay.
 		slog.Log(ctx, faults.record(err), "scheduler: skipping history item, fetch failed",
 			"key", textsafe.SanitizeSingleLine(item.RatingKey), "user", userID, "error", err)
 		return
 	}
-	consecutiveErrors.Store(0)
 	if err != nil {
 		s.broken.Store(true)
 		slog.Debug("scheduler: history replay stopped", "user", userID, "error", err)

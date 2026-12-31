@@ -1000,25 +1000,30 @@ func TestWaitForBackgroundLoops_budgetExceeded_onlyRefreshStuck(t *testing.T) {
 	}
 }
 
-type fakeIgnoreChecker struct{ skip bool }
+type fakeIgnoreChecker struct {
+	err  error
+	skip bool
+}
 
 func (f fakeIgnoreChecker) ShouldSkipEpisode(context.Context, *streams.Episode) (bool, error) {
-	return f.skip, nil
+	return f.skip, f.err
 }
 
 func TestHandleTimeline_ignoredEpisodeNotMarked(t *testing.T) {
 	s, client := newFakePlex(t)
 	s.SetItems("1", plexapi.Item{RatingKey: "1", Type: plexapi.TypeEpisode})
-	adapter := newTestAdapter(t, client, false, true)
-	adapter.ignore = fakeIgnoreChecker{skip: true}
+	for name, check := range map[string]fakeIgnoreChecker{"left out": {skip: true}, "labels unread": {skip: true, err: ignore.ErrUnread}} {
+		adapter := newTestAdapter(t, client, false, true)
+		adapter.ignore = check
 
-	adapter.OnTimeline(t.Context(), createdEpisode)
+		adapter.OnTimeline(t.Context(), createdEpisode)
 
-	if len(s.Requests()) == 0 {
-		t.Fatal("handleTimeline never fetched the item; it bailed before the ignore check, so the not-marked assertion is vacuous")
-	}
-	if adapter.announced.Seen("1") {
-		t.Error("handleTimeline marked an ignored episode processed; the ignore gate (sole ignore enforcement for the scan/timeline path) regressed")
+		if len(s.Requests()) == 0 {
+			t.Fatal("handleTimeline never fetched the item; it bailed before the ignore check, so the not-marked assertion is vacuous")
+		}
+		if adapter.announced.Seen("1") {
+			t.Errorf("%s: handleTimeline marked the episode processed; the ignore gate (sole ignore enforcement for the scan/timeline path) regressed", name)
+		}
 	}
 }
 
