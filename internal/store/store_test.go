@@ -543,7 +543,8 @@ func TestOldChangesGoWithoutANewOne(t *testing.T) {
 		if kept() != 1 {
 			t.Error("a change was gone before its time")
 		}
-		time.Sleep(48 * time.Hour)
+		// Not at the instant of the store's own look, which would run beside this one.
+		time.Sleep(49 * time.Hour)
 		if kept() != 0 {
 			t.Error("a change was there after its time")
 		}
