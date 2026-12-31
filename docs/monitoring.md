@@ -86,7 +86,7 @@ At the default `LOG_LEVEL`, the log names the user, the show and the episode the
 
 With `debug` there is a line for every episode somebody plays. A play the app cannot match to a user has the device's ID there, and so has the warning the app writes when that goes on. With `warn`, only faults name somebody. The app writes only to the container log and keeps no log file of its own, so your Docker log settings and your log collector decide how long these lines stay and who can read them.
 
-[`/data`](configuration.md#what-is-kept-in-data) keeps each user's choices with the show and the time, their language preferences, and for each episode the app set, when it did so and whose choice it followed. Users stand there by the number Plex gives them, without a name. What the app knows of a user stays when you stop sharing with them. A choice that has changed since can stay in the backups until those are replaced.
+[`/data`](configuration.md#what-is-kept-in-data) keeps each user's choices with the show and the time, their language preferences, and for each episode the app set, when it did so and whose choice it followed. Users stand there by the number Plex gives them. The [list of changes](how-it-works.md#looking-up-what-the-app-changed) names them, with the show and the episode, for 90 days. What the app knows of a user stays when you stop sharing with them. What is gone or replaced stays in the backups until the last one that holds it is replaced.
 
 ## Alerting
 

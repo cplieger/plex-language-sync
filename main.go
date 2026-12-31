@@ -88,6 +88,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "store" {
 		os.Exit(runStoreCommand(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && (os.Args[1] == "changes" || os.Args[1] == "scan") {
+		os.Exit(runAdminCommand(os.Args[1], os.Args[2:], os.Stdout, os.Stderr))
+	}
 	os.Exit(run())
 }
 
@@ -167,6 +170,8 @@ func run() int {
 	live.ready()
 	metrics.Conditions(store.Codes, st.Conditions)
 	wg.Go(func() { st.Nights(ctx) })
+	var asked atomic.Pointer[deepscan.Scheduler]
+	wg.Go(func() { serveAdmin(ctx, st.Changes, &asked) })
 
 	// Establish the initial Plex connection and resolve the admin user. A
 	// transient failure (Plex down or unreachable at boot) marks the container
@@ -237,7 +242,7 @@ func run() int {
 			Metrics:    metrics,
 		},
 	)
-	scans <- deepscan.New(
+	scan := deepscan.New(
 		deepscan.Config{
 			Interval: cfg.schedulerInterval,
 			Enable:   cfg.schedulerEnabled,
@@ -254,6 +259,8 @@ func run() int {
 			Liveness:   live.deepScanBeater(),
 		},
 	)
+	scans <- scan
+	asked.Store(scan)
 
 	// Join on RefreshLoop and deepscan.Run at shutdown, so work in flight ends
 	// before the store closes.

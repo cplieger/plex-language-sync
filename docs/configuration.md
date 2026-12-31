@@ -115,7 +115,8 @@ The app reads these once at start. A proxy needs a scheme, `http://` or `https:/
 
 | Name | Holds |
 | --- | --- |
-| `sqlite-live/` | The SQLite file `plex-language-sync.db`: each user's choice for a show or season, their language habits, and the tracks the app last set on each episode |
+| `sqlite-live/` | The SQLite file `plex-language-sync.db`: each user's choice for a show or season, their language habits, the tracks the app last set on each episode, and what it changed in the last 90 days |
+| `admin/` | The socket that the commands [`changes`](how-it-works.md#looking-up-what-the-app-changed) and [`scan`](how-it-works.md#the-daily-deep-scan) use to ask the running app |
 | `backups/` | The newest nightly backups of that file, unless you mount a folder at `/backups` |
 | `.plex-language-sync-last-run` | When the last deep scan finished, so a restart keeps the daily schedule |
 

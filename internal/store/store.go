@@ -1,6 +1,7 @@
 // Package store keeps what the app has learned in one SQLite file: each
 // person's choice for a show, the subtitle language that goes with an audio
-// language, and what the app itself left on each episode. All of it belongs to
+// language, what the app itself left on each episode, and for some time what it
+// changed there. All of it belongs to
 // the Plex server it was learned on, so another server starts empty and the
 // first one finds its own again.
 package store
@@ -69,7 +70,7 @@ create table applied(
 	primary key(server, user, episode)
 ) strict, without rowid;`
 
-var part = sqlitestore.Part{Name: "app", Steps: []sqlitestore.Step{{SQL: tables}}}
+var part = sqlitestore.Part{Name: "app", Steps: []sqlitestore.Step{{SQL: tables}, {SQL: changes}}}
 
 // Store is the open file.
 type Store struct {
