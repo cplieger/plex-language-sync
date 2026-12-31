@@ -97,6 +97,22 @@ groups:
             The nightly check found damage in the file with what the app learned.
             Bring back a backup with `store restore`, and look at the disk. The
             damaged file makes no new backup.
+      # The app repeats the line every hour while the file is gone.
+      - alert: PlexLanguageSyncStoreGone
+        expr: |
+          last_over_time(
+            {container="plex-language-sync"} |= `msg=condition.state.` |= `code=store_gone`
+            | logfmt standing | unwrap standing [150m]
+          ) by (container) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "plex-language-sync's file in /data is gone"
+          description: >
+            The app goes on with what it knew and keeps no new choice. Bring the
+            disk or the folder back. After a folder that was deleted is made
+            again, restart the container.
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: |
           sum by (container) (count_over_time(

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/apptest/alertrules"
@@ -50,6 +51,7 @@ func TestLogQLRules(t *testing.T) {
 		failBackup(t)
 		makeBackup(t)
 		damageStore(t)
+		loseStore(t)
 	})
 	for _, line := range lines {
 		if alertrules.Matches(t, "alerts/logql.yaml", "PlexLanguageSyncErrorLog", line) && !strings.Contains(line, "level=ERROR") {
@@ -72,6 +74,7 @@ func TestLogQLRules(t *testing.T) {
 			"PlexLanguageSyncCacheSaveFailed":     "",
 			"PlexLanguageSyncBackupLate":          "",
 			"PlexLanguageSyncStoreDamaged":        "",
+			"PlexLanguageSyncStoreGone":           "",
 		},
 	})
 }
@@ -180,6 +183,25 @@ func damageStore(t *testing.T) {
 	if err := st.Close(t.Context()); err != nil {
 		t.Error(err)
 	}
+}
+
+// loseStore deletes the folder of an open store and waits for the line that says so.
+func loseStore(t *testing.T) {
+	t.Helper()
+	folder := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		st, err := store.Open(t.Context(), folder, "test", store.Nightly{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(filepath.Join(folder, "sqlite-live")); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithTimeout(t.Context(), 90*time.Second)
+		defer stop()
+		st.LogConditions(ctx)
+		_ = st.Close(t.Context())
+	})
 }
 
 // makeBackup has the command make a backup of a new store, as a night does.

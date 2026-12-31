@@ -42,6 +42,7 @@ func TestPromQLRules(t *testing.T) {
 			"PlexLanguageSyncCacheSaveFailed":     "",
 			"PlexLanguageSyncBackupLate":          "",
 			"PlexLanguageSyncStoreDamaged":        "",
+			"PlexLanguageSyncStoreGone":           "",
 		},
 	})
 }
