@@ -306,7 +306,7 @@ tests:
               id: plex-language-sync
             exp_annotations:
               summary: "plex-language-sync's file in /data is gone"
-              description: "The app goes on with what it knew and keeps no new choice. Bring the disk or the folder back. After a folder that was deleted is made again, restart the container.\n"
+              description: "The app goes on with what it knew and keeps no new choice. Bring the disk or the folder back, then restart the container.\n"
       - eval_time: 1h
         alertname: PlexLanguageSyncStoreGone
         exp_alerts: []

@@ -109,8 +109,7 @@ groups:
           summary: "plex-language-sync's file in /data is gone"
           description: >
             The app goes on with what it knew and keeps no new choice. Bring the
-            disk or the folder back. After a folder that was deleted is made
-            again, restart the container.
+            disk or the folder back, then restart the container.
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: increase(plex_language_sync_cache_save_failures_total[1h]) > 0
         for: 0m
