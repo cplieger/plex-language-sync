@@ -926,13 +926,17 @@ func (n *notifyAdapter) seedAnnounced(ctx context.Context, entry *notify.Timelin
 		}
 	}
 
+	// A retry and a new announcement can meet here: the one that seeds asks
+	// again itself when it fails.
+	if !n.announced.Mark(entry.ItemID) {
+		return true
+	}
+
 	action := notify.TimelineAction(entry)
 
 	slog.Info("library scan event detected",
 		"episode", episode.ShortName(),
 		"action", action)
-
-	n.announced.Mark(entry.ItemID)
 
 	if err := n.syncer.SeedEpisode(ctx, episode, action); err != nil {
 		slog.Debug("timeline: stopped before every user was seeded", "episode", episode.ShortName(), "error", err)

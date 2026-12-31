@@ -24,9 +24,16 @@ const (
 // default for the user's pick, so the daily deep scan alone would be late.
 type seedRetries struct {
 	wg      *sync.WaitGroup
-	entries []notify.TimelineEntry
+	waiting []seedRetry
 	mu      sync.Mutex
 	running bool
+}
+
+// seedRetry is one episode with its own waits.
+type seedRetry struct {
+	entry       notify.TimelineEntry
+	since, next time.Time
+	wait        time.Duration
 }
 
 // add has seed asked for entry again, by one goroutine for all entries that ends
@@ -34,11 +41,12 @@ type seedRetries struct {
 func (r *seedRetries) add(ctx context.Context, entry *notify.TimelineEntry, seed func(context.Context, *notify.TimelineEntry) bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	same := func(e notify.TimelineEntry) bool { return e.ItemID == entry.ItemID }
-	if ctx.Err() != nil || len(r.entries) >= maxSeedRetries || slices.ContainsFunc(r.entries, same) {
+	same := func(w seedRetry) bool { return w.entry.ItemID == entry.ItemID }
+	if ctx.Err() != nil || len(r.waiting) >= maxSeedRetries || slices.ContainsFunc(r.waiting, same) {
 		return
 	}
-	r.entries = append(r.entries, *entry)
+	now := time.Now()
+	r.waiting = append(r.waiting, seedRetry{entry: *entry, since: now, next: now.Add(firstSeedRetry), wait: firstSeedRetry})
 	if !r.running {
 		r.running = true
 		r.wg.Go(func() { r.run(ctx, seed) })
@@ -46,27 +54,40 @@ func (r *seedRetries) add(ctx context.Context, entry *notify.TimelineEntry, seed
 }
 
 func (r *seedRetries) run(ctx context.Context, seed func(context.Context, *notify.TimelineEntry) bool) {
-	wait, start := firstSeedRetry, time.Now()
-	for httpclient.SleepCtx(ctx, wait) == nil {
-		r.mu.Lock()
-		due := slices.Clone(r.entries)
-		r.mu.Unlock()
-		done := make(map[string]bool, len(due))
-		for i := range due {
-			done[due[i].ItemID] = seed(ctx, &due[i])
+	for httpclient.SleepCtx(ctx, firstSeedRetry) == nil {
+		done := make(map[string]bool)
+		for _, w := range r.due() {
+			done[w.entry.ItemID] = seed(ctx, &w.entry)
 		}
-		if r.drop(done, time.Since(start) >= seedRetryFor) {
+		if r.settle(done) {
 			return
 		}
-		wait = min(2*wait, longestSeedRetry)
 	}
 }
 
-// drop takes out the entries that are done, or all, and reports whether none is left.
-func (r *seedRetries) drop(done map[string]bool, all bool) bool {
+// due returns the entries whose wait is over.
+func (r *seedRetries) due() []seedRetry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.entries = slices.DeleteFunc(r.entries, func(e notify.TimelineEntry) bool { return all || done[e.ItemID] })
-	r.running = len(r.entries) > 0
+	return slices.DeleteFunc(slices.Clone(r.waiting), func(w seedRetry) bool { return time.Now().Before(w.next) })
+}
+
+// settle takes out the entries that are done or have waited long enough, doubles
+// the wait of the others that were asked for, and reports whether none is left.
+func (r *seedRetries) settle(asked map[string]bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	for i := range r.waiting {
+		if w := &r.waiting[i]; !now.Before(w.next) {
+			w.wait = min(2*w.wait, longestSeedRetry)
+			w.next = now.Add(w.wait)
+		}
+	}
+	r.waiting = slices.DeleteFunc(r.waiting, func(w seedRetry) bool {
+		done, was := asked[w.entry.ItemID]
+		return done || was && now.Sub(w.since) >= seedRetryFor
+	})
+	r.running = len(r.waiting) > 0
 	return !r.running
 }

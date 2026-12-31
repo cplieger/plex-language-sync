@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/plex-language-sync/internal/ignore"
+	"github.com/cplieger/plex-language-sync/internal/notify"
 	"github.com/cplieger/plex-language-sync/internal/streams"
 	"github.com/cplieger/plexapi/v4"
 )
@@ -67,6 +69,26 @@ func TestANewEpisodeIsAskedForAgain(t *testing.T) {
 			})
 		})
 	}
+}
+
+// An episode announced while others wait has its own waits and its own hour.
+func TestALaterEpisodeWaitsByItself(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start, asked := time.Now(), map[string][]time.Duration{}
+		never := func(_ context.Context, e *notify.TimelineEntry) bool {
+			asked[e.ItemID] = append(asked[e.ItemID], time.Since(start))
+			return false
+		}
+		r := &seedRetries{wg: new(sync.WaitGroup)}
+		r.add(t.Context(), &notify.TimelineEntry{ItemID: "1"}, never)
+		time.Sleep(59*time.Minute + 5*time.Second)
+		r.add(t.Context(), &notify.TimelineEntry{ItemID: "2"}, never)
+		r.wg.Wait()
+
+		if got := asked["2"]; len(got) != len(asked["1"]) || got[0] > 59*time.Minute+20*time.Second {
+			t.Errorf("the later episode was asked for after %v, want as often as the first, %d times, and within 15 seconds", got, len(asked["1"]))
+		}
+	})
 }
 
 func TestTheRetriesOfNewEpisodesEndWithTheApp(t *testing.T) {
