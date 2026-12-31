@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -72,43 +71,46 @@ type config struct {
 	nightly           store.Nightly
 }
 
-// loadConfig reads environment variables into a config value, applying
-// the defaults and validation rules. On a required variable that is
-// missing, blank or unreadable, or a malformed proxy setting, it emits
-// slog.Error and terminates the process via os.Exit(1).
-func loadConfig() config {
-	// The handler goes in before the first envx read, so a malformed value warns
-	// through it. The required settings, the proxy and ALLOWED_HOSTS are read at
-	// INFO, before LOG_LEVEL applies, so no threshold hides a refusal.
-	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo, Cause: httpclient.CauseWord})
-	plexURL := requireEnv(envx.K("PLEX_URL")).Reveal()
-	plexToken := requireEnv(envx.K("PLEX_TOKEN"))
-	proxy := loadProxy()
-	rawLevel := envx.String(envx.K("LOG_LEVEL"))
-	logLevel, recognized := slogx.ParseLevel(rawLevel, slog.LevelInfo)
-	if !recognized {
-		slog.Warn("invalid LOG_LEVEL, using default",
-			"want", "debug, info, warn or error, optionally with an offset such as warn+1", "default", "info")
-	}
-	levelVar.Set(logLevel)
+// refusals counts the settings that stop the start. Each is told before the app
+// ends, so three mistakes take one start.
+type refusals int
 
+func (r *refusals) add(msg string, attrs ...any) {
+	*r++
+	slog.Error(msg, attrs...)
+}
+
+// misspelled refuses a setting whose value the app does not understand. Its default
+// can be wider than what was meant, and it decides what changes in Plex or which
+// backups stay. The line never has the value, which can be a misplaced secret.
+func (r *refusals) misspelled(key envx.Key, want string) {
+	r.add("a setting has a value the app does not understand", "key", key.String(), "want", want)
+}
+
+// loadConfig reads environment variables into a config value, applying the
+// defaults. It ends the process via os.Exit(1), after an ERROR for each, when
+// settings are missing, unreadable or not understood. LOG_LEVEL alone falls back.
+func loadConfig() config {
+	// The handler goes in before the first envx read, so a malformed value is told
+	// through it. LOG_LEVEL applies last, so no threshold hides a refusal.
+	levelVar := slogx.Setup(slogx.Options{Level: slog.LevelInfo, Cause: httpclient.CauseWord})
+	var r refusals
 	cfg := config{
-		proxy:            proxy,
+		plexURL:          requireEnv(&r, envx.K("PLEX_URL")).Reveal(),
+		plexToken:        requireEnv(&r, envx.K("PLEX_TOKEN")),
+		proxy:            loadProxy(&r),
 		allowedHosts:     httpserver.SplitHostSetting(os.Getenv("ALLOWED_HOSTS")),
-		plexURL:          plexURL,
-		plexToken:        plexToken,
-		updateLevel:      cmp.Or(envx.String(envx.K("UPDATE_LEVEL")), defaultUpdateLevel),
-		updateStrategy:   cmp.Or(envx.String(envx.K("UPDATE_STRATEGY")), defaultUpdateStrategy),
-		triggerOnPlay:    envx.Bool(envx.K("TRIGGER_ON_PLAY"), true),
-		triggerOnScan:    envx.Bool(envx.K("TRIGGER_ON_SCAN"), true),
-		languageProfiles: envx.Bool(envx.K("LEARN_LANGUAGE_PROFILES"), true),
-		logLevel:         logLevel,
+		updateLevel:      oneOf(&r, envx.K("UPDATE_LEVEL"), defaultUpdateLevel, tracksync.LevelSeason),
+		updateStrategy:   oneOf(&r, envx.K("UPDATE_STRATEGY"), defaultUpdateStrategy, tracksync.StrategyNext),
+		triggerOnPlay:    onOff(&r, envx.K("TRIGGER_ON_PLAY")),
+		triggerOnScan:    onOff(&r, envx.K("TRIGGER_ON_SCAN")),
+		languageProfiles: onOff(&r, envx.K("LEARN_LANGUAGE_PROFILES")),
 		caCertPath:       envx.String(envx.K("PLEX_CA_CERT_PATH")),
-		subtitleTier:     loadSubtitleTier(),
+		subtitleTier:     loadSubtitleTier(&r),
+		nightly:          loadNightly(&r),
 	}
-	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval()
+	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval(&r)
 	cfg.metricsListenAddr = loadMetricsListenAddr()
-	cfg.nightly = loadNightly()
 
 	if v := os.Getenv("IGNORE_LABELS"); v != "" {
 		cfg.ignoreLabels = splitTrim(v)
@@ -119,31 +121,49 @@ func loadConfig() config {
 		cfg.ignoreLibraries = splitTrim(v)
 	}
 
-	if cfg.updateLevel != tracksync.LevelShow && cfg.updateLevel != tracksync.LevelSeason {
-		slog.Warn("invalid UPDATE_LEVEL, defaulting to show", "want", "show or season")
-		cfg.updateLevel = defaultUpdateLevel
+	if r > 0 {
+		os.Exit(1)
 	}
-	if cfg.updateStrategy != tracksync.StrategyAll && cfg.updateStrategy != tracksync.StrategyNext {
-		slog.Warn("invalid UPDATE_STRATEGY, defaulting to all", "want", "all or next")
-		cfg.updateStrategy = defaultUpdateStrategy
+	level, recognized := slogx.ParseLevel(envx.String(envx.K("LOG_LEVEL")), slog.LevelInfo)
+	if !recognized {
+		slog.Warn("invalid LOG_LEVEL, using default",
+			"want", "debug, info, warn or error, optionally with an offset such as warn+1", "default", "info")
 	}
-
+	levelVar.Set(level)
+	cfg.logLevel = level
 	return cfg
 }
 
-// loadSubtitleTier parses SUBTITLE_MATCH_TIER, falling back to the default
-// with a warning on an unrecognized value, since langtag refuses TierNone,
-// ParseTier's answer for unknown input, as a floor.
-func loadSubtitleTier() langtag.Tier {
+// oneOf reads a setting with two values, the first of them its default.
+func oneOf(r *refusals, key envx.Key, first, second string) string {
+	switch v := envx.String(key); v {
+	case "":
+		return first
+	case first, second:
+		return v
+	}
+	r.misspelled(key, first+" or "+second)
+	return first
+}
+
+// onOff reads a switch that is on when it is not set.
+func onOff(r *refusals, key envx.Key) bool {
+	v, set, err := envx.BoolStrict(key)
+	if err != nil {
+		r.misspelled(key, "true, 1, yes or on, or false, 0, no or off")
+	}
+	return v || !set
+}
+
+// loadSubtitleTier parses SUBTITLE_MATCH_TIER.
+func loadSubtitleTier(r *refusals) langtag.Tier {
 	raw := envx.String(envx.K("SUBTITLE_MATCH_TIER"))
 	if raw == "" {
 		return defaultSubtitleTier
 	}
 	tier, ok := langtag.ParseTier(raw)
 	if !ok {
-		slog.Warn("cannot parse SUBTITLE_MATCH_TIER, using default",
-			"want", "identical, same-language, other-region, other-script, intelligible or shared-literacy",
-			"default", defaultSubtitleTier.String())
+		r.misspelled(envx.K("SUBTITLE_MATCH_TIER"), "identical, same-language, other-region, other-script, intelligible or shared-literacy")
 		return defaultSubtitleTier
 	}
 	return tier
@@ -195,11 +215,11 @@ func understood(v string, is bool) string {
 // Environment helpers
 // ---------------------------------------------------------------------------
 
-func requireEnv(key envx.Key) masked.Secret {
+func requireEnv(r *refusals, key envx.Key) masked.Secret {
 	s, err := envx.Secret(key)
 	if err != nil {
-		slog.Error("required environment variable is missing or unreadable", "key", key.String(), "error", err)
-		os.Exit(1)
+		r.add("required environment variable is missing or unreadable", "key", key.String(), "error", err)
+		return masked.Secret{}
 	}
 	raw := s.Reveal()
 	// Plex addresses and tokens carry no meaningful surrounding whitespace.
@@ -210,13 +230,11 @@ func requireEnv(key envx.Key) masked.Secret {
 	return masked.NewSecret(v)
 }
 
-// loadProxy reads the outbound proxy and exits on a refusal, whose text
-// envx.Proxy owns.
-func loadProxy() func(*http.Request) (*url.URL, error) {
+// loadProxy reads the outbound proxy. envx.Proxy owns the text of a refusal.
+func loadProxy(r *refusals) func(*http.Request) (*url.URL, error) {
 	proxy, err := envx.Proxy(httpclient.ProxyFunc)
 	if err != nil {
-		slog.Error("invalid proxy setting", "error", err)
-		os.Exit(1)
+		r.add("invalid proxy setting", "error", err)
 	}
 	return proxy
 }
@@ -235,16 +253,22 @@ func splitTrim(s string) []string {
 
 // loadSchedulerInterval reads DEEP_SCAN_INTERVAL through scheduler.ParseInterval,
 // which owns its values; any mode but ModeBuiltin turns the deep scan off.
-func loadSchedulerInterval() (interval time.Duration, enabled bool) {
-	s := scheduler.ParseInterval(os.Getenv("DEEP_SCAN_INTERVAL"), defaultSchedulerInterval, scheduler.WithName("DEEP_SCAN_INTERVAL"))
+func loadSchedulerInterval(r *refusals) (interval time.Duration, enabled bool) {
+	raw := os.Getenv("DEEP_SCAN_INTERVAL")
+	s := scheduler.ParseInterval(raw, defaultSchedulerInterval, scheduler.WithIntervalLogger(slog.New(slog.DiscardHandler)))
 	if s.Mode != scheduler.ModeBuiltin {
 		return 0, false
+	}
+	// ParseInterval answers what it cannot use with the default.
+	raw = strings.TrimSpace(raw)
+	if d, err := time.ParseDuration(raw); raw != "" && (err != nil || d <= 0) {
+		r.misspelled(envx.K("DEEP_SCAN_INTERVAL"), "a duration such as 24h, or off")
 	}
 	return s.Interval, true
 }
 
 // loadNightly reads BACKUP_HOUR and BACKUP_KEEP.
-func loadNightly() store.Nightly {
+func loadNightly(r *refusals) store.Nightly {
 	n := store.Nightly{Shared: sharedBackups, Hour: 2, Keep: 7}
 	switch raw := strings.TrimSpace(envx.String(envx.K("BACKUP_HOUR"))); strings.ToLower(raw) {
 	case "":
@@ -253,15 +277,16 @@ func loadNightly() store.Nightly {
 	default:
 		hour, err := strconv.Atoi(raw)
 		if err != nil || hour < 0 || hour > 23 {
-			slog.Warn("invalid BACKUP_HOUR, using default", "want", "0 to 23, or off", "default", n.Hour)
+			r.misspelled(envx.K("BACKUP_HOUR"), "0 to 23, or off")
 			break
 		}
 		n.Hour = hour
 	}
-	if keep := envx.Int(envx.K("BACKUP_KEEP"), n.Keep); keep > 0 {
+	switch keep, set, err := envx.IntStrict(envx.K("BACKUP_KEEP")); {
+	case err != nil, set && keep < 1:
+		r.misspelled(envx.K("BACKUP_KEEP"), "1 or more; BACKUP_HOUR=off makes none")
+	case set:
 		n.Keep = keep
-	} else {
-		slog.Warn("invalid BACKUP_KEEP, using default", "want", "1 or more; BACKUP_HOUR=off makes none", "default", n.Keep)
 	}
 	return n
 }

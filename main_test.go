@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -112,14 +113,12 @@ func TestLoadNightly(t *testing.T) {
 		{"midnight, one stays", "0", "1", store.Nightly{Hour: 0, Keep: 1}},
 		{"the last hour", "23", "30", store.Nightly{Hour: 23, Keep: 30}},
 		{"off", " Off ", "", store.Nightly{Hour: 2, Keep: 7, Off: true}},
-		{"no hour of a day, none kept", "24", "0", store.Nightly{Hour: 2, Keep: 7}},
-		{"no number", "2:00", "many", store.Nightly{Hour: 2, Keep: 7}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("BACKUP_HOUR", tt.hour)
 			t.Setenv("BACKUP_KEEP", tt.keep)
 			tt.want.Shared = sharedBackups
-			if got := loadNightly(); got != tt.want {
+			if got := loadNightly(new(refusals)); got != tt.want {
 				t.Errorf("loadNightly() = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -139,16 +138,13 @@ func TestLoadSchedulerInterval(t *testing.T) {
 		{"off disables", "off", 0, false},
 		{"disabled disables", "disabled", 0, false},
 		{"OFF case-insensitive", "OFF", 0, false},
-		{"a non-ASCII fold is not a sentinel", "d\u0130sabled", 24 * time.Hour, true},
 		{"zero disables", "0", 0, false},
 		{"zero seconds disables", "0s", 0, false},
-		{"bogus falls back to default", "notaduration", 24 * time.Hour, true},
-		{"negative falls back to default", "-5h", 24 * time.Hour, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("DEEP_SCAN_INTERVAL", tt.val)
-			gotInterval, gotEnabled := loadSchedulerInterval()
+			gotInterval, gotEnabled := loadSchedulerInterval(new(refusals))
 			if gotInterval != tt.wantInterval {
 				t.Errorf("loadSchedulerInterval(%q) interval = %v, want %v", tt.val, gotInterval, tt.wantInterval)
 			}
@@ -166,9 +162,7 @@ func TestLoadSchedulerInterval(t *testing.T) {
 // TestLoadSubtitleTier pins how far a subtitle substitution may reach. The tier
 // is the app's single language-safety knob: it decides whether a user asking for
 // Norwegian can be handed Nynorsk, so an operator who sets it must get the tier
-// they named, and one who mistypes it must get the documented default rather
-// than TierNone — which langtag refuses as a floor because it would accept every
-// language as a substitute for every other.
+// they named.
 func TestLoadSubtitleTier(t *testing.T) {
 	tests := []struct {
 		name string
@@ -183,13 +177,11 @@ func TestLoadSubtitleTier(t *testing.T) {
 		{"intelligible", "intelligible", langtag.TierIntelligible},
 		{"shared-literacy", "shared-literacy", langtag.TierSharedLiteracy},
 		{"underscore spelling is accepted", "same_language", langtag.TierSameLanguage},
-		{"typo falls back to the default", "intelligable", defaultSubtitleTier},
-		{"none is not a floor", "none", defaultSubtitleTier},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("SUBTITLE_MATCH_TIER", tt.val)
-			if got := loadSubtitleTier(); got != tt.want {
+			if got := loadSubtitleTier(new(refusals)); got != tt.want {
 				t.Errorf("loadSubtitleTier() with SUBTITLE_MATCH_TIER=%q = %v, want %v", tt.val, got, tt.want)
 			}
 		})
@@ -306,43 +298,6 @@ func TestLoadConfigProxy(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("cfg.proxy(http://%s) = %q, %v; want %q, nil", host, got, err, want)
 		}
-	}
-}
-
-func TestLoadConfigInvalidUpdateLevel(t *testing.T) {
-	setPlexEnv(t, "http://plex:32400")
-	t.Setenv("UPDATE_LEVEL", "invalid")
-	t.Setenv("UPDATE_STRATEGY", "invalid")
-	t.Setenv("DEEP_SCAN_INTERVAL", "notaduration")
-	t.Setenv("IGNORE_LABELS", "")
-	t.Setenv("IGNORE_LIBRARIES", "")
-	t.Setenv("LOG_LEVEL", "")
-
-	cfg := loadConfig()
-
-	if cfg.updateLevel != "show" {
-		t.Errorf("invalid updateLevel should default to show, got %q", cfg.updateLevel)
-	}
-	if cfg.updateStrategy != "all" {
-		t.Errorf("invalid updateStrategy should default to all, got %q", cfg.updateStrategy)
-	}
-	if cfg.schedulerInterval != 24*time.Hour {
-		t.Errorf("invalid DEEP_SCAN_INTERVAL should default to 24h, got %v", cfg.schedulerInterval)
-	}
-}
-
-func TestLoadConfigInvalidUpdateStrategy(t *testing.T) {
-	setPlexEnv(t, "http://plex:32400")
-	t.Setenv("UPDATE_STRATEGY", "random")
-	t.Setenv("UPDATE_LEVEL", "")
-	t.Setenv("DEEP_SCAN_INTERVAL", "")
-	t.Setenv("IGNORE_LABELS", "")
-	t.Setenv("IGNORE_LIBRARIES", "")
-	t.Setenv("LOG_LEVEL", "")
-
-	cfg := loadConfig()
-	if cfg.updateStrategy != "all" {
-		t.Errorf("invalid updateStrategy should default to all, got %q", cfg.updateStrategy)
 	}
 }
 
@@ -533,7 +488,7 @@ func TestRequireEnvFromFile(t *testing.T) {
 	t.Setenv("TEST_SECRET", "")
 	t.Setenv("TEST_SECRET_FILE", secretFile)
 
-	got := requireEnv(envx.K("TEST_SECRET")).Reveal()
+	got := requireEnv(new(refusals), envx.K("TEST_SECRET")).Reveal()
 	if got != "my-secret-value" {
 		t.Errorf("requireEnv via _FILE = %q, want %q", got, "my-secret-value")
 	}
@@ -573,7 +528,7 @@ func TestRequireEnvTrimsFileWhitespace(t *testing.T) {
 			t.Setenv("TEST_SECRET", "")
 			t.Setenv("TEST_SECRET_FILE", secretFile)
 
-			got := requireEnv(envx.K("TEST_SECRET")).Reveal()
+			got := requireEnv(new(refusals), envx.K("TEST_SECRET")).Reveal()
 			if got != tt.want {
 				t.Errorf("requireEnv via _FILE with content %q = %q, want %q", tt.content, got, tt.want)
 			}
@@ -589,7 +544,7 @@ func TestRequireEnvTrimsEnvWhitespace(t *testing.T) {
 	unsetEnv(t, "TEST_SECRET_FILE")
 	t.Setenv("TEST_SECRET", "  padded-value\t")
 
-	got := requireEnv(envx.K("TEST_SECRET")).Reveal()
+	got := requireEnv(new(refusals), envx.K("TEST_SECRET")).Reveal()
 	if got != "padded-value" {
 		t.Errorf("requireEnv via env = %q, want %q", got, "padded-value")
 	}
@@ -1831,7 +1786,7 @@ func TestLoadConfigProcess(t *testing.T) {
 // the row's entries configure the child.
 var configEnvPrefixes = []string{
 	"PLEX_", "LOG_LEVEL=", "GORACE=", "UPDATE_LEVEL=", "UPDATE_STRATEGY=", "SUBTITLE_MATCH_TIER=",
-	"DEEP_SCAN_INTERVAL=", "TRIGGER_ON_PLAY=", "TRIGGER_ON_SCAN=", "LEARN_LANGUAGE_PROFILES=",
+	"DEEP_SCAN_INTERVAL=", "BACKUP_HOUR=", "BACKUP_KEEP=", "TRIGGER_ON_PLAY=", "TRIGGER_ON_SCAN=", "LEARN_LANGUAGE_PROFILES=",
 	"HTTP_PROXY=", "HTTPS_PROXY=", "NO_PROXY=", "http_proxy=", "https_proxy=", "no_proxy=",
 }
 
@@ -1850,59 +1805,61 @@ func runConfigChild(t *testing.T, env []string) (stderr, stdout string, err erro
 	return errBuf.String(), outBuf.String(), err
 }
 
-// TestLoadConfigWarningsOmitTheValue sets every warn-and-fall-back setting to
-// a token and requires each warning to name its setting and default while the
-// token appears nowhere in the output, since a miswired Compose entry such as
-// LOG_LEVEL=${PLEX_TOKEN} would otherwise print the token.
-func TestLoadConfigWarningsOmitTheValue(t *testing.T) {
+// Every setting that is not understood stops the start, each with a line of its own
+// under any LOG_LEVEL and without its value: a miswired Compose entry such as
+// UPDATE_LEVEL=${PLEX_TOKEN} would otherwise print the token.
+func TestEachMisspelledSettingStopsTheStart(t *testing.T) {
 	const token = "sentinel-misplaced-token"
-	keys := []string{
-		"LOG_LEVEL", "UPDATE_LEVEL", "UPDATE_STRATEGY", "SUBTITLE_MATCH_TIER", "DEEP_SCAN_INTERVAL",
-		"TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES", "BACKUP_HOUR", "BACKUP_KEEP",
+	const onOff = "true, 1, yes or on, or false, 0, no or off"
+	wants := map[string]string{
+		"UPDATE_LEVEL": "show or season", "UPDATE_STRATEGY": "all or next",
+		"SUBTITLE_MATCH_TIER": "identical, same-language, other-region, other-script, intelligible or shared-literacy",
+		"DEEP_SCAN_INTERVAL":  "a duration such as 24h, or off",
+		"TRIGGER_ON_PLAY":     onOff, "TRIGGER_ON_SCAN": onOff, "LEARN_LANGUAGE_PROFILES": onOff,
+		"BACKUP_HOUR": "0 to 23, or off", "BACKUP_KEEP": "1 or more; BACKUP_HOUR=off makes none",
 	}
-	env := []string{"PLEX_URL=http://plex:32400", "PLEX_TOKEN=x"}
-	for _, k := range keys {
-		env = append(env, k+"="+token)
+	base := []string{"PLEX_URL=http://plex:32400", "PLEX_TOKEN=x", "LOG_LEVEL=error+1"}
+	line := func(key string) string {
+		return fmt.Sprintf(` level=ERROR msg="a setting has a value the app does not understand" key=%s want=%q`, key, wants[key])
 	}
-	out, stdout, err := runConfigChild(t, env)
-	if err != nil {
-		t.Fatalf("loadConfig child = %v, want success; stderr %q, stdout %q", err, out, stdout)
-	}
-	const boolWant = `reason="want true/1/yes/on or false/0/no/off"`
-	records := map[string]string{
-		`msg="invalid LOG_LEVEL, using default"`:                             `want="debug, info, warn or error, optionally with an offset such as warn+1" default=info`,
-		`msg="invalid UPDATE_LEVEL, defaulting to show"`:                     `want="show or season"`,
-		`msg="invalid UPDATE_STRATEGY, defaulting to all"`:                   `want="all or next"`,
-		`msg="cannot parse SUBTITLE_MATCH_TIER, using default"`:              `want="identical, same-language, other-region, other-script, intelligible or shared-literacy" default=other-region`,
-		`msg="cannot parse interval, using default" name=DEEP_SCAN_INTERVAL`: `default=24h0m0s`,
-		`msg="invalid BACKUP_HOUR, using default"`:                           `want="0 to 23, or off" default=2`,
-	}
-	for _, k := range []string{"TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES"} {
-		records[`msg=envx.value.malformed key=`+k] = boolWant
-	}
-	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	for head, attrs := range records {
-		want := " level=WARN " + head + " " + attrs
-		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, want) }) {
-			t.Errorf("stderr %q, want a record ending %q", out, want)
+	ends := func(t *testing.T, env []string, keys ...string) {
+		t.Helper()
+		out, stdout, err := runConfigChild(t, append(slices.Clone(base), env...))
+		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+			t.Errorf("with %v loadConfig = %v, want exit status 1", env, err)
+		}
+		lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+		if len(lines) != len(keys) || strings.Contains(out+stdout, token) {
+			t.Errorf("with %v the log is %q, want %d lines and no value", env, out, len(keys))
+		}
+		for _, key := range keys {
+			if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, line(key)) }) {
+				t.Errorf("the log %q lacks %q", out, line(key))
+			}
 		}
 	}
-	if all := out + stdout; strings.Contains(all, token) || strings.Contains(all, "value=") {
-		t.Errorf("output %q carries the rejected value", all)
+	keys := slices.Sorted(maps.Keys(wants))
+	var all []string
+	for _, key := range keys {
+		all = append(all, key+"="+token)
+	}
+	ends(t, all, keys...)
+	for _, one := range []string{
+		"UPDATE_LEVEL=seson", "UPDATE_STRATEGY=ALL!", "SUBTITLE_MATCH_TIER=none", "DEEP_SCAN_INTERVAL=-5h", "DEEP_SCAN_INTERVAL=offf",
+		"DEEP_SCAN_INTERVAL=d\u0130sabled", "TRIGGER_ON_PLAY=maybe", "BACKUP_HOUR=24", "BACKUP_HOUR=2:00", "BACKUP_KEEP=0", "BACKUP_KEEP=3O",
+	} {
+		key, _, _ := strings.Cut(one, "=")
+		ends(t, []string{one}, key)
 	}
 }
 
-// TestLoadSchedulerIntervalNegativeOmitsTheValue covers the negative-duration
-// warning, which a token cannot reach through TestLoadConfigWarningsOmitTheValue.
-func TestLoadSchedulerIntervalNegativeOmitsTheValue(t *testing.T) {
-	buf := captureLogs(t, slog.LevelInfo)
-	t.Setenv("DEEP_SCAN_INTERVAL", "-1234567h")
-	if got, on := loadSchedulerInterval(); got != defaultSchedulerInterval || !on {
-		t.Errorf("loadSchedulerInterval() = %v, %t, want the default, enabled", got, on)
-	}
-	out := buf.String()
-	if !strings.Contains(out, `msg="interval is negative, using default" name=DEEP_SCAN_INTERVAL`) || strings.Contains(out, "1234567") {
-		t.Errorf("negative interval warning %q, want the message without the value", out)
+// A level the app does not understand hides nothing and changes nothing in Plex.
+func TestAMisspelledLogLevelFallsBack(t *testing.T) {
+	const token = "sentinel-misplaced-token"
+	out, _, err := runConfigChild(t, []string{"PLEX_URL=http://plex:32400", "PLEX_TOKEN=x", "LOG_LEVEL=" + token})
+	if err != nil || strings.Contains(out, token) ||
+		!strings.HasSuffix(out, ` level=WARN msg="invalid LOG_LEVEL, using default" want="debug, info, warn or error, optionally with an offset such as warn+1" default=info`+"\n") {
+		t.Errorf("loadConfig = %v with the log %q, want it to go on with one warning that has no value", err, out)
 	}
 }
 
@@ -1916,7 +1873,6 @@ func TestLoadConfigBoolSettings(t *testing.T) {
 		val  string
 		want bool
 	}{
-		{"maybe", true},
 		{" off ", false},
 		{"NO", false},
 		{"Yes", true},
