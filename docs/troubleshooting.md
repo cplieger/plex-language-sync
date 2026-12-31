@@ -4,8 +4,9 @@ This page lists what plex-language-sync says in its log when something needs you
 
 ## The container restarts in a loop
 
-A fault that only you can repair stops the app at start, so the restart policy starts it again and again. The last ERROR line names it.
+A fault that only you can repair stops the app at start, so the restart policy starts it again and again. The ERROR lines of the last start name it. Settings can have several lines, one for each to repair.
 
+- `a setting has a value the app does not understand`. The `key` field names the setting, and `want` says what it takes. Repair every one listed, then run `docker compose up -d`.
 - `required environment variable is missing or unreadable`. The `error` field names the setting, says what is wrong and ends with the fix, such as `point PLEX_TOKEN_FILE at a readable regular file`. When `.env` sets a variable the error calls missing, list it under the service's `environment:` in `compose.yaml` too. Then run `docker compose up -d`, or `docker compose up -d --force-recreate plex-language-sync` after changing only a secret file.
 - `cannot establish initial plex connection`. Plex refused the token, refused the request as too many (status 429) or answered with a server error that repeats, such as 501. It can also mean that the address redirects or leads to another server, or that an `https://` connection failed. Check `.env`. For a certificate of your own, set `PLEX_CA_CERT_PATH`, as [Connecting to Plex over https](configuration.md#connecting-to-plex-over-https) says.
 - `store.open.refused`. The app cannot use what it keeps in `/data`. The `error` field says why, and `fix` says what to do. `the data folder is not mounted` in `error` means that `compose.yaml` has no line for `/data` under `volumes:`, or an unnamed volume there. The usual cause of any other error is a folder of another user. Give it to the container user with `sudo chown -R 1000:1000 /opt/appdata/plex-language-sync`, with your `PUID` and `PGID` if you set them. [What is kept in `/data`](configuration.md#what-is-kept-in-data) covers a folder on a network share, a damaged file and how to take a backup back.

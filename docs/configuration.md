@@ -35,12 +35,12 @@ The port for metrics answers a request that calls it by an IP address or `localh
 
 ## What a wrong value does
 
-A misspelled value for `UPDATE_LEVEL`, `UPDATE_STRATEGY`, `SUBTITLE_MATCH_TIER`, `DEEP_SCAN_INTERVAL`, `LOG_LEVEL` or one of the three on-off settings logs a warning and falls back to the default, so the app still starts. The warning names the setting and what it accepts or uses instead. It never shows the value you set, in case a secret ended up in the wrong setting.
+A value the app does not understand stops the start, because its default can change more in Plex than you meant. The log has one ERROR line for each such setting, with its name in `key` and what it takes in `want`, so all of them show at the first start. The line never shows the value you set, in case a secret ended up in the wrong setting. Only `LOG_LEVEL` falls back to `info` with a warning, and an entry of `ALLOWED_HOSTS` that cannot match is left out with one.
 
-- `DEEP_SCAN_INTERVAL` takes `off`, `disabled` or a zero duration such as `0s` to turn the deep scan off. A negative duration counts as misspelled.
+- `DEEP_SCAN_INTERVAL` takes `off`, `disabled` or a zero duration such as `0s` to turn the deep scan off. A negative duration stops the start.
 - `LOG_LEVEL` ignores case, and takes `warning` for `warn` and an offset such as `info+2`.
 - `PLEX_URL` and `PLEX_TOKEN` have no default. When one is missing or blank and its `_FILE` variable is unset, the start stops with an error that names it, whatever `LOG_LEVEL` says.
-- A `PLEX_URL` that is not an `http://` or `https://` address with a host also stops the start. The error names `PLEX_URL` but not the address, and a `LOG_LEVEL` above `error` hides it.
+- A `PLEX_URL` that is not an `http://` or `https://` address with a host also stops the start. The error names `PLEX_URL` but not the address, and a `LOG_LEVEL` above `error` hides this one.
 - Spaces or tabs around either value are removed, and the start logs a warning that names the setting. Remove them from `.env` or the file to clear it.
 
 ## Keeping the token and address in files
