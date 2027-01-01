@@ -118,14 +118,16 @@ groups:
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: |
           sum by (container) (count_over_time(
-            {container="plex-language-sync"} |~ `cache (save|read) failed` [1h]
+            {container="plex-language-sync"}
+            |~ `cache (save|read) failed|msg=condition\.state\.began .*code=store_saves_failing ` [1h]
           )) > 0
         for: 0m
         labels:
           severity: warning
         annotations:
-          summary: "plex-language-sync could not save or read a choice"
+          summary: "plex-language-sync could not save or read in /data"
           description: >
-            A save to /data or a read from it failed in the last hour, so a
-            choice may be missing. Read the `cache save failed` or `cache read
-            failed` line. The disk may be full or failing.
+            A save to /data or a read from it failed in the last hour. A choice
+            may be missing. Read the line with `cache save failed`, `cache read
+            failed` or `code=store_saves_failing`. The disk may be full or
+            failing.

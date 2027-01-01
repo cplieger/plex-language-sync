@@ -48,7 +48,7 @@ No label carries a user name, a show or a token, because every label takes its v
 | `store_damaged` | The nightly check found damage in the file. It stays until a later check finds none |
 | `store_disk_low` | The disk of `/data` has less than 256 MB left, or less than the file is large |
 | `store_limit_near`, `store_limit_reached` | Never, because the app sets no limit for the file |
-| `store_saves_failing` | The disk has refused every save for two minutes |
+| `store_saves_failing` | The disk has refused every save for two minutes. The app also writes a small file beside its own once an hour, so a full disk shows when nobody has picked other tracks |
 | `store_log_long` | The log beside the file is over 64 MB, because the disk is slow |
 | `store_end_unknown` | Nobody knows whether a save reached the disk. The app ends and starts again |
 | `backup_late` | A nightly backup is two hours late |
@@ -58,7 +58,7 @@ No label carries a user name, a show or a token, because every label takes its v
 
 The page also carries the Go runtime and process families (`go_*`, `process_*`) under the names Go's official Prometheus client uses, so stock Go dashboards work. Name the scrape job `plex-language-sync`, because `PlexLanguageSyncDown` selects on it. The bundled [dashboard](#dashboard) shows the `plex_language_sync_*` series in Grafana.
 
-No alert reads `store_disk_low`, since how full a disk may get is yours to decide. Write a rule for it if you want one. A save that finds no room rings `PlexLanguageSyncCacheSaveFailed`.
+No alert reads `store_disk_low`, since how full a disk may get is yours to decide. Write a rule for it if you want one. A disk with no room left rings `PlexLanguageSyncCacheSaveFailed`.
 
 ## Logs
 
@@ -83,7 +83,7 @@ The app writes `key=value` text lines to standard error, with times in UTC.
 
 ERROR lines are kept for failures that need you. Two kinds stop the start: a bad setting, and a store in `/data` that cannot be opened, logged as `store.open.refused` with the reason and the fix. Six come while the app runs: a WebSocket connection that keeps failing to reconnect, a save or a read of `/data` that failed, logged as `cache save failed` or `cache read failed` at most once a minute, a nightly backup that failed, logged as `backup.failed` and tried again every 15 minutes, damage that the nightly check found, logged as `sqlitestore.damage.found`, a file that is no longer in its place, logged as `sqlitestore.file.not_in_place`, and a disk that did not confirm a save, after which the app starts again. What is wrong with the store or its backups has a `condition.state.began` line beside these, which `PlexLanguageSyncErrorLog` does not count.
 
-The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `cache read failed`, `backup.failed`, `backup.made`, `sqlitestore.damage.found`, `condition.state.*` with `code=store_gone`, `lifecycle.app.started` and the `level=ERROR` lines. The deep scan, token refresh, backup and start lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
+The rules in `alerts/logql.yaml` read `deep analysis completed` with `complete=true`, `shared user tokens refreshed`, `user resolution stalled`, `cache save failed`, `cache read failed`, `backup.failed`, `backup.made`, `sqlitestore.damage.found`, `condition.state.*` with `code=store_gone` or `code=store_saves_failing`, `lifecycle.app.started` and the `level=ERROR` lines. The deep scan, token refresh, backup and start lines are INFO, so keep `LOG_LEVEL` at `info` or `debug`.
 
 ### What is written down about people
 
@@ -106,7 +106,7 @@ Load [`alerts/promql.yaml`](../alerts/promql.yaml) into your Prometheus-compatib
 | `PlexLanguageSyncWebSocketDown` | `promql.yaml` | the Plex notification stream has been down for 10 minutes | warning |
 | `PlexLanguageSyncResolutionStalled` | both | no playback is being attributed to any user | warning |
 | `PlexLanguageSyncTokenRefreshStalled` | both | plex.tv has not returned the shared users' tokens in 24 hours | warning |
-| `PlexLanguageSyncCacheSaveFailed` | both | a save to `/data` or a read from it failed in the last hour | warning |
+| `PlexLanguageSyncCacheSaveFailed` | both | a save to `/data` or a read from it failed in the last hour, or the disk takes nothing | warning |
 | `PlexLanguageSyncBackupLate` | both | last night's backup is 3 hours late, or in `logql.yaml` it failed 9 times in 3 hours or none was made for 51 hours | warning |
 | `PlexLanguageSyncStoreDamaged` | both | the nightly check found damage in the file in `/data` | warning |
 | `PlexLanguageSyncStoreGone` | both | the file in `/data` has not been in its place for 5 minutes, such as after its folder was deleted | warning |
@@ -125,7 +125,7 @@ Each rule's description in its file says what to check first when it fires. Note
 - A short plex.tv outage never fires it: the window is two refreshes, 24 hours, plus 15 minutes, and the alert waits 15 more under its `for:`. In `alerts/promql.yaml` the rule reads the deadline from the metrics. In `alerts/logql.yaml` the window is a fixed 24 hours and 30 minutes since the last `shared user tokens refreshed` line.
 - The log rule cannot tell a stalled refresh from a container that never started or a log pipeline that stopped shipping this stream.
 - `PlexLanguageSyncErrorLog` counts ERROR lines. A fatal setting is a value the app does not understand, as [What a wrong value does](configuration.md#what-a-wrong-value-does) says, a bad `PLEX_TOKEN`, a `PLEX_URL` that is no plain address or points at another server, a TLS failure on an `https://` `PLEX_URL`, an unusable `METRICS_LISTEN_ADDR`, a malformed `HTTP_PROXY` or `HTTPS_PROXY`, or a store in `/data` that does not open. A Plex server error that repeats, such as 501, is fatal too. The app logs it and exits, so the container restarts in a loop. An unreachable Plex at start is retried at WARN. In `alerts/logql.yaml` this rule is what reports a container that is up and failing, and in `alerts/promql.yaml` `PlexLanguageSyncWebSocketDown` does.
-- `PlexLanguageSyncCacheSaveFailed` fires for an hour after a save to `/data` or a read from it fails. `alerts/promql.yaml` counts the failures, and `alerts/logql.yaml` reads their `cache save failed` and `cache read failed` lines. Three of these lines within 15 minutes also fire `PlexLanguageSyncErrorLog`.
+- `PlexLanguageSyncCacheSaveFailed` fires for an hour after a save to `/data` or a read from it fails. It also fires when the disk takes nothing and nobody has saved, as [`store_saves_failing`](#conditions) says. `alerts/promql.yaml` counts the failures and reads the condition, and `alerts/logql.yaml` reads the `cache save failed`, `cache read failed` and `condition.state.began` lines. Three of these lines within 15 minutes also fire `PlexLanguageSyncErrorLog`.
 - `PlexLanguageSyncBackupLate` in `alerts/promql.yaml` ends with the next good backup. The log rule counts `backup.failed` lines, one every 15 minutes, so it can go on for up to an hour longer. It also waits for a `backup.made` line in 50 hours, two nights and a little more, so it fires too for a container that does not run or a log pipeline that stopped shipping this stream. With `BACKUP_HOUR=off`, take this rule out of `alerts/logql.yaml`. The one in `alerts/promql.yaml` stays silent then.
 - `PlexLanguageSyncStoreDamaged` ends when a nightly check finds no damage. [Take a backup back](configuration.md#backups) with `--without-today=plex-language-sync`, because today's state cannot be kept from a damaged file. The log rule reads `sqlitestore.damage.found`, which each nightly check writes while the damage is there, so it goes on for up to 26 hours after a restore.
 - `PlexLanguageSyncStoreGone` needs you. Bring the disk or the folder back, then restart the container, because Docker keeps the lost one until then. When backups are still there, the start says how to [take one back](configuration.md#backups). Without any, the app begins empty.
@@ -164,7 +164,7 @@ The dashboard is versioned with the image, and the `grafana-dashboard.json` of r
 
 A loop that misses its limit makes the app unhealthy, and `/healthz` names it in `reasons`: `the Plex listener has stopped`, `the deep scan stopped making progress` or `the app stopped looking at its data`. Plex being unreachable never makes the app unhealthy, because the listener keeps turning while it retries. The outage shows on `/metrics` as `plex_language_sync_websocket_connected` at 0, and in the log.
 
-**The app is also unhealthy while it cannot write where it has to.** `/healthz` then names the [condition](#conditions) in `reasons`, with what helps: `store_gone` or `store_saves_failing` for the file in `/data`, and `backup_failed` or `backup_folder_gone` after a backup that could not be made. The app goes on with what it knew. Free the disk, and it is healthy again at the next save. When the disk or the folder was away, bring it back first and then restart the container, because a running container keeps the old mount. Let no tool restart it before that: Docker makes an empty folder in place of one that is missing, and the app then learns everything anew and shows healthy. [What is kept in `/data`](configuration.md#what-is-kept-in-data) says how to take a backup back.
+**The app is also unhealthy while it cannot write where it has to.** `/healthz` then names the [condition](#conditions) in `reasons`, with what helps: `store_gone` or `store_saves_failing` for the file in `/data`, and `backup_failed` or `backup_folder_gone` after a backup that could not be made. The app goes on with what it knew. Free the disk, and it is healthy again about two minutes later. When the disk or the folder was away, bring it back first and then restart the container, because a running container keeps the old mount. Let no tool restart it before that: Docker makes an empty folder in place of one that is missing, and the app then learns everything anew and shows healthy. [What is kept in `/data`](configuration.md#what-is-kept-in-data) says how to take a backup back.
 
 **Docker health.** The image checks itself every 30 seconds with `/plex-language-sync health`, which reads the health file the app refreshes at `/dev/shm/plex-language-sync.healthy`. The app refreshes that file every 10 seconds while the checks above pass, and removes it when one fails. The check fails when the file is missing or older than 30 seconds. If that file cannot be written, the check passes and the log says so once, while `/healthz` on the metrics listener still gives the true answer.
 

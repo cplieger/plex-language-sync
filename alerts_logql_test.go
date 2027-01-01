@@ -79,7 +79,7 @@ func TestLogQLRules(t *testing.T) {
 	})
 }
 
-// The lines of a failed save and a failed read fire
+// The lines of a failed save, a failed read and a disk that takes nothing fire
 // PlexLanguageSyncCacheSaveFailed, and nothing else does. Not parallel: it swaps
 // the process-global default logger.
 func TestCacheSaveFailedRuleMatchesEveryFailedSave(t *testing.T) {
@@ -91,6 +91,14 @@ func TestCacheSaveFailedRuleMatchesEveryFailedSave(t *testing.T) {
 	}{
 		{name: "a save fails", want: 1, run: func(*testing.T) { storeFault(nil)(errors.New("full"), true) }},
 		{name: "a read fails", want: 1, run: func(*testing.T) { storeFault(nil)(errors.New("full"), false) }},
+		{name: "the disk takes nothing while nobody saves", want: 1, run: func(t *testing.T) {
+			said, err := store.NewConditionLog()
+			if err != nil {
+				t.Fatal(err)
+			}
+			said.Record([]health.Condition{{Code: sqlitestore.CondFailing, ID: "plex-language-sync", Level: health.LevelProblem, Since: time.Now()}})
+			said.Record(nil)
+		}},
 		{name: "a deep scan ends well", want: 0, logs: "deep analysis completed", run: func(t *testing.T) {
 			runCompleteDeepScan(t, users.NewManager(nil))
 		}},

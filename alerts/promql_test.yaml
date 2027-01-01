@@ -328,11 +328,57 @@ tests:
               job: plex-language-sync
               instance: a
             exp_annotations:
-              summary: "plex-language-sync could not save or read a choice"
-              description: "A save to /data or a read from it failed in the last hour, so a choice may be missing. Read the `cache save failed` or `cache read failed` line. The disk may be full or failing.\n"
+              summary: "plex-language-sync could not save or read in /data"
+              description: "A save to /data or a read from it failed in the last hour. A choice may be missing. Read the line with `cache save failed`, `cache read failed` or `code=store_saves_failing`. The disk may be full or failing.\n"
       - eval_time: 2h30m
         alertname: PlexLanguageSyncCacheSaveFailed
         exp_alerts: []
+
+  # A disk that takes nothing fires it while nobody saves, and the alert ends with it.
+  - interval: 5m
+    input_series:
+      - series: plex_language_sync_cache_save_failures_total{job="plex-language-sync",instance="a"}
+        values: 0x40
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_saves_failing",id="plex-language-sync"}
+        values: 0x3 1x6 0x30
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PlexLanguageSyncCacheSaveFailed
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PlexLanguageSyncCacheSaveFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+              code: store_saves_failing
+              id: plex-language-sync
+            exp_annotations:
+              summary: "plex-language-sync could not save or read in /data"
+              description: "A save to /data or a read from it failed in the last hour. A choice may be missing. Read the line with `cache save failed`, `cache read failed` or `code=store_saves_failing`. The disk may be full or failing.\n"
+      - eval_time: 1h
+        alertname: PlexLanguageSyncCacheSaveFailed
+        exp_alerts: []
+
+  # A save that failed on that disk fires one alert, and not two.
+  - interval: 5m
+    input_series:
+      - series: plex_language_sync_cache_save_failures_total{job="plex-language-sync",instance="a"}
+        values: 0x3 1x40
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_saves_failing",id="plex-language-sync"}
+        values: 0x4 1x40
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: PlexLanguageSyncCacheSaveFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+            exp_annotations:
+              summary: "plex-language-sync could not save or read in /data"
+              description: "A save to /data or a read from it failed in the last hour. A choice may be missing. Read the line with `cache save failed`, `cache read failed` or `code=store_saves_failing`. The disk may be full or failing.\n"
 
   # The dashboard's per-interval counts; TestDashboardCounterSlotsAreTheTestedQueries pins them to the panels.
   - name: "Reconnect attempts: a slot counts the reconnects in it"
