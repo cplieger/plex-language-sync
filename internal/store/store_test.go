@@ -425,8 +425,8 @@ func TestAFileThatCannotBeReadIsToldAsDamaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	save(t, server(t, s, "plex"), pick("show", 1, "ann", "jpn", 100), nil)
-	if _, err := s.db.State(t.Context()); err == nil || errors.Is(err, sqlitestore.ErrClosed) {
-		t.Fatalf("State = %v, want an error of the damaged page, or this test shows nothing", err)
+	if state, err := s.db.State(t.Context()); err != nil || state.Why == nil {
+		t.Fatalf("State = %v, and cannot ask because of %v, want the damaged page there, or this test shows nothing", err, state.Why)
 	}
 	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
 	defer stop()

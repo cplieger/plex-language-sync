@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
 
@@ -27,7 +26,7 @@ func detail(code string) string {
 // last. The second value is the one file that the codes of the store speak of.
 func (s *Store) Conditions(ctx context.Context) ([]health.Condition, map[string][]string, error) {
 	state, err := s.db.State(ctx)
-	if err != nil && (errors.Is(err, sqlitestore.ErrClosed) || ctx.Err() != nil) {
+	if err != nil {
 		return nil, nil, err
 	}
 	now := slices.Concat(state.Conditions, s.backups.State(time.Now()).Conditions)
