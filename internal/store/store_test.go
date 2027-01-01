@@ -159,8 +159,11 @@ func TestAnotherPlexServerStartsEmptyAndTheOldOneIsKept(t *testing.T) {
 // Only an empty folder is a first start. Everything else would throw away what a
 // household has taught the app.
 func TestAMissingFileIsNoFirstStart(t *testing.T) {
-	for name, change := range map[string]func(t *testing.T, folder string){
-		"the file is gone and its log is there": func(t *testing.T, folder string) {
+	for name, tt := range map[string]struct {
+		want   error
+		change func(t *testing.T, folder string)
+	}{
+		"the file is gone and its log is there": {sqlitestore.ErrLogAlone, func(t *testing.T, folder string) {
 			live := filepath.Join(folder, liveFolder)
 			if err := os.WriteFile(filepath.Join(live, fileName+".db-wal"), []byte("log"), 0o600); err != nil {
 				t.Fatal(err)
@@ -168,27 +171,51 @@ func TestAMissingFileIsNoFirstStart(t *testing.T) {
 			if err := os.Remove(filepath.Join(live, fileName+".db")); err != nil {
 				t.Fatal(err)
 			}
-		},
-		"the live folder is gone and backups are there": func(t *testing.T, folder string) {
+		}},
+		"the live folder is gone and backups are there": {sqlitestore.ErrLost, func(t *testing.T, folder string) {
 			if err := os.RemoveAll(filepath.Join(folder, liveFolder)); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.MkdirAll(filepath.Join(folder, backupFolder, "2026-12-28"), 0o700); err != nil {
+			if err := os.Mkdir(filepath.Join(folder, backupFolder), 0o700); err != nil {
 				t.Fatal(err)
 			}
-		},
+			if err := os.WriteFile(filepath.Join(folder, backupFolder, app+"-20261228T010000Z.db"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"only a copy of the backups is there": {sqlitestore.ErrLost, func(t *testing.T, folder string) {
+			if err := os.RemoveAll(filepath.Join(folder, liveFolder)); err != nil {
+				t.Fatal(err)
+			}
+			kept := filepath.Join(folder, backupFolder, "before the update")
+			if err := os.MkdirAll(kept, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(kept, app+"-20261228T010000Z.db"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"only the shared memory of the file is there": {sqlitestore.ErrMissing, func(t *testing.T, folder string) {
+			live := filepath.Join(folder, liveFolder)
+			if err := os.WriteFile(filepath.Join(live, fileName+".db-shm"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(live, fileName+".db")); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			folder := t.TempDir()
 			shut(t, open(t, folder))
-			change(t, folder)
+			tt.change(t, folder)
 			s, err := Open(t.Context(), folder, "test", Nightly{}, nil)
 			if err == nil {
 				shut(t, s)
 				t.Fatal("Open made a new store, want a refusal")
 			}
-			if !errors.Is(err, sqlitestore.ErrMissing) || Fix(err) == "" {
-				t.Errorf("Open = %v with the fix %q, want ErrMissing and what to do", err, Fix(err))
+			if !errors.Is(err, tt.want) || Fix(err) == "" {
+				t.Errorf("Open = %v with the fix %q, want %v and what to do", err, Fix(err), tt.want)
 			}
 		})
 	}
@@ -275,8 +302,8 @@ func TestTheBackupsGoWhereAFolderIsMounted(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(folder, liveFolder)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(t.Context(), folder, "test", n, nil); !errors.Is(err, sqlitestore.ErrMissing) {
-		t.Errorf("Open with a lost store and its backup in the mounted folder = %v, want ErrMissing", err)
+	if _, err := Open(t.Context(), folder, "test", n, nil); !errors.Is(err, sqlitestore.ErrLost) {
+		t.Errorf("Open with a lost store and its backup in the mounted folder = %v, want ErrLost", err)
 	}
 }
 
@@ -407,8 +434,8 @@ func TestConditionsStandInTheLog(t *testing.T) {
 			t.Errorf("%d lines %s, want %d, for %s and %s:\n%q", got, line, want, backup.CondFailed, backup.CondLate, logs.Messages())
 		}
 	}
-	if got := logs.CountExact("condition.state.stands"); got < 4 {
-		t.Errorf("%d lines condition.state.stands in five hours, want one every hour for each", got)
+	if got := logs.CountExact("condition.state.stands"); got < 24 {
+		t.Errorf("%d lines condition.state.stands in five hours, want one every ten minutes for each", got)
 	}
 }
 
@@ -638,7 +665,7 @@ func TestOldChangesGoWithoutANewOne(t *testing.T) {
 // something already.
 func TestAFileFromBeforeTheListOfChangesOpens(t *testing.T) {
 	folder := t.TempDir()
-	before := config(folder, "before")
+	before := config(folder, "before", Nightly{})
 	before.Files[0].Parts = []sqlitestore.Part{{Name: part.Name, Steps: part.Steps[:1]}}
 	set, err := sqlitestore.Create(t.Context(), before)
 	if err != nil {

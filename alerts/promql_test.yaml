@@ -311,6 +311,80 @@ tests:
         alertname: PlexLanguageSyncStoreGone
         exp_alerts: []
 
+  # A disk that takes nothing fires after five minutes, also when nobody saves, and ends with it.
+  - interval: 5m
+    input_series:
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_saves_failing",id="plex-language-sync"}
+        values: 0x3 1x6 0x10
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PlexLanguageSyncStoreSavesFailing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: PlexLanguageSyncStoreSavesFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+              code: store_saves_failing
+              id: plex-language-sync
+            exp_annotations:
+              summary: "plex-language-sync cannot save in /data"
+              description: "The disk refuses what the app writes, because it is full, read-only or failing. The app goes on with what it knew and keeps no new choice.\n"
+      - eval_time: 1h
+        alertname: PlexLanguageSyncStoreSavesFailing
+        exp_alerts: []
+
+  # A save that was refused fires one alert for an hour, and the other one takes over when the disk stays as it is.
+  - interval: 5m
+    input_series:
+      - series: plex_language_sync_cache_save_failures_total{job="plex-language-sync",instance="a"}
+        values: 0x3 1x40
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_saves_failing",id="plex-language-sync"}
+        values: 0x4 1x40
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: PlexLanguageSyncStoreSavesFailing
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: PlexLanguageSyncCacheSaveFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+            exp_annotations:
+              summary: "plex-language-sync could not save or read a choice"
+              description: "A save to /data or a read from it failed in the last hour, so a choice may be missing. Read the `cache save failed` or `cache read failed` line. The disk may be full or failing.\n"
+      - eval_time: 1h40m
+        alertname: PlexLanguageSyncStoreSavesFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: plex-language-sync
+              instance: a
+              code: store_saves_failing
+              id: plex-language-sync
+            exp_annotations:
+              summary: "plex-language-sync cannot save in /data"
+              description: "The disk refuses what the app writes, because it is full, read-only or failing. The app goes on with what it knew and keeps no new choice.\n"
+      - eval_time: 1h40m
+        alertname: PlexLanguageSyncCacheSaveFailed
+        exp_alerts: []
+
+  # A folder that is away refuses saves too, and has the one alert of its own.
+  - interval: 5m
+    input_series:
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_gone",id="plex-language-sync"}
+        values: 1x40
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_saves_failing",id="plex-language-sync"}
+        values: 1x40
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: PlexLanguageSyncStoreSavesFailing
+        exp_alerts: []
+
   # One failed save fires the save alert for an hour.
   - interval: 5m
     input_series:

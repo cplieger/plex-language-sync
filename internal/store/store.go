@@ -9,16 +9,13 @@ package store
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
@@ -85,11 +82,15 @@ type Store struct {
 	failed func(err error, save bool)
 }
 
-func config(folder, version string) sqlitestore.Config {
-	return sqlitestore.Config{
+func config(folder, version string, n Nightly) sqlitestore.Config {
+	c := sqlitestore.Config{
 		Dir: filepath.Join(folder, liveFolder), Version: version,
 		Files: []sqlitestore.File{{Name: fileName, Parts: []sqlitestore.Part{part}}},
 	}
+	if n.Shared != "" { // other apps may have their backups there too
+		c.Signs = []string{filepath.Join(n.Shared, app+"-*.db")}
+	}
+	return c
 }
 
 // Nightly says when the nightly backup is made, how many stay and where.
@@ -118,7 +119,7 @@ func Backups(folder, version string, n Nightly, open func() *sqlitestore.Set) ba
 		keep = backup.None
 	}
 	return backup.Config{
-		Store: config(folder, version), Open: open,
+		Store: config(folder, version, n), Open: open,
 		App: app, Dir: n.folder(folder), Keep: map[string]backup.Keep{fileName: {Nightly: keep}},
 	}
 }
@@ -126,17 +127,16 @@ func Backups(folder, version string, n Nightly, open func() *sqlitestore.Set) ba
 // Open opens the store in folder, and makes it at a first start. version is the
 // app's own. failed may be nil.
 func Open(ctx context.Context, folder, version string, n Nightly, failed func(err error, save bool)) (*Store, error) {
-	c := config(folder, version)
+	c := config(folder, version, n)
 	set, err := sqlitestore.Open(ctx, c)
 	if errors.Is(err, sqlitestore.ErrMissing) && !errors.Is(err, sqlitestore.ErrLogAlone) {
-		first, readErr := firstStart(folder, n.folder(folder))
-		if readErr != nil {
-			return nil, readErr
+		made, createErr := sqlitestore.Create(ctx, c)
+		if createErr == nil {
+			slog.Info("store.created", "folder", liveFolder)
 		}
-		if first {
-			if set, err = sqlitestore.Create(ctx, c); err == nil {
-				slog.Info("store.created", "folder", liveFolder)
-			}
+		// With a trace of the lost file in its folder, ErrMissing is what names the way back.
+		if !errors.Is(createErr, sqlitestore.ErrExists) {
+			set, err = made, createErr
 		}
 	}
 	if err != nil {
@@ -154,25 +154,6 @@ func Open(ctx context.Context, folder, version string, n Nightly, failed func(er
 		failed = func(error, bool) {}
 	}
 	return &Store{set: set, db: db, backups: backups, hour: n.Hour, failed: failed}, nil
-}
-
-// firstStart reports whether folder never had a store. A store that is gone is
-// no first start: beside it lie its log, its folders or its backups. Other apps may
-// have theirs in backups.
-func firstStart(folder, backups string) (bool, error) {
-	own := filepath.Join(folder, backupFolder)
-	for _, dir := range []string{filepath.Join(folder, liveFolder), own, backups} {
-		entries, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return false, fmt.Errorf("reading the folder %s: %w", filepath.Base(dir), filesafe.ReduceOSError(err))
-		}
-		for _, e := range entries {
-			if e.Name() != "lock" && (dir != backups || dir == own || strings.HasPrefix(e.Name(), app+"-")) {
-				return false, nil
-			}
-		}
-	}
-	return true, nil
 }
 
 // Fix is what the operator can do about an error of Open, or "" when the error

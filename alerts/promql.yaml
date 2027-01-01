@@ -110,6 +110,21 @@ groups:
           description: >
             The app goes on with what it knew and keeps no new choice. Bring the
             disk or the folder back, then restart the container.
+      # PlexLanguageSyncCacheSaveFailed tells it for an hour when a save was refused,
+      # and PlexLanguageSyncStoreGone when the folder is away.
+      - alert: PlexLanguageSyncStoreSavesFailing
+        expr: |
+          plex_language_sync_condition{code="store_saves_failing"} == 1
+          unless on (job, instance) increase(plex_language_sync_cache_save_failures_total[1h]) > 0
+          unless on (job, instance) plex_language_sync_condition{code="store_gone"} == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "plex-language-sync cannot save in /data"
+          description: >
+            The disk refuses what the app writes, because it is full, read-only or
+            failing. The app goes on with what it knew and keeps no new choice.
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: increase(plex_language_sync_cache_save_failures_total[1h]) > 0
         for: 0m
