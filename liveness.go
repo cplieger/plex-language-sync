@@ -7,6 +7,7 @@ import (
 
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/plex-language-sync/internal/notify"
+	"github.com/cplieger/plex-language-sync/internal/store"
 )
 
 var _ notify.Loop = (*health.Loop)(nil)
@@ -43,6 +44,10 @@ const listenerWorkBudget = 5 * time.Minute
 // stale once it stops turning.
 var websocketLease = health.Lease{Interval: websocketBeat, Cycles: 1, Timeout: listenerWorkBudget, Attempts: 1}
 
+// conditionsLease is that of the loop that looks at the store and its backups: three
+// looks, since the checks of what is wrong keep the answer of the last one.
+var conditionsLease = health.Lease{Interval: store.LookEvery, Cycles: 3}
+
 // runHealthProbe is the health subcommand: it exits 0 while the marker at path
 // is no older than markerLease, or cannot be written, and 1 otherwise.
 func runHealthProbe(path string) {
@@ -60,12 +65,16 @@ func deepScanLease(cfg *config) health.Lease {
 	}
 }
 
-// liveness holds the health verdict, which health.Loops sets from the app's
-// loops on every tick, and /readyz's.
+// liveness holds the health verdict, which health.Loops sets on every tick from the
+// app's loops and from what is wrong with the store, and /readyz's.
 type liveness struct {
-	status    *health.Status
-	loops     *health.Loops
-	websocket *health.Loop
+	status     *health.Status
+	loops      *health.Loops
+	websocket  *health.Loop
+	conditions *health.Loop
+	// wrong is what the last look at the store and its backups found. Its checks fail
+	// while the app cannot write where it has to.
+	wrong *health.ConditionLog
 	// deepScan is nil with the scan off: its loop is not registered.
 	deepScan *health.Loop
 	// read is when the owner last read serving, nil before the first read,
@@ -80,19 +89,27 @@ type liveness struct {
 }
 
 // newLiveness returns a liveness mirroring its verdict to the marker at path,
-// unhealthy and not yet serving, with the websocket loop and, unless the scan
-// is off, the deep scan's registered. Build it in the long-running process
+// unhealthy and not yet serving, with the websocket loop, the one that looks at the
+// store and, unless the scan is off, the deep scan's registered. Build it in the long-running process
 // only: it removes the marker another process left.
 func newLiveness(path string, cfg *config) (*liveness, error) {
-	l := &liveness{status: health.NewStatus(health.WithMarker(path))}
-	loops, err := health.NewLoops(l.status, health.LoopsOptions{
-		Also: []health.Signal{health.SignalFunc(l.ownerRead)},
-		Tick: livenessTick,
-	})
+	wrong, err := store.NewConditionLog()
+	if err != nil {
+		return nil, err
+	}
+	l := &liveness{status: health.NewStatus(health.WithMarker(path)), wrong: wrong}
+	also := []health.Signal{health.SignalFunc(l.ownerRead)}
+	for _, c := range wrong.Checks() {
+		also = append(also, c.Signal)
+	}
+	loops, err := health.NewLoops(l.status, health.LoopsOptions{Also: also, Tick: livenessTick})
 	if err != nil {
 		return nil, err
 	}
 	l.loops = loops
+	if l.conditions, err = loops.Add("conditions", conditionsLease); err != nil {
+		return nil, err
+	}
 	if l.websocket, err = loops.Add("websocket", websocketLease); err != nil {
 		return nil, err
 	}
@@ -131,7 +148,7 @@ func (l *liveness) deepScanBeater() interface{ Beat() } {
 
 // loopsHealthy reports whether every registered loop is inside its lease.
 func (l *liveness) loopsHealthy() bool {
-	return l.websocket.Healthy() && (l.deepScan == nil || l.deepScan.Healthy())
+	return l.websocket.Healthy() && l.conditions.Healthy() && (l.deepScan == nil || l.deepScan.Healthy())
 }
 
 // verdictRefreshed fails once the owner has not set the verdict for a marker
@@ -145,17 +162,20 @@ func (l *liveness) verdictRefreshed() bool {
 	return read == nil || time.Since(*read) <= markerLease.Duration()
 }
 
-// checks are /healthz's: one per registered loop, plus the two other
-// conditions the probe fails on, the app not serving and a verdict the owner
-// no longer refreshes, so the endpoint and the probe give one verdict.
+// checks are /healthz's: one per registered loop, one per code of what can be wrong
+// with the store, and the two others the probe fails on, the app not serving and a
+// verdict the owner no longer refreshes, so the endpoint and the probe give one
+// verdict.
 func (l *liveness) checks() []health.Check {
 	cs := []health.Check{
 		{Signal: health.SignalFunc(l.servingSeen), Reason: "the app is starting or shutting down"},
 		{Signal: l.websocket, Reason: "the Plex listener has stopped"},
+		{Signal: l.conditions, Reason: "the app stopped looking at its data"},
 	}
 	if l.deepScan != nil {
 		cs = append(cs, health.Check{Signal: l.deepScan, Reason: "the deep scan stopped making progress"})
 	}
+	cs = append(cs, l.wrong.Checks()...)
 	return append(cs, health.Check{Signal: health.SignalFunc(l.verdictRefreshed), Reason: "the app stopped updating its health state"})
 }
 

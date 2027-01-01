@@ -356,6 +356,20 @@ func TestAFolderThatGoesAwayIsTold(t *testing.T) {
 	if want := []string{sqlitestore.CondDiskLow + " " + fileName, sqlitestore.CondGone + " " + fileName}; !slices.Equal(got, want) {
 		t.Errorf("conditions = %v, want %v", got, want)
 	}
+	said, err := NewConditionLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	said.Record(now)
+	var red []string
+	for _, c := range said.Checks() {
+		if !c.Signal.Healthy() {
+			red = append(red, c.Reason)
+		}
+	}
+	if want := []string{sqlitestore.CondGone}; !slices.Equal(red, want) {
+		t.Errorf("red by %v, want %v", red, want)
+	}
 }
 
 func TestConditionsStandInTheLog(t *testing.T) {
@@ -369,7 +383,12 @@ func TestConditionsStandInTheLog(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		var loops sync.WaitGroup
 		loops.Go(func() { s.Nights(ctx) })
-		loops.Go(func() { s.LogConditions(ctx) })
+		said, err := NewConditionLog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		looks := 0
+		loops.Go(func() { s.LogConditions(ctx, said, func() { looks++ }) })
 		time.Sleep(5*time.Hour + 30*time.Second)
 		if err := os.Remove(filepath.Join(folder, backupFolder)); err != nil {
 			t.Fatal(err)
@@ -378,6 +397,9 @@ func TestConditionsStandInTheLog(t *testing.T) {
 		stop()
 		loops.Wait()
 		shut(t, s)
+		if looks != 7*60 {
+			t.Errorf("%d looks in seven hours, want one each minute", looks)
+		}
 	})
 	for line, want := range map[string]int{"condition.state.began": 2, "condition.state.ended": 2} {
 		if got := logs.CountExact(line); got != want {

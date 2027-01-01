@@ -174,7 +174,7 @@ func run() int {
 
 	live.ready()
 	metrics.Conditions(store.Codes, st.Conditions)
-	wg.Go(func() { st.LogConditions(ctx) })
+	wg.Go(func() { st.LogConditions(ctx, live.wrong, live.conditions.Beat) })
 	wg.Go(func() { st.Nights(ctx) })
 	var asked atomic.Pointer[deepscan.Scheduler]
 	wg.Go(func() { serveAdmin(ctx, st.Changes, &asked) })
