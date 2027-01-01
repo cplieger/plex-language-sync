@@ -38,7 +38,7 @@ const (
 	LookEvery = time.Minute
 	// repeatEvery keeps the rules over the log firing, whose range is over twice as
 	// long. A disk that is low can stay so for months.
-	repeatEvery = time.Hour
+	repeatEvery = 10 * time.Minute
 )
 
 // NewConditionLog returns the log LogConditions writes to. Its checks are /healthz's,
@@ -48,7 +48,7 @@ func NewConditionLog() (*health.ConditionLog, error) {
 }
 
 // LogConditions writes a line to said when a condition begins and when it ends, and
-// one every hour between, until ctx ends, and calls looked after each look. The first
+// one every ten minutes between, until ctx ends, and calls looked after each look. The first
 // is a minute after the start, since a store that has just opened knows little of its
 // backups.
 func (s *Store) LogConditions(ctx context.Context, said *health.ConditionLog, looked func()) {

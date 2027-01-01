@@ -97,15 +97,15 @@ groups:
             The nightly check found damage in the file with what the app learned.
             Bring back a backup with `store restore`, and look at the disk. The
             damaged file makes no new backup.
-      # The app repeats the line of this alert and of the next one every hour
-      # while it holds. A start begins anew.
+      # The app repeats the line of this alert and of the next one every ten
+      # minutes while it holds. A start begins anew.
       - alert: PlexLanguageSyncStoreGone
         expr: |
           last_over_time(
             {container="plex-language-sync"}
             |~ `msg=condition\.state\..* code=store_gone |msg=lifecycle\.app\.started`
             | logfmt | label_format raised=`{{ if eq .msg "lifecycle.app.started" }}0{{ else }}{{ .standing }}{{ end }}`
-            | unwrap raised [3h]
+            | unwrap raised [25m]
           ) by (container) > 0
         for: 5m
         labels:
@@ -121,7 +121,7 @@ groups:
             {container="plex-language-sync"}
             |~ `msg=condition\.state\..* code=store_saves_failing |msg=lifecycle\.app\.started`
             | logfmt | label_format raised=`{{ if eq .msg "lifecycle.app.started" }}0{{ else }}{{ .standing }}{{ end }}`
-            | unwrap raised [3h]
+            | unwrap raised [25m]
           ) by (container) > 0
         for: 5m
         labels:

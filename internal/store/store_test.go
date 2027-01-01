@@ -413,8 +413,8 @@ func TestConditionsStandInTheLog(t *testing.T) {
 			t.Errorf("%d lines %s, want %d, for %s and %s:\n%q", got, line, want, backup.CondFailed, backup.CondLate, logs.Messages())
 		}
 	}
-	if got := logs.CountExact("condition.state.stands"); got < 4 {
-		t.Errorf("%d lines condition.state.stands in five hours, want one every hour for each", got)
+	if got := logs.CountExact("condition.state.stands"); got < 24 {
+		t.Errorf("%d lines condition.state.stands in five hours, want one every ten minutes for each", got)
 	}
 }
 
