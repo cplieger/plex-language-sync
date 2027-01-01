@@ -199,7 +199,11 @@ func loseStore(t *testing.T) {
 		}
 		ctx, stop := context.WithTimeout(t.Context(), 90*time.Second)
 		defer stop()
-		st.LogConditions(ctx)
+		said, err := store.NewConditionLog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.LogConditions(ctx, said, func() {})
 		_ = st.Close(t.Context())
 	})
 }

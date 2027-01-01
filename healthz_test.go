@@ -14,6 +14,7 @@ import (
 
 	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/health/v2"
+	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/plex-language-sync/internal/obs"
 )
 
@@ -22,6 +23,7 @@ const (
 	reasonServing   = "the app is starting or shutting down"
 	reasonWebSocket = "the Plex listener has stopped"
 	reasonDeepScan  = "the deep scan stopped making progress"
+	reasonLook      = "the app stopped looking at its data"
 	reasonTicker    = "the app stopped updating its health state"
 	reasonNotReady  = "the app has not opened /data or is shutting down"
 )
@@ -68,6 +70,7 @@ func getHealthz(t *testing.T, h http.Handler) healthz {
 func TestHealthzRoute(t *testing.T) {
 	live := newTestLiveness(t)
 	live.websocket.Beat()
+	live.conditions.Beat()
 	live.deepScan.Beat()
 	base, _ := serveTestMetrics(t, obs.New("test"), live)
 	url := base + "/healthz"
@@ -179,6 +182,7 @@ func newAgreement(t *testing.T) (live *liveness, h http.Handler, path string, st
 	path = filepath.Join(t.TempDir(), "healthy")
 	live = mustLiveness(t, path, defaultConfig())
 	live.websocket.Beat()
+	live.conditions.Beat()
 	live.deepScan.Beat()
 	ctx, stop := context.WithCancel(t.Context())
 	t.Cleanup(stop)
@@ -207,8 +211,9 @@ func TestHealthzAgreesWithTheProbe(t *testing.T) {
 		reason string
 		lease  time.Duration
 	}{
-		"websocket": {reasonWebSocket, websocketLease.Duration()},
-		"deep_scan": {reasonDeepScan, deepScanLease(defaultConfig()).Duration()},
+		"websocket":  {reasonWebSocket, websocketLease.Duration()},
+		"deep_scan":  {reasonDeepScan, deepScanLease(defaultConfig()).Duration()},
+		"conditions": {reasonLook, conditionsLease.Duration()},
 	} {
 		t.Run("wedged "+name, func(t *testing.T) {
 			capture.Default(t)
@@ -241,7 +246,7 @@ func TestHealthzAgreesWithTheProbe(t *testing.T) {
 			live, h, path, stop := newAgreement(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			go beatEvery(ctx, live.websocket, live.deepScan)
+			go beatEvery(ctx, live.websocket, live.conditions, live.deepScan)
 			live.start()
 			time.Sleep(livenessTick)
 			synctest.Wait()
@@ -282,7 +287,7 @@ func TestHealthzAgreesWithTheProbe(t *testing.T) {
 				live, h, path, _ := newAgreement(t)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				go beatEvery(ctx, live.websocket, live.deepScan)
+				go beatEvery(ctx, live.websocket, live.conditions, live.deepScan)
 				live.start()
 				time.Sleep(livenessTick)
 				synctest.Wait()
@@ -308,6 +313,9 @@ func TestHealthzAgreesWithTheProbe(t *testing.T) {
 		capture.Default(t)
 		synctest.Test(t, func(t *testing.T) {
 			live, h, path, stop := newAgreement(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go beatEvery(ctx, live.conditions)
 			live.start()
 			time.Sleep(websocketLease.Duration() + 2*livenessTick)
 			synctest.Wait()
@@ -321,5 +329,34 @@ func TestHealthzAgreesWithTheProbe(t *testing.T) {
 			synctest.Wait()
 			agree(t, "loops recovered with the ticker stopped", h, path, reasonTicker)
 		})
+	})
+}
+
+// What is wrong with the store turns the app red, by the name of its code, only when
+// the library says that the app cannot write, and for as long as it stands.
+func TestHealthzNamesWhatKeepsTheAppFromWriting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		live, h, path, stop := newAgreement(t)
+		defer stop()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go beatEvery(ctx, live.websocket, live.conditions, live.deepScan)
+		live.start()
+		look := func(when string, found []health.Condition, reasons ...string) {
+			t.Helper()
+			live.wrong.Record(found)
+			time.Sleep(livenessTick)
+			synctest.Wait()
+			agree(t, when, h, path, reasons...)
+		}
+		gone := health.Condition{Code: sqlitestore.CondGone, ID: "plex-language-sync", Level: health.LevelProblem, Since: time.Now()}
+		damaged := gone
+		damaged.Code = sqlitestore.CondDamaged
+		look("with nothing wrong", nil)
+		look("with a fault the app can write beside", []health.Condition{damaged})
+		gone.Unhealthy = true
+		look("with the folder gone", []health.Condition{damaged, gone},
+			"store_gone: The file is no longer in its place, so nothing can be saved. Bring the disk or the folder back.")
+		look("with the folder back", nil)
 	})
 }

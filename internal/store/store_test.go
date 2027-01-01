@@ -356,6 +356,21 @@ func TestAFolderThatGoesAwayIsTold(t *testing.T) {
 	if want := []string{sqlitestore.CondDiskLow + " " + fileName, sqlitestore.CondGone + " " + fileName}; !slices.Equal(got, want) {
 		t.Errorf("conditions = %v, want %v", got, want)
 	}
+	said, err := NewConditionLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	said.Record(now)
+	var red []string
+	for _, c := range said.Checks() {
+		if !c.Signal.Healthy() {
+			code, _, _ := strings.Cut(c.Reason, ":")
+			red = append(red, code)
+		}
+	}
+	if want := []string{sqlitestore.CondGone}; !slices.Equal(red, want) {
+		t.Errorf("red by %v, want %v", red, want)
+	}
 }
 
 func TestConditionsStandInTheLog(t *testing.T) {
@@ -369,7 +384,12 @@ func TestConditionsStandInTheLog(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		var loops sync.WaitGroup
 		loops.Go(func() { s.Nights(ctx) })
-		loops.Go(func() { s.LogConditions(ctx) })
+		said, err := NewConditionLog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		looks := 0
+		loops.Go(func() { s.LogConditions(ctx, said, func() { looks++ }) })
 		time.Sleep(5*time.Hour + 30*time.Second)
 		if err := os.Remove(filepath.Join(folder, backupFolder)); err != nil {
 			t.Fatal(err)
@@ -378,6 +398,9 @@ func TestConditionsStandInTheLog(t *testing.T) {
 		stop()
 		loops.Wait()
 		shut(t, s)
+		if looks != 7*60 {
+			t.Errorf("%d looks in seven hours, want one each minute", looks)
+		}
 	})
 	for line, want := range map[string]int{"condition.state.began": 2, "condition.state.ended": 2} {
 		if got := logs.CountExact(line); got != want {
@@ -403,8 +426,8 @@ func TestAFileThatCannotBeReadIsToldAsDamaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	save(t, server(t, s, "plex"), pick("show", 1, "ann", "jpn", 100), nil)
-	if _, err := s.db.State(t.Context()); err == nil || errors.Is(err, sqlitestore.ErrClosed) {
-		t.Fatalf("State = %v, want an error of the damaged page, or this test shows nothing", err)
+	if state, err := s.db.State(t.Context()); err != nil || state.Why == nil {
+		t.Fatalf("State = %v, and cannot ask because of %v, want the damaged page there, or this test shows nothing", err, state.Why)
 	}
 	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
 	defer stop()

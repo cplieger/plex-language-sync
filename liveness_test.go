@@ -41,7 +41,7 @@ func mustLiveness(t testing.TB, path string, cfg *config) *liveness {
 
 // registered is live's loops by the id each was added under.
 func (l *liveness) registered() map[string]*health.Loop {
-	loops := map[string]*health.Loop{"websocket": l.websocket}
+	loops := map[string]*health.Loop{"websocket": l.websocket, "conditions": l.conditions}
 	if l.deepScan != nil {
 		loops["deep_scan"] = l.deepScan
 	}
@@ -147,8 +147,9 @@ func TestLeases(t *testing.T) {
 // probe within the marker lease after that, and the log names it.
 func TestLivenessWedgedLoopGoesStaleWithinOneLease(t *testing.T) {
 	leases := map[string]time.Duration{
-		"websocket": websocketLease.Duration(),
-		"deep_scan": deepScanLease(defaultConfig()).Duration(),
+		"websocket":  websocketLease.Duration(),
+		"conditions": conditionsLease.Duration(),
+		"deep_scan":  deepScanLease(defaultConfig()).Duration(),
 	}
 	for name, lease := range leases {
 		t.Run(name, func(t *testing.T) {
@@ -215,10 +216,11 @@ func TestLivenessScanOffIsNotRegistered(t *testing.T) {
 			}
 		}
 		live.websocket.Beat()
+		live.conditions.Beat()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go live.loops.Run(ctx)
-		go beatEvery(ctx, live.websocket)
+		go beatEvery(ctx, live.websocket, live.conditions)
 		live.start()
 
 		time.Sleep(100 * time.Hour)
@@ -237,7 +239,7 @@ func TestLivenessStartAndDrain(t *testing.T) {
 		live := mustLiveness(t, path, defaultConfig())
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		go beatEvery(ctx, live.websocket, live.deepScan)
+		go beatEvery(ctx, live.websocket, live.conditions, live.deepScan)
 		go live.loops.Run(ctx)
 
 		time.Sleep(time.Minute)
@@ -289,6 +291,7 @@ func TestConnectAndResolveAdminLongOutageStaysHealthy(t *testing.T) {
 		defer cancel()
 		go live.loops.Run(ctx)
 		go runDeepScan(ctx, make(chan *deepscan.Scheduler), live.deepScan)
+		go beatEvery(ctx, live.conditions)
 		errc := make(chan error, 1)
 		go func() {
 			_, _, err := connectAndResolveAdmin(ctx, client, live)
@@ -317,7 +320,7 @@ func TestListenLongOutageStaysHealthy(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go live.loops.Run(ctx)
-		go beatEvery(ctx, live.deepScan)
+		go beatEvery(ctx, live.conditions, live.deepScan)
 		live.start()
 		cfg := notify.DefaultConfig()
 		cfg.Loop = live.websocket

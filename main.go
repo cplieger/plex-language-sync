@@ -174,7 +174,7 @@ func run() int {
 
 	live.ready()
 	metrics.Conditions(store.Codes, st.Conditions)
-	wg.Go(func() { st.LogConditions(ctx) })
+	wg.Go(func() { st.LogConditions(ctx, live.wrong, live.conditions.Beat) })
 	wg.Go(func() { st.Nights(ctx) })
 	var asked atomic.Pointer[deepscan.Scheduler]
 	wg.Go(func() { serveAdmin(ctx, st.Changes, &asked) })
@@ -301,6 +301,7 @@ func run() int {
 	wsCfg := notify.DefaultConfig()
 	wsCfg.Loop = live.websocket
 	notify.NewListener(client, wsCfg).Listen(ctx, adapter)
+	live.drain() // before the deferred waits, so no probe calls a stopping app healthy
 
 	if lost.Load() {
 		return 1
