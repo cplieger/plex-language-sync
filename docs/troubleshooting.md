@@ -28,8 +28,8 @@ A fault that only you can repair stops the app at start, so the restart policy s
 
 ## A scrape or a health probe is refused
 
-- The answer is `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` that was asked for. Add that name to `ALLOWED_HOSTS`.
-- The log shows `httpserver: dropped the ops host entries no Host can match` with `positions`. Those entries of `ALLOWED_HOSTS`, counted from 1, are not a bare name or IP address with an optional port. Write each without a scheme, path, prefix or wildcard, such as `plex-language-sync` for `http://plex-language-sync:9471`.
+- The answer is `403` with `host_not_allowed`, and the log shows `httpserver.host.refused` with the `host` that was asked for. Add that name to `ALLOWED_HOSTS`.
+- The log shows `httpserver.ops_hosts.dropped` with `positions`. Those entries of `ALLOWED_HOSTS`, counted from 1, are not a bare name or IP address with an optional port. Write each without a scheme, path, prefix or wildcard, such as `plex-language-sync` for `http://plex-language-sync:9471`.
 
 ## Others can read what the app knows
 
