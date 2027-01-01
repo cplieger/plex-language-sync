@@ -644,7 +644,7 @@ func TestOldChangesGoWithoutANewOne(t *testing.T) {
 // something already.
 func TestAFileFromBeforeTheListOfChangesOpens(t *testing.T) {
 	folder := t.TempDir()
-	before := config(folder, "before")
+	before := config(folder, "before", Nightly{})
 	before.Files[0].Parts = []sqlitestore.Part{{Name: part.Name, Steps: part.Steps[:1]}}
 	set, err := sqlitestore.Create(t.Context(), before)
 	if err != nil {

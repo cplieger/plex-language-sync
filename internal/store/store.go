@@ -82,11 +82,16 @@ type Store struct {
 	failed func(err error, save bool)
 }
 
-func config(folder, version string) sqlitestore.Config {
-	return sqlitestore.Config{
+func config(folder, version string, n Nightly) sqlitestore.Config {
+	c := sqlitestore.Config{
 		Dir: filepath.Join(folder, liveFolder), Version: version,
 		Files: []sqlitestore.File{{Name: fileName, Parts: []sqlitestore.Part{part}}},
 	}
+	if n.Shared != "" { // other apps may have their backups there too
+		const ours = app + "-*.db"
+		c.Signs = []string{filepath.Join(n.Shared, ours), filepath.Join(n.Shared, "*", ours)}
+	}
+	return c
 }
 
 // Nightly says when the nightly backup is made, how many stay and where.
@@ -115,7 +120,7 @@ func Backups(folder, version string, n Nightly, open func() *sqlitestore.Set) ba
 		keep = backup.None
 	}
 	return backup.Config{
-		Store: config(folder, version), Open: open,
+		Store: config(folder, version, n), Open: open,
 		App: app, Dir: n.folder(folder), Keep: map[string]backup.Keep{fileName: {Nightly: keep}},
 	}
 }
@@ -123,10 +128,7 @@ func Backups(folder, version string, n Nightly, open func() *sqlitestore.Set) ba
 // Open opens the store in folder, and makes it at a first start. version is the
 // app's own. failed may be nil.
 func Open(ctx context.Context, folder, version string, n Nightly, failed func(err error, save bool)) (*Store, error) {
-	c := config(folder, version)
-	if n.Shared != "" { // other apps may have their backups there too
-		c.Signs = []string{filepath.Join(n.Shared, app+"-*.db")}
-	}
+	c := config(folder, version, n)
 	set, err := sqlitestore.Open(ctx, c)
 	if errors.Is(err, sqlitestore.ErrMissing) && !errors.Is(err, sqlitestore.ErrLogAlone) {
 		if set, err = sqlitestore.Create(ctx, c); err == nil {
