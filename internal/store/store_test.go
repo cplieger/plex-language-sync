@@ -183,6 +183,27 @@ func TestAMissingFileIsNoFirstStart(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		"only a copy of the backups is there": {sqlitestore.ErrLost, func(t *testing.T, folder string) {
+			if err := os.RemoveAll(filepath.Join(folder, liveFolder)); err != nil {
+				t.Fatal(err)
+			}
+			kept := filepath.Join(folder, backupFolder, "before the update")
+			if err := os.MkdirAll(kept, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(kept, app+"-20261228T010000Z.db"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"only the shared memory of the file is there": {sqlitestore.ErrMissing, func(t *testing.T, folder string) {
+			live := filepath.Join(folder, liveFolder)
+			if err := os.WriteFile(filepath.Join(live, fileName+".db-shm"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(live, fileName+".db")); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			folder := t.TempDir()

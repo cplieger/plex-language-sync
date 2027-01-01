@@ -131,8 +131,13 @@ func Open(ctx context.Context, folder, version string, n Nightly, failed func(er
 	c := config(folder, version, n)
 	set, err := sqlitestore.Open(ctx, c)
 	if errors.Is(err, sqlitestore.ErrMissing) && !errors.Is(err, sqlitestore.ErrLogAlone) {
-		if set, err = sqlitestore.Create(ctx, c); err == nil {
+		made, createErr := sqlitestore.Create(ctx, c)
+		if createErr == nil {
 			slog.Info("store.created", "folder", liveFolder)
+		}
+		// With a trace of the lost file in its folder, ErrMissing is what names the way back.
+		if !errors.Is(createErr, sqlitestore.ErrExists) {
+			set, err = made, createErr
 		}
 	}
 	if err != nil {
