@@ -88,8 +88,7 @@ func config(folder, version string, n Nightly) sqlitestore.Config {
 		Files: []sqlitestore.File{{Name: fileName, Parts: []sqlitestore.Part{part}}},
 	}
 	if n.Shared != "" { // other apps may have their backups there too
-		const ours = app + "-*.db"
-		c.Signs = []string{filepath.Join(n.Shared, ours), filepath.Join(n.Shared, "*", ours)}
+		c.Signs = []string{filepath.Join(n.Shared, app+"-*.db")}
 	}
 	return c
 }

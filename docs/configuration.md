@@ -151,7 +151,7 @@ To take a backup back:
 
 3. Start the container with `docker compose up -d`.
 
-What a restore replaces stays for 30 days, and `store back` returns to it. A backup from another server goes into `backups/` first, owned by the container user. You can also mount its folder below `/backups`, such as at `/backups/usb`. When `backups/` has none, step 1 lists those and names the `--from` that step 2 needs.
+What a restore replaces stays for 30 days, and `store back` returns to it. A backup from another server goes into `backups/` first, owned by the container user.
 
 ### When the file does not open
 

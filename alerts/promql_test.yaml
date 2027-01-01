@@ -373,6 +373,18 @@ tests:
         alertname: PlexLanguageSyncCacheSaveFailed
         exp_alerts: []
 
+  # A folder that is away refuses saves too, and has the one alert of its own.
+  - interval: 5m
+    input_series:
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_gone",id="plex-language-sync"}
+        values: 1x40
+      - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_saves_failing",id="plex-language-sync"}
+        values: 1x40
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: PlexLanguageSyncStoreSavesFailing
+        exp_alerts: []
+
   # One failed save fires the save alert for an hour.
   - interval: 5m
     input_series:
