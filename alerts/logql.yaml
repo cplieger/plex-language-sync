@@ -97,15 +97,15 @@ groups:
             The nightly check found damage in the file with what the app learned.
             Bring back a backup with `store restore`, and look at the disk. The
             damaged file makes no new backup.
-      # The app repeats the line every hour while the file is gone. A start
-      # begins anew: one without the file ends at once.
+      # The app repeats the line of this alert and of the next one every hour
+      # while it holds. A start begins anew.
       - alert: PlexLanguageSyncStoreGone
         expr: |
           last_over_time(
             {container="plex-language-sync"}
             |~ `msg=condition\.state\..* code=store_gone |msg=lifecycle\.app\.started`
             | logfmt | label_format raised=`{{ if eq .msg "lifecycle.app.started" }}0{{ else }}{{ .standing }}{{ end }}`
-            | unwrap raised [150m]
+            | unwrap raised [3h]
           ) by (container) > 0
         for: 5m
         labels:
@@ -115,19 +115,33 @@ groups:
           description: >
             The app goes on with what it knew and keeps no new choice. Bring the
             disk or the folder back, then restart the container.
+      - alert: PlexLanguageSyncStoreSavesFailing
+        expr: |
+          last_over_time(
+            {container="plex-language-sync"}
+            |~ `msg=condition\.state\..* code=store_saves_failing |msg=lifecycle\.app\.started`
+            | logfmt | label_format raised=`{{ if eq .msg "lifecycle.app.started" }}0{{ else }}{{ .standing }}{{ end }}`
+            | unwrap raised [3h]
+          ) by (container) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "plex-language-sync cannot save in /data"
+          description: >
+            The disk refuses what the app writes, because it is full, read-only or
+            failing. The app goes on with what it knew and keeps no new choice.
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: |
           sum by (container) (count_over_time(
-            {container="plex-language-sync"}
-            |~ `cache (save|read) failed|msg=condition\.state\.began .*code=store_saves_failing ` [1h]
+            {container="plex-language-sync"} |~ `cache (save|read) failed` [1h]
           )) > 0
         for: 0m
         labels:
           severity: warning
         annotations:
-          summary: "plex-language-sync could not save or read in /data"
+          summary: "plex-language-sync could not save or read a choice"
           description: >
-            A save to /data or a read from it failed in the last hour. A choice
-            may be missing. Read the line with `cache save failed`, `cache read
-            failed` or `code=store_saves_failing`. The disk may be full or
-            failing.
+            A save to /data or a read from it failed in the last hour, so a
+            choice may be missing. Read the `cache save failed` or `cache read
+            failed` line. The disk may be full or failing.

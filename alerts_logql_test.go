@@ -52,6 +52,7 @@ func TestLogQLRules(t *testing.T) {
 		makeBackup(t)
 		damageStore(t)
 		loseStore(t)
+		fillDisk(t)
 	})
 	for _, line := range lines {
 		if alertrules.Matches(t, "alerts/logql.yaml", "PlexLanguageSyncErrorLog", line) && !strings.Contains(line, "level=ERROR") {
@@ -75,11 +76,12 @@ func TestLogQLRules(t *testing.T) {
 			"PlexLanguageSyncBackupLate":          "",
 			"PlexLanguageSyncStoreDamaged":        "",
 			"PlexLanguageSyncStoreGone":           "",
+			"PlexLanguageSyncStoreSavesFailing":   "",
 		},
 	})
 }
 
-// The lines of a failed save, a failed read and a disk that takes nothing fire
+// The lines of a failed save and a failed read fire
 // PlexLanguageSyncCacheSaveFailed, and nothing else does. Not parallel: it swaps
 // the process-global default logger.
 func TestCacheSaveFailedRuleMatchesEveryFailedSave(t *testing.T) {
@@ -91,14 +93,6 @@ func TestCacheSaveFailedRuleMatchesEveryFailedSave(t *testing.T) {
 	}{
 		{name: "a save fails", want: 1, run: func(*testing.T) { storeFault(nil)(errors.New("full"), true) }},
 		{name: "a read fails", want: 1, run: func(*testing.T) { storeFault(nil)(errors.New("full"), false) }},
-		{name: "the disk takes nothing while nobody saves", want: 1, run: func(t *testing.T) {
-			said, err := store.NewConditionLog()
-			if err != nil {
-				t.Fatal(err)
-			}
-			said.Record([]health.Condition{{Code: sqlitestore.CondFailing, ID: "plex-language-sync", Level: health.LevelProblem, Since: time.Now()}})
-			said.Record(nil)
-		}},
 		{name: "a deep scan ends well", want: 0, logs: "deep analysis completed", run: func(t *testing.T) {
 			runCompleteDeepScan(t, users.NewManager(nil))
 		}},
@@ -214,6 +208,17 @@ func loseStore(t *testing.T) {
 		st.LogConditions(ctx, said, func() {})
 		_ = st.Close(t.Context())
 	})
+}
+
+// fillDisk writes what a look finds on a disk that takes nothing, and then on one that does.
+func fillDisk(t *testing.T) {
+	t.Helper()
+	said, err := store.NewConditionLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	said.Record([]health.Condition{{Code: sqlitestore.CondFailing, ID: "plex-language-sync", Level: health.LevelProblem, Since: time.Now()}})
+	said.Record(nil)
 }
 
 // makeBackup has the command make a backup of a new store, as a night does.
