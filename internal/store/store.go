@@ -9,16 +9,13 @@ package store
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/sqlitestore"
 	"github.com/cplieger/go/sqlitestore/backup"
@@ -127,16 +124,13 @@ func Backups(folder, version string, n Nightly, open func() *sqlitestore.Set) ba
 // app's own. failed may be nil.
 func Open(ctx context.Context, folder, version string, n Nightly, failed func(err error, save bool)) (*Store, error) {
 	c := config(folder, version)
+	if n.Shared != "" { // other apps may have their backups there too
+		c.Signs = []string{filepath.Join(n.Shared, app+"-*.db")}
+	}
 	set, err := sqlitestore.Open(ctx, c)
 	if errors.Is(err, sqlitestore.ErrMissing) && !errors.Is(err, sqlitestore.ErrLogAlone) {
-		first, readErr := firstStart(folder, n.folder(folder))
-		if readErr != nil {
-			return nil, readErr
-		}
-		if first {
-			if set, err = sqlitestore.Create(ctx, c); err == nil {
-				slog.Info("store.created", "folder", liveFolder)
-			}
+		if set, err = sqlitestore.Create(ctx, c); err == nil {
+			slog.Info("store.created", "folder", liveFolder)
 		}
 	}
 	if err != nil {
@@ -154,25 +148,6 @@ func Open(ctx context.Context, folder, version string, n Nightly, failed func(er
 		failed = func(error, bool) {}
 	}
 	return &Store{set: set, db: db, backups: backups, hour: n.Hour, failed: failed}, nil
-}
-
-// firstStart reports whether folder never had a store. A store that is gone is
-// no first start: beside it lie its log, its folders or its backups. Other apps may
-// have theirs in backups.
-func firstStart(folder, backups string) (bool, error) {
-	own := filepath.Join(folder, backupFolder)
-	for _, dir := range []string{filepath.Join(folder, liveFolder), own, backups} {
-		entries, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return false, fmt.Errorf("reading the folder %s: %w", filepath.Base(dir), filesafe.ReduceOSError(err))
-		}
-		for _, e := range entries {
-			if e.Name() != "lock" && (dir != backups || dir == own || strings.HasPrefix(e.Name(), app+"-")) {
-				return false, nil
-			}
-		}
-	}
-	return true, nil
 }
 
 // Fix is what the operator can do about an error of Open, or "" when the error

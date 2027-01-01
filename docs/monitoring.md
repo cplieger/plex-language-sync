@@ -44,6 +44,7 @@ No label carries a user name, a show or a token, because every label takes its v
 | `code` | 1 means |
 | --- | --- |
 | `store_gone` | The file was deleted or replaced while the app ran, or its folder is no longer there. A disk that answers with errors shows as `store_saves_failing` instead. The app goes on with what it knew and keeps no new choice |
+| `store_lost` | Never, because the app does not start when its data is gone and a backup is still there |
 | `store_damaged` | The nightly check found damage in the file. It stays until a later check finds none |
 | `store_disk_low` | The disk of `/data` has less than 256 MB left, or less than the file is large |
 | `store_limit_near`, `store_limit_reached` | Never, because the app sets no limit for the file |

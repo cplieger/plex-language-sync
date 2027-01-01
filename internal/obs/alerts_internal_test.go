@@ -18,6 +18,7 @@ func TestPromQLRules(t *testing.T) {
 		Codes: store.Codes,
 		Read:  func(context.Context) ([]health.Condition, map[string][]string, error) { return nil, nil, nil },
 		NoRule: map[string]string{
+			"store_lost":          "the app does not start when its store is lost, which PlexLanguageSyncDown sees",
 			"store_end_unknown":   "the app ends and starts again, which PlexLanguageSyncDown sees when it goes on",
 			"store_saves_failing": "PlexLanguageSyncCacheSaveFailed counts each failed save",
 			"store_disk_low":      "whoever has a disk watches it, and a save that finds no room rings PlexLanguageSyncCacheSaveFailed",
