@@ -364,7 +364,8 @@ func TestAFolderThatGoesAwayIsTold(t *testing.T) {
 	var red []string
 	for _, c := range said.Checks() {
 		if !c.Signal.Healthy() {
-			red = append(red, c.Reason)
+			code, _, _ := strings.Cut(c.Reason, ":")
+			red = append(red, code)
 		}
 	}
 	if want := []string{sqlitestore.CondGone}; !slices.Equal(red, want) {

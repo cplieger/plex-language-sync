@@ -355,7 +355,8 @@ func TestHealthzNamesWhatKeepsTheAppFromWriting(t *testing.T) {
 		look("with nothing wrong", nil)
 		look("with a fault the app can write beside", []health.Condition{damaged})
 		gone.Unhealthy = true
-		look("with the folder gone", []health.Condition{damaged, gone}, sqlitestore.CondGone)
+		look("with the folder gone", []health.Condition{damaged, gone},
+			"store_gone: The file is no longer in its place, so nothing can be saved. Bring the disk or the folder back.")
 		look("with the folder back", nil)
 	})
 }
