@@ -26,7 +26,7 @@ Languages are matched by how close they are rather than by exact code, as [Confi
 
 ## New episodes
 
-When Plex adds an episode, plex-language-sync sets its tracks for each user in this order of preference:
+When Plex adds an episode, or updates one such as after its file was replaced, plex-language-sync sets its tracks for each user in this order of preference:
 
 1. The choice that user made for the show or its season, when the episode is in that choice's range.
 2. The most recent choice another user made whose range holds the episode.
@@ -34,7 +34,7 @@ When Plex adds an episode, plex-language-sync sets its tracks for each user in t
 
 It skips an episode for a user who played it after the app last set its tracks there, or who has played it at all when the app has never set its tracks there and the tracks would come from another user or the habit. A choice the user made after that play is still applied.
 
-`TRIGGER_ON_SCAN=false` turns this off, both when Plex reports a new episode and in the daily deep scan. `TRIGGER_ON_PLAY=false` stops it reacting to playback.
+`TRIGGER_ON_SCAN=false` turns this off, both when Plex reports a new or updated episode and in the daily deep scan. `TRIGGER_ON_PLAY=false` stops it reacting to playback.
 
 ## Learning your habits
 
@@ -65,7 +65,9 @@ A line says when, for whom and on which episode, what was set before and after, 
 
 ## Several users
 
-plex-language-sync reads the admin's account with `PLEX_TOKEN`, and fetches a token for each user the server is shared with from plex.tv. It refreshes that list while running, so a user you add or remove is picked up. Each user keeps their own choices, and each change is written with that user's own token, because Plex records a track choice per user. So your choice changes nothing for the others on the episodes that are there. Only on a [new episode](#new-episodes) can they get your tracks, when no choice of their own covers it. When it has no working token for a user, it skips the change rather than writing it under the admin.
+plex-language-sync reads the admin's account with `PLEX_TOKEN`, and fetches a token for each user the server is shared with from plex.tv. It refreshes that list while running, so a user you add or remove is picked up. Each user keeps their own choices, and each change is written with that user's own token, because Plex records a track choice per user. When it has no working token for a user, it skips the change rather than writing it under the admin.
+
+Your choice can still reach somebody else. When Plex adds or updates an episode, a user with no choice of their own for it gets the most recent one another user made, in the order [New episodes](#new-episodes) gives.
 
 To know who is watching, it matches each playback notification with the server's list of active sessions. Plex announces playback a few seconds before the session appears in that list, so a play is sometimes attributed on a later notification. A notification it cannot attribute to a user is skipped and not repaired later, because the deep scan only re-applies choices it recorded.
 

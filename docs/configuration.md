@@ -143,7 +143,7 @@ To take a backup back:
    docker compose run --rm plex-language-sync store backups
    ```
 
-2. Restore one by its name from the list:
+2. Restore one by its name from the list. When the list shows a `--from=` beside it, add that too:
 
    ```sh
    docker compose run --rm plex-language-sync store restore NAME
@@ -162,21 +162,18 @@ docker compose stop plex-language-sync
 docker compose run --rm plex-language-sync store check
 ```
 
-To put the newest backup in the place of a damaged file, take its name from the list and restore it. The last option says that the damaged file cannot be kept:
+When it says that the file is damaged, take a backup back with the steps under [Backups](#backups), and add one option to the restore:
 
 ```sh
-docker compose run --rm plex-language-sync store backups
 docker compose run --rm plex-language-sync store restore NAME --without-today=plex-language-sync
-docker compose up -d
 ```
 
-When there is no backup, start with an empty file. The app then learns the languages again, because every choice, every habit and the list of changes starts from nothing:
+The option confirms that what only the damaged file has, such as today's choices, does not come along. When no backup can be used, begin with an empty file instead. The app then learns the languages again:
 
 ```sh
 docker compose run --rm plex-language-sync store reset plex-language-sync
-docker compose up -d
 ```
 
-`store help` lists every command.
+Run `docker compose up -d` once one of the two has worked. The damaged file stays for 30 days, and `store back` brings it back as it was. `store help` lists every command.
 
 The shared users' Plex tokens are kept in memory only and fetched from plex.tv at each start.
