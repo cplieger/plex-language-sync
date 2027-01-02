@@ -155,12 +155,28 @@ What a restore replaces stays for 30 days, and `store back` returns to it. A bac
 
 ### When the file does not open
 
-A file that does not open stops the start with `store.open.refused`, and the app leaves it as it is. The line names the reason in `error` and what to do in `fix`. With the container stopped, this command reads the file and says what is wrong and what to do:
+A file that does not open stops the start with `store.open.refused`, and the app leaves it as it is. The line names the reason in `error` and what to do in `fix`. To see what is wrong, stop the container and let this command read the file:
 
 ```sh
+docker compose stop plex-language-sync
 docker compose run --rm plex-language-sync store check
 ```
 
-To replace a damaged file with a backup, add `--without-today=plex-language-sync` to `store restore`. `store reset plex-language-sync` puts an empty file in its place, and the app learns the languages again. `store help` lists every command.
+To put the newest backup in the place of a damaged file, take its name from the list and restore it. The last option says that the damaged file cannot be kept:
+
+```sh
+docker compose run --rm plex-language-sync store backups
+docker compose run --rm plex-language-sync store restore NAME --without-today=plex-language-sync
+docker compose up -d
+```
+
+When there is no backup, start with an empty file. The app then learns the languages again, and every choice, every habit and the list of changes is gone:
+
+```sh
+docker compose run --rm plex-language-sync store reset plex-language-sync
+docker compose up -d
+```
+
+`store help` lists every command.
 
 The shared users' Plex tokens are kept in memory only and fetched from plex.tv at each start.
