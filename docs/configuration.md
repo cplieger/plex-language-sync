@@ -149,7 +149,7 @@ To take a backup back:
    docker compose run --rm plex-language-sync store restore NAME
    ```
 
-3. Start the container with `docker compose up -d`.
+3. When it answers `Taken back`, start the container with `docker compose up -d`.
 
 What a restore replaces stays for 30 days, and `store back` returns to it. A backup from another server goes into `backups/` first, owned by the container user.
 
@@ -174,6 +174,6 @@ The option confirms that what only the damaged file has, such as today's choices
 docker compose run --rm plex-language-sync store reset plex-language-sync
 ```
 
-Run `docker compose up -d` once one of the two has worked. The damaged file stays for 30 days, and `store back` brings it back as it was. `store help` lists every command.
+Run `docker compose up -d` once one of the two has worked. The damaged file stays for 30 days. Should you want it again, `store back`, run in the same way with the container stopped, brings it back as it was, still damaged. `store help` lists every command.
 
 The shared users' Plex tokens are kept in memory only and fetched from plex.tv at each start.
