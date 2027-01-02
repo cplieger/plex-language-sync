@@ -13,13 +13,13 @@ groups:
     rules:
       - alert: PlexLanguageSyncDown
         expr: up{job="plex-language-sync"} == 0 or absent(up{job="plex-language-sync"})
-        for: 5m
+        for: 15m
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "plex-language-sync is not being scraped"
           description: >
-            No successful scrape of plex-language-sync for 5m, or no scrape
+            No successful scrape of plex-language-sync for 15m, or no scrape
             target at all. Check that the container runs, METRICS_LISTEN_ADDR
             is set and the scrape job is named plex-language-sync.
       - alert: PlexLanguageSyncDeepScanStalled
@@ -91,9 +91,9 @@ groups:
             container user may not write to the folder.
       - alert: PlexLanguageSyncStoreDamaged
         expr: plex_language_sync_condition{code="store_damaged"} == 1
-        for: 0m
+        for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "plex-language-sync's file in /data is damaged"
           description: >
@@ -105,7 +105,7 @@ groups:
         expr: plex_language_sync_condition{code="store_gone"} == 1
         for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "plex-language-sync's file in /data is gone"
           description: >
@@ -120,7 +120,7 @@ groups:
           unless on (job, instance) plex_language_sync_condition{code="store_gone"} == 1
         for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "plex-language-sync cannot save in /data"
           description: >
@@ -128,9 +128,9 @@ groups:
             failing. The app goes on with what it knew and keeps no new choice.
       - alert: PlexLanguageSyncCacheSaveFailed
         expr: increase(plex_language_sync_cache_save_failures_total[1h]) > 0
-        for: 0m
+        for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "plex-language-sync could not save or read a choice"
           description: >

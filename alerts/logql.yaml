@@ -88,9 +88,9 @@ groups:
           sum by (container) (count_over_time(
             {container="plex-language-sync"} |= `msg=sqlitestore.damage.found` [26h]
           )) > 0
-        for: 0m
+        for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "plex-language-sync's file in /data is damaged"
           description: >
@@ -110,7 +110,7 @@ groups:
           ) by (container) > 0
         for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "plex-language-sync's file in /data is gone"
           description: >
@@ -137,7 +137,7 @@ groups:
           ) by (container) > 0
         for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "plex-language-sync cannot save in /data"
           description: >
@@ -148,9 +148,9 @@ groups:
           sum by (container) (count_over_time(
             {container="plex-language-sync"} |~ `cache (save|read) failed` [1h]
           )) > 0
-        for: 0m
+        for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "plex-language-sync could not save or read a choice"
           description: >
