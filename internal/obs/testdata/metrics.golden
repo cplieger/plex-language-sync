@@ -61,3 +61,4 @@ plex_language_sync_condition{code="store_limit_reached",id="plex-language-sync"}
 plex_language_sync_condition{code="store_log_long",id="plex-language-sync"} 0
 plex_language_sync_condition{code="store_lost",id="plex-language-sync"} 0
 plex_language_sync_condition{code="store_saves_failing",id="plex-language-sync"} 0
+plex_language_sync_condition{code="store_unreadable",id="plex-language-sync"} 0
