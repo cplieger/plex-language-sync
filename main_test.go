@@ -1851,6 +1851,9 @@ func TestAMisspelledSettingTakesItsDefault(t *testing.T) {
 		key, _, _ := strings.Cut(one, "=")
 		starts(t, []string{one}, key)
 	}
+	// With no nightly backup nothing is deleted, whatever the count.
+	wants["BACKUP_KEEP"] = said{"1 or more; BACKUP_HOUR=off makes none", "7"}
+	starts(t, []string{"BACKUP_HOUR=off", "BACKUP_KEEP=" + token}, "BACKUP_KEEP")
 
 	stops := map[string]string{
 		"BACKUP_HOUR": "0 to 23, or off", "BACKUP_KEEP": "1 or more; BACKUP_HOUR=off makes none",
@@ -1865,7 +1868,8 @@ func TestAMisspelledSettingTakesItsDefault(t *testing.T) {
 		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
 			t.Errorf("with %s loadConfig = %v, want exit status 1", one, err)
 		}
-		if _, got, _ := strings.Cut(out, " "); got != line || stdout != "" {
+		stamp, got, _ := strings.Cut(out, " ")
+		if _, err := time.Parse(time.RFC3339, strings.TrimPrefix(stamp, "time=")); err != nil || got != line || stdout != "" {
 			t.Errorf("with %s the log is %q and the output %q, want a time and %q alone", one, out, stdout, line)
 		}
 	}

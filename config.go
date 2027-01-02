@@ -283,7 +283,8 @@ func loadSchedulerInterval() (interval time.Duration, enabled bool) {
 
 // loadNightly reads BACKUP_HOUR and BACKUP_KEEP. Either one stops the start when it
 // is not understood: with the default the next night would delete a backup, of which
-// somebody wanted to keep more, or to make none with off.
+// somebody wanted to keep more, or to make none with off. Without a nightly backup a
+// wrong BACKUP_KEEP deletes nothing, so it takes its default.
 func loadNightly(r *refusals) store.Nightly {
 	n := store.Nightly{Shared: sharedBackups, Hour: 2, Keep: 7}
 	switch raw := strings.TrimSpace(envx.String(envx.K("BACKUP_HOUR"))); strings.ToLower(raw) {
@@ -300,7 +301,12 @@ func loadNightly(r *refusals) store.Nightly {
 	}
 	switch keep, set, err := envx.IntStrict(envx.K("BACKUP_KEEP")); {
 	case err != nil, set && keep < 1:
-		r.misspelled(envx.K("BACKUP_KEEP"), "1 or more; BACKUP_HOUR=off makes none")
+		const want = "1 or more; BACKUP_HOUR=off makes none"
+		if n.Off {
+			takesDefault(envx.K("BACKUP_KEEP"), want, strconv.Itoa(n.Keep))
+			break
+		}
+		r.misspelled(envx.K("BACKUP_KEEP"), want)
 	case set:
 		n.Keep = keep
 	}
