@@ -170,7 +170,7 @@ docker compose run --rm plex-language-sync store restore NAME --without-today=pl
 docker compose up -d
 ```
 
-When there is no backup, start with an empty file. The app then learns the languages again, and every choice, every habit and the list of changes is gone:
+When there is no backup, start with an empty file. The app then learns the languages again, because every choice, every habit and the list of changes starts from nothing:
 
 ```sh
 docker compose run --rm plex-language-sync store reset plex-language-sync
