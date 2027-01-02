@@ -144,7 +144,7 @@ func TestLoadSchedulerInterval(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("DEEP_SCAN_INTERVAL", tt.val)
-			gotInterval, gotEnabled := loadSchedulerInterval(new(refusals))
+			gotInterval, gotEnabled := loadSchedulerInterval()
 			if gotInterval != tt.wantInterval {
 				t.Errorf("loadSchedulerInterval(%q) interval = %v, want %v", tt.val, gotInterval, tt.wantInterval)
 			}
@@ -181,7 +181,7 @@ func TestLoadSubtitleTier(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("SUBTITLE_MATCH_TIER", tt.val)
-			if got := loadSubtitleTier(new(refusals)); got != tt.want {
+			if got := loadSubtitleTier(); got != tt.want {
 				t.Errorf("loadSubtitleTier() with SUBTITLE_MATCH_TIER=%q = %v, want %v", tt.val, got, tt.want)
 			}
 		})
@@ -1805,36 +1805,37 @@ func runConfigChild(t *testing.T, env []string) (stderr, stdout string, err erro
 	return errBuf.String(), outBuf.String(), err
 }
 
-// Every setting that is not understood stops the start, each with a line of its own
-// under any LOG_LEVEL and without its value: a miswired Compose entry such as
-// UPDATE_LEVEL=${PLEX_TOKEN} would otherwise print the token.
-func TestEachMisspelledSettingStopsTheStart(t *testing.T) {
+// A setting that is not understood takes its default, each with a warning of its
+// own under any LOG_LEVEL and without its value: a miswired Compose entry such as
+// UPDATE_LEVEL=${PLEX_TOKEN} would otherwise print the token. BACKUP_KEEP alone
+// stops the start, since its default would delete backups.
+func TestAMisspelledSettingTakesItsDefault(t *testing.T) {
 	const token = "sentinel-misplaced-token"
 	const onOff = "true, 1, yes or on, or false, 0, no or off"
-	wants := map[string]string{
-		"UPDATE_LEVEL": "show or season", "UPDATE_STRATEGY": "all or next",
-		"SUBTITLE_MATCH_TIER": "identical, same-language, other-region, other-script, intelligible or shared-literacy",
-		"DEEP_SCAN_INTERVAL":  "a duration such as 24h, or off",
-		"TRIGGER_ON_PLAY":     onOff, "TRIGGER_ON_SCAN": onOff, "LEARN_LANGUAGE_PROFILES": onOff,
-		"BACKUP_HOUR": "0 to 23, or off", "BACKUP_KEEP": "1 or more; BACKUP_HOUR=off makes none",
+	type said struct{ want, def string }
+	wants := map[string]said{
+		"UPDATE_LEVEL": {"show or season", "show"}, "UPDATE_STRATEGY": {"all or next", "all"},
+		"SUBTITLE_MATCH_TIER": {"identical, same-language, other-region, other-script, intelligible or shared-literacy", "other-region"},
+		"DEEP_SCAN_INTERVAL":  {"a duration such as 24h, or off", "24h0m0s"},
+		"TRIGGER_ON_PLAY":     {onOff, "true"}, "TRIGGER_ON_SCAN": {onOff, "true"}, "LEARN_LANGUAGE_PROFILES": {onOff, "true"},
+		"BACKUP_HOUR": {"0 to 23, or off", "2"},
 	}
 	base := []string{"PLEX_URL=http://plex:32400", "PLEX_TOKEN=x", "LOG_LEVEL=error+1"}
-	line := func(key string) string {
-		return fmt.Sprintf(` level=ERROR msg="a setting has a value the app does not understand" key=%s want=%q`, key, wants[key])
-	}
-	ends := func(t *testing.T, env []string, keys ...string) {
+	starts := func(t *testing.T, env []string, keys ...string) {
 		t.Helper()
 		out, stdout, err := runConfigChild(t, append(slices.Clone(base), env...))
-		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
-			t.Errorf("with %v loadConfig = %v, want exit status 1", env, err)
+		if err != nil {
+			t.Errorf("with %v loadConfig = %v, want it to go on", env, err)
 		}
 		lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 		if len(lines) != len(keys) || strings.Contains(out+stdout, token) {
 			t.Errorf("with %v the log is %q, want %d lines and no value", env, out, len(keys))
 		}
 		for _, key := range keys {
-			if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, line(key)) }) {
-				t.Errorf("the log %q lacks %q", out, line(key))
+			line := fmt.Sprintf(` level=WARN msg="a setting has a value the app does not understand, using its default" key=%s want=%q default=%s`,
+				key, wants[key].want, wants[key].def)
+			if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, line) }) {
+				t.Errorf("the log %q lacks %q", out, line)
 			}
 		}
 	}
@@ -1843,13 +1844,50 @@ func TestEachMisspelledSettingStopsTheStart(t *testing.T) {
 	for _, key := range keys {
 		all = append(all, key+"="+token)
 	}
-	ends(t, all, keys...)
+	starts(t, all, keys...)
 	for _, one := range []string{
 		"UPDATE_LEVEL=seson", "UPDATE_STRATEGY=ALL!", "SUBTITLE_MATCH_TIER=none", "DEEP_SCAN_INTERVAL=-5h", "DEEP_SCAN_INTERVAL=offf",
-		"DEEP_SCAN_INTERVAL=d\u0130sabled", "TRIGGER_ON_PLAY=maybe", "BACKUP_HOUR=24", "BACKUP_HOUR=2:00", "BACKUP_KEEP=0", "BACKUP_KEEP=3O",
+		"DEEP_SCAN_INTERVAL=d\u0130sabled", "TRIGGER_ON_PLAY=maybe", "BACKUP_HOUR=24", "BACKUP_HOUR=2:00",
 	} {
 		key, _, _ := strings.Cut(one, "=")
-		ends(t, []string{one}, key)
+		starts(t, []string{one}, key)
+	}
+
+	for _, keep := range []string{"0", "3O", token} {
+		out, _, err := runConfigChild(t, append(slices.Clone(base), "BACKUP_KEEP="+keep))
+		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 || strings.Contains(out, token) ||
+			!strings.HasSuffix(out, ` level=ERROR msg="a setting has a value the app does not understand" key=BACKUP_KEEP want="1 or more; BACKUP_HOUR=off makes none"`+"\n") {
+			t.Errorf("with BACKUP_KEEP=%s loadConfig = %v with the log %q, want exit status 1 and one line without the value", keep, err, out)
+		}
+	}
+}
+
+// What counts after a misspelled value is what counts when the setting is unset.
+func TestAMisspelledSettingCountsAsUnset(t *testing.T) {
+	keys := []string{"UPDATE_LEVEL", "UPDATE_STRATEGY", "SUBTITLE_MATCH_TIER", "DEEP_SCAN_INTERVAL", "TRIGGER_ON_PLAY", "TRIGGER_ON_SCAN", "LEARN_LANGUAGE_PROFILES", "BACKUP_HOUR"}
+	type counts struct {
+		level, strategy, tier string
+		interval              time.Duration
+		on                    [4]bool
+		hour                  int
+	}
+	read := func(value string) counts {
+		setPlexEnv(t, "http://plex:32400")
+		for _, key := range keys {
+			t.Setenv(key, value)
+		}
+		c := loadConfig()
+		return counts{
+			c.updateLevel, c.updateStrategy, c.subtitleTier.String(), c.schedulerInterval,
+			[4]bool{c.triggerOnPlay, c.triggerOnScan, c.languageProfiles, c.schedulerEnabled},
+			c.nightly.Hour,
+		}
+	}
+	want := counts{"show", "all", "other-region", 24 * time.Hour, [4]bool{true, true, true, true}, 2}
+	for _, value := range []string{"", "what is this"} {
+		if got := read(value); got != want {
+			t.Errorf("with every setting %q: %+v, want %+v", value, got, want)
+		}
 	}
 }
 

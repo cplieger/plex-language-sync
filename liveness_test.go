@@ -203,7 +203,7 @@ func TestLivenessWedgedLoopGoesStaleWithinOneLease(t *testing.T) {
 func TestLivenessScanOffIsNotRegistered(t *testing.T) {
 	t.Setenv("DEEP_SCAN_INTERVAL", "off")
 	var cfg config
-	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval(new(refusals))
+	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval()
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "healthy")
 		live := mustLiveness(t, path, &cfg)

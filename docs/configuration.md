@@ -36,9 +36,11 @@ The port for metrics answers a request that calls it by an IP address or `localh
 
 ## What a wrong value does
 
-A value the app does not understand stops the start, because its default can change more in Plex than you meant. The log has one ERROR line for each such setting, with its name in `key` and what it takes in `want`, so all of them show at the first start. The line never shows the value you set, in case a secret ended up in the wrong setting. Only `LOG_LEVEL` falls back to `info` with a warning, and an entry of `ALLOWED_HOSTS` that cannot match is left out with one.
+When the app does not understand a value, it starts with the default of that setting. The log has one warning for each, with the name of the setting in `key`, what it takes in `want` and what counts now in `default`. The line never shows the value you set, in case a secret ended up in the wrong setting. An entry of `ALLOWED_HOSTS` that cannot match is left out with a warning too.
 
-- `DEEP_SCAN_INTERVAL` takes `off`, `disabled` or a zero duration such as `0s` to turn the deep scan off. A negative duration stops the start.
+`BACKUP_KEEP` is the exception. A wrong value there stops the start, because with the default of 7 the next night would delete backups that you wanted to keep.
+
+- `DEEP_SCAN_INTERVAL` takes `off`, `disabled` or a zero duration such as `0s` to turn the deep scan off. With a negative duration the default counts.
 - `LOG_LEVEL` ignores case, and takes `warning` for `warn` and an offset such as `info+2`.
 - `PLEX_URL` and `PLEX_TOKEN` have no default. When one is missing or blank and its `_FILE` variable is unset, the start stops with an error that names it, whatever `LOG_LEVEL` says.
 - A `PLEX_URL` that is not an `http://` or `https://` address with a host also stops the start. The error names `PLEX_URL` but not the address, and a `LOG_LEVEL` above `error` hides this one.
