@@ -143,7 +143,7 @@ To take a backup back:
    docker compose run --rm plex-language-sync store backups
    ```
 
-2. Restore one by its name from the list. When the list shows a `--from=` beside it, add that too:
+2. Restore one by its name from the list. When the list says to add a `--from=`, add that too:
 
    ```sh
    docker compose run --rm plex-language-sync store restore NAME

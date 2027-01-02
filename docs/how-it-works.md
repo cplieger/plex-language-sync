@@ -26,7 +26,7 @@ Languages are matched by how close they are rather than by exact code, as [Confi
 
 ## New episodes
 
-When Plex adds an episode, or updates one such as after its file was replaced, plex-language-sync sets its tracks for each user in this order of preference:
+When Plex adds an episode or updates one, for example after its file was replaced, plex-language-sync sets its tracks for each user in this order of preference:
 
 1. The choice that user made for the show or its season, when the episode is in that choice's range.
 2. The most recent choice another user made whose range holds the episode.
