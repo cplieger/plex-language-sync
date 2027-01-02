@@ -45,10 +45,11 @@ No label carries a user name, a show or a token, because every label takes its v
 | --- | --- |
 | `store_gone` | The file was deleted or replaced while the app ran, or its folder is no longer there. A disk that answers with errors shows as `store_saves_failing` instead. The app goes on with what it knew and keeps no new choice |
 | `store_lost` | Never, because the app does not start when its data is gone and a backup is still there |
+| `store_unreadable` | Never, because the app does not start when its file does not open. Its log says why |
 | `store_damaged` | The nightly check found damage in the file. It stays until a later check finds none |
 | `store_disk_low` | The disk of `/data` has less than 256 MB left, or less than the file is large |
 | `store_limit_near`, `store_limit_reached` | Never, because the app sets no limit for the file |
-| `store_saves_failing` | The disk has refused every save for two minutes. The app also writes a small file beside its own once an hour, so a full disk shows when nobody has picked other tracks |
+| `store_saves_failing` | The disk has refused every save for two minutes. The app also writes a small file beside its own once an hour, so a full disk shows when nobody has picked other tracks. It is 0 while `store_gone` is 1 |
 | `store_log_long` | The log beside the file is over 64 MB, because the disk is slow |
 | `store_end_unknown` | Nobody knows whether a save reached the disk. The app ends and starts again |
 | `backup_late` | A nightly backup is two hours late |

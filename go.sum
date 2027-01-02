@@ -22,8 +22,8 @@ github.com/cplieger/go/proxyrule v1.0.0-dev.6 h1:WYjFVRRnuV/HUCqwrf921XESCdUYw0z
 github.com/cplieger/go/proxyrule v1.0.0-dev.6/go.mod h1:rcgJsKk+gAduuXZwUAuzQwXDorhfkVJ0XWn1zuNrIT8=
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.41 h1:NQRPAv6jOaIzpiRN37pZV1Tf8XQ02ZWavPMCca3akM4=
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.41/go.mod h1:9bS4okoFa3EUDZ8fCGxfjRmfPEoJLFq8F+o5GcIpY8M=
-github.com/cplieger/go/sqlitestore v1.0.0-dev.69 h1:/t+QpBvhirrY+zmEU0UDrhA7qGBNLrkCT8yJ286Z4RQ=
-github.com/cplieger/go/sqlitestore v1.0.0-dev.69/go.mod h1:RZnHdionrQwUC9B57kXZIotklai6TewOT8zBhanEbv0=
+github.com/cplieger/go/sqlitestore v1.0.0-dev.79 h1:ixBL5kBNCCyfNHYYDG5X8Uy/2b0S4piV3YVZXL1eArI=
+github.com/cplieger/go/sqlitestore v1.0.0-dev.79/go.mod h1:BBNWdA36lJNvc1Y3ve60zn0DI9ESC+M958WaxmO/wGk=
 github.com/cplieger/go/ssrf/v2 v2.0.0-dev.33 h1:Bq0Tw7YtvwyqMHbxMQBCPcMsPeZxovdvgSGfW+CGUtw=
 github.com/cplieger/go/ssrf/v2 v2.0.0-dev.33/go.mod h1:tKLopaD3cSAOY7QCEaxbHKoJpkuROoj83pXAfndnSeA=
 github.com/cplieger/langtag/v3 v3.3.0-dev.16 h1:KzbOOnYkGciuL0NNu1wUbzNmFq4iCIvwGGz8iO3Wr0g=
