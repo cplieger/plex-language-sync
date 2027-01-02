@@ -154,7 +154,7 @@
         "spec": {
           "id": 1,
           "title": "Scrape",
-          "description": "Shows while the PlexLanguageSyncDown alert fires: no scrape of plex-language-sync has succeeded for 5 minutes. Check that the container runs and that METRICS_LISTEN_ADDR is set. The tile counts the selected instance, and the alert raised when the scrape job has no target at all, which carries no instance. Needs the rules from alerts/promql.yaml in a ruler that stores its `ALERTS` series beside the metrics, as Prometheus and Mimir do.",
+          "description": "Shows while the PlexLanguageSyncDown alert fires: no scrape of plex-language-sync has succeeded for 15 minutes. Check that the container runs and that METRICS_LISTEN_ADDR is set. The tile counts the selected instance, and the alert raised when the scrape job has no target at all, which carries no instance. Needs the rules from alerts/promql.yaml in a ruler that stores its `ALERTS` series beside the metrics, as Prometheus and Mimir do.",
           "links": [],
           "data": {
             "kind": "QueryGroup",

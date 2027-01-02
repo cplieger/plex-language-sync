@@ -159,36 +159,36 @@ tests:
       - series: up{job="plex-language-sync",instance="a"}
         values: 1x5 0x20
     alert_rule_test:
-      - eval_time: 10m
+      - eval_time: 20m
         alertname: PlexLanguageSyncDown
         exp_alerts: []
-      - eval_time: 11m
+      - eval_time: 21m
         alertname: PlexLanguageSyncDown
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: plex-language-sync
               instance: a
             exp_annotations:
               summary: "plex-language-sync is not being scraped"
-              description: "No successful scrape of plex-language-sync for 5m, or no scrape target at all. Check that the container runs, METRICS_LISTEN_ADDR is set and the scrape job is named plex-language-sync.\n"
+              description: "No successful scrape of plex-language-sync for 15m, or no scrape target at all. Check that the container runs, METRICS_LISTEN_ADDR is set and the scrape job is named plex-language-sync.\n"
   - interval: 1m
     input_series:
       - series: up{job="other",instance="b"}
         values: 1x20
     alert_rule_test:
-      - eval_time: 4m
+      - eval_time: 14m
         alertname: PlexLanguageSyncDown
         exp_alerts: []
-      - eval_time: 5m
+      - eval_time: 15m
         alertname: PlexLanguageSyncDown
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: plex-language-sync
             exp_annotations:
               summary: "plex-language-sync is not being scraped"
-              description: "No successful scrape of plex-language-sync for 5m, or no scrape target at all. Check that the container runs, METRICS_LISTEN_ADDR is set and the scrape job is named plex-language-sync.\n"
+              description: "No successful scrape of plex-language-sync for 15m, or no scrape target at all. Check that the container runs, METRICS_LISTEN_ADDR is set and the scrape job is named plex-language-sync.\n"
 
   # The WebSocket alert waits 10m and clears on reconnect.
   - interval: 1m
@@ -267,14 +267,14 @@ tests:
       - series: plex_language_sync_condition{job="plex-language-sync",instance="a",code="store_damaged",id="plex-language-sync"}
         values: 0x3 1x6 0x10
     alert_rule_test:
-      - eval_time: 15m
+      - eval_time: 20m
         alertname: PlexLanguageSyncStoreDamaged
         exp_alerts: []
-      - eval_time: 20m
+      - eval_time: 25m
         alertname: PlexLanguageSyncStoreDamaged
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: plex-language-sync
               instance: a
               code: store_damaged
@@ -299,7 +299,7 @@ tests:
         alertname: PlexLanguageSyncStoreGone
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: plex-language-sync
               instance: a
               code: store_gone
@@ -324,7 +324,7 @@ tests:
         alertname: PlexLanguageSyncStoreSavesFailing
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: plex-language-sync
               instance: a
               code: store_saves_failing
@@ -351,7 +351,7 @@ tests:
         alertname: PlexLanguageSyncCacheSaveFailed
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: plex-language-sync
               instance: a
             exp_annotations:
@@ -361,7 +361,7 @@ tests:
         alertname: PlexLanguageSyncStoreSavesFailing
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: plex-language-sync
               instance: a
               code: store_saves_failing
@@ -398,7 +398,7 @@ tests:
         alertname: PlexLanguageSyncCacheSaveFailed
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: plex-language-sync
               instance: a
             exp_annotations:

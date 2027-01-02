@@ -102,16 +102,16 @@ Load [`alerts/promql.yaml`](../alerts/promql.yaml) into your Prometheus-compatib
 
 | Alert | File | Fires when | Severity |
 | --- | --- | --- | --- |
-| `PlexLanguageSyncDown` | `promql.yaml` | the scrape of the `plex-language-sync` job failed, or the job has no target, for 5 minutes | warning |
+| `PlexLanguageSyncDown` | `promql.yaml` | the scrape of the `plex-language-sync` job failed, or the job has no target, for 15 minutes | critical |
 | `PlexLanguageSyncDeepScanStalled` | both | no complete deep scan in two scan intervals plus 2 hours, 50 hours at the default | warning |
 | `PlexLanguageSyncWebSocketDown` | `promql.yaml` | the Plex notification stream has been down for 10 minutes | warning |
 | `PlexLanguageSyncResolutionStalled` | both | no playback is being attributed to any user | warning |
 | `PlexLanguageSyncTokenRefreshStalled` | both | plex.tv has not returned the shared users' tokens in 24 hours | warning |
-| `PlexLanguageSyncCacheSaveFailed` | both | a save to `/data` or a read from it failed in the last hour | warning |
+| `PlexLanguageSyncCacheSaveFailed` | both | a save to `/data` or a read from it failed in the last hour | critical |
 | `PlexLanguageSyncBackupLate` | both | last night's backup is 3 hours late, or in `logql.yaml` it failed 9 times in 3 hours or none was made for 51 hours | warning |
-| `PlexLanguageSyncStoreDamaged` | both | the nightly check found damage in the file in `/data` | warning |
-| `PlexLanguageSyncStoreSavesFailing` | both | the disk of `/data` has taken nothing for 7 minutes, and no choice was lost by it in the last hour | warning |
-| `PlexLanguageSyncStoreGone` | both | the file in `/data` has not been in its place for 5 minutes, such as after its folder was deleted | warning |
+| `PlexLanguageSyncStoreDamaged` | both | the nightly check found damage in the file in `/data` | critical |
+| `PlexLanguageSyncStoreSavesFailing` | both | the disk of `/data` has taken nothing for 7 minutes, and no choice was lost by it in the last hour | critical |
+| `PlexLanguageSyncStoreGone` | both | the file in `/data` has not been in its place for 5 minutes, such as after its folder was deleted | critical |
 | `PlexLanguageSyncErrorLog` | `logql.yaml` | 3 or more ERROR lines in 15 minutes, such as a token Plex rejects or a WebSocket that will not reconnect | warning |
 
 Each rule's description in its file says what to check first when it fires. Notes on each rule:
