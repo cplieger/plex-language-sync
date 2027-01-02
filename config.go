@@ -80,6 +80,12 @@ func (r *refusals) add(msg string, attrs ...any) {
 	slog.Error(msg, attrs...)
 }
 
+// misspelled refuses a setting whose value the app does not understand, where its
+// default could delete something. The line never has the value, as in takesDefault.
+func (r *refusals) misspelled(key envx.Key, want string) {
+	r.add("a setting has a value the app does not understand", "key", key.String(), "want", want)
+}
+
 // takesDefault warns of a setting whose value the app does not understand, and
 // says what counts in its place. The line never has the value, which can be a
 // misplaced secret.
@@ -275,9 +281,9 @@ func loadSchedulerInterval() (interval time.Duration, enabled bool) {
 	return s.Interval, true
 }
 
-// loadNightly reads BACKUP_HOUR and BACKUP_KEEP. A BACKUP_KEEP that is not
-// understood stops the start: with the default the next night would delete the
-// backups somebody wanted to keep.
+// loadNightly reads BACKUP_HOUR and BACKUP_KEEP. Either one stops the start when it
+// is not understood: with the default the next night would delete a backup, of which
+// somebody wanted to keep more, or to make none with off.
 func loadNightly(r *refusals) store.Nightly {
 	n := store.Nightly{Shared: sharedBackups, Hour: 2, Keep: 7}
 	switch raw := strings.TrimSpace(envx.String(envx.K("BACKUP_HOUR"))); strings.ToLower(raw) {
@@ -287,14 +293,14 @@ func loadNightly(r *refusals) store.Nightly {
 	default:
 		hour, err := strconv.Atoi(raw)
 		if err != nil || hour < 0 || hour > 23 {
-			takesDefault(envx.K("BACKUP_HOUR"), "0 to 23, or off", strconv.Itoa(n.Hour))
+			r.misspelled(envx.K("BACKUP_HOUR"), "0 to 23, or off")
 			break
 		}
 		n.Hour = hour
 	}
 	switch keep, set, err := envx.IntStrict(envx.K("BACKUP_KEEP")); {
 	case err != nil, set && keep < 1:
-		r.add("a setting has a value the app does not understand", "key", "BACKUP_KEEP", "want", "1 or more; BACKUP_HOUR=off makes none")
+		r.misspelled(envx.K("BACKUP_KEEP"), "1 or more; BACKUP_HOUR=off makes none")
 	case set:
 		n.Keep = keep
 	}

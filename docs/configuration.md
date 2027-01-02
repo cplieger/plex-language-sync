@@ -36,9 +36,9 @@ The port for metrics answers a request that calls it by an IP address or `localh
 
 ## What a wrong value does
 
-When the app does not understand a value, it starts with the default of that setting. The log has one warning for each, with the name of the setting in `key`, what it takes in `want` and what counts now in `default`. The line never shows the value you set, in case a secret ended up in the wrong setting. An entry of `ALLOWED_HOSTS` that cannot match is left out with a warning too.
+The app starts with the default when it does not understand `UPDATE_LEVEL`, `UPDATE_STRATEGY`, `SUBTITLE_MATCH_TIER`, `DEEP_SCAN_INTERVAL`, `TRIGGER_ON_PLAY`, `TRIGGER_ON_SCAN` or `LEARN_LANGUAGE_PROFILES`. The log has one warning for each, with the name of the setting in `key`, what it takes in `want` and what counts now in `default`. The line never shows the value you set, in case a secret ended up in the wrong setting. An unknown `LOG_LEVEL` counts as `info`, and an entry of `ALLOWED_HOSTS` that cannot match is left out, each with a warning.
 
-`BACKUP_KEEP` is the exception. A wrong value there stops the start, because with the default of 7 the next night would delete backups that you wanted to keep.
+A wrong `BACKUP_HOUR` or `BACKUP_KEEP` stops the start, because with the default the next night could delete a backup that you wanted to keep. So does an address or a token the app cannot use, and a `METRICS_LISTEN_ADDR` it cannot listen on. [Connecting to Plex over https](#connecting-to-plex-over-https) and [Sending through a proxy](#sending-through-a-proxy) say which certificate and which proxy stop it.
 
 - `DEEP_SCAN_INTERVAL` takes `off`, `disabled` or a zero duration such as `0s` to turn the deep scan off. With a negative duration the default counts.
 - `LOG_LEVEL` ignores case, and takes `warning` for `warn` and an offset such as `info+2`.
