@@ -95,7 +95,8 @@ groups:
           summary: "plex-language-sync's file in /data is damaged"
           description: >
             The nightly check found damage in the file with what the app learned.
-            Bring back a backup with `store restore`, and look at the disk. The
+            Bring back a backup with `store restore NAME
+            --without-today=plex-language-sync`, and look at the disk. The
             damaged file makes no new backup.
       # The app repeats the line of this alert and of the next one every ten
       # minutes while it holds. A start begins anew.
