@@ -24,8 +24,8 @@ github.com/cplieger/go/scheduler/v3 v3.0.0-dev.39 h1:0TmDN84Ku1JpktUdsOw3oUg13Wb
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.39/go.mod h1:BhtakWVZPp4cJuPnPvbrUQSyURY9EoeqJ185uafZOc4=
 github.com/cplieger/go/sqlitestore v1.0.0-dev.69 h1:/t+QpBvhirrY+zmEU0UDrhA7qGBNLrkCT8yJ286Z4RQ=
 github.com/cplieger/go/sqlitestore v1.0.0-dev.69/go.mod h1:RZnHdionrQwUC9B57kXZIotklai6TewOT8zBhanEbv0=
-github.com/cplieger/go/ssrf/v2 v2.0.0-dev.32 h1:rSLUq0De/07ooYkgxGWGo7y4Wg0GdrQKjyeRXq5nM7g=
-github.com/cplieger/go/ssrf/v2 v2.0.0-dev.32/go.mod h1:Gx+S3HVtssHWoBZVCb9sq6pR1LDOVFSPjTIL/L5vZoc=
+github.com/cplieger/go/ssrf/v2 v2.0.0-dev.33 h1:Bq0Tw7YtvwyqMHbxMQBCPcMsPeZxovdvgSGfW+CGUtw=
+github.com/cplieger/go/ssrf/v2 v2.0.0-dev.33/go.mod h1:tKLopaD3cSAOY7QCEaxbHKoJpkuROoj83pXAfndnSeA=
 github.com/cplieger/langtag/v3 v3.3.0-dev.16 h1:KzbOOnYkGciuL0NNu1wUbzNmFq4iCIvwGGz8iO3Wr0g=
 github.com/cplieger/langtag/v3 v3.3.0-dev.16/go.mod h1:nGML5FFIGDLV9BbP2gIyW/pLHFzRxgxk2luuGnbvxzk=
 github.com/cplieger/plexapi/v4 v4.0.0-dev.73 h1:oa81FcGEQUR7B/rEtGH3T7XMlwWnnFgm0wbNQRfohi0=
