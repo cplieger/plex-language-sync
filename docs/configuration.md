@@ -143,24 +143,37 @@ To take a backup back:
    docker compose run --rm plex-language-sync store backups
    ```
 
-2. Restore one by its name from the list:
+2. Restore one by its name from the list. When the list says to add a `--from=`, add that too:
 
    ```sh
    docker compose run --rm plex-language-sync store restore NAME
    ```
 
-3. Start the container with `docker compose up -d`.
+3. When it answers `Taken back`, start the container with `docker compose up -d`.
 
 What a restore replaces stays for 30 days, and `store back` returns to it. A backup from another server goes into `backups/` first, owned by the container user.
 
 ### When the file does not open
 
-A file that does not open stops the start with `store.open.refused`, and the app leaves it as it is. The line names the reason in `error` and what to do in `fix`. With the container stopped, this command reads the file and says what is wrong and what to do:
+A file that does not open stops the start with `store.open.refused`, and the app leaves it as it is. The line names the reason in `error` and what to do in `fix`. To see what is wrong, stop the container and let this command read the file:
 
 ```sh
+docker compose stop plex-language-sync
 docker compose run --rm plex-language-sync store check
 ```
 
-To replace a damaged file with a backup, add `--without-today=plex-language-sync` to `store restore`. `store reset plex-language-sync` puts an empty file in its place, and the app learns the languages again. `store help` lists every command.
+When it says that the file is damaged, take a backup back with the steps under [Backups](#backups), and add one option to the restore:
+
+```sh
+docker compose run --rm plex-language-sync store restore NAME --without-today=plex-language-sync
+```
+
+The option confirms that what only the damaged file has, such as today's choices, does not come along. When no backup can be used, begin with an empty file instead. The app then learns the languages again:
+
+```sh
+docker compose run --rm plex-language-sync store reset plex-language-sync
+```
+
+Run `docker compose up -d` once one of the two has worked. The damaged file stays for 30 days. Should you want it again, `store back`, run in the same way with the container stopped, brings it back as it was, still damaged. `store help` lists every command.
 
 The shared users' Plex tokens are kept in memory only and fetched from plex.tv at each start.
