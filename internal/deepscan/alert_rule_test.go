@@ -19,7 +19,7 @@ import (
 func passLog(t *testing.T, plx plexReader) []string {
 	t.Helper()
 	var buf bytes.Buffer
-	h, _ := slogx.NewHandler(slogx.Options{Output: &buf, Level: slog.LevelInfo})
+	h, _, _ := slogx.NewHandler(slogx.Options{Output: &buf, Format: slogx.Text, Level: slog.LevelInfo})
 	capture.SwapDefault(t, slog.New(h))
 	sched := New(Config{Enable: true}, &Deps{
 		Plex: plx, Seeded: new(recent.Keys), Stamp: testStamp(t),

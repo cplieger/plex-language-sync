@@ -95,7 +95,8 @@ func takesDefault(key envx.Key, want, def string) {
 }
 
 func setupLog() *slog.LevelVar {
-	return slogx.Setup(slogx.Options{Level: slog.LevelInfo, Cause: httpclient.CauseWord})
+	level, _ := slogx.Setup(slogx.Options{Level: slog.LevelInfo, Format: slogx.Text, Cause: httpclient.CauseWord})
+	return level
 }
 
 // loadConfig reads environment variables into a config value, applying the

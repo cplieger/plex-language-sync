@@ -281,7 +281,7 @@ tests:
               id: plex-language-sync
             exp_annotations:
               summary: "plex-language-sync's file in /data is damaged"
-              description: "The nightly check found damage in the file with what the app learned. Bring back a backup with `store restore`, and look at the disk. The damaged file makes no new backup.\n"
+              description: "The nightly check found damage in the file with what the app learned. Bring back a backup with `store restore NAME --without-today=plex-language-sync`, and look at the disk. The damaged file makes no new backup.\n"
       - eval_time: 1h
         alertname: PlexLanguageSyncStoreDamaged
         exp_alerts: []

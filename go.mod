@@ -4,11 +4,11 @@ go 1.27.5
 
 require (
 	github.com/coder/websocket v1.8.17
-	github.com/cplieger/go/apptest v1.0.0-dev.37
-	github.com/cplieger/go/core v1.0.0-dev.26
+	github.com/cplieger/go/apptest v1.0.0-dev.38
+	github.com/cplieger/go/core v1.0.0-dev.28
 	github.com/cplieger/go/health/v2 v2.1.0-dev.32
 	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.56
-	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.102
+	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.103
 	github.com/cplieger/go/measure/v3 v3.0.0-dev.9
 	github.com/cplieger/go/ownersock v1.1.0-dev.25
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.39

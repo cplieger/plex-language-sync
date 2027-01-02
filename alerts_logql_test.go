@@ -125,7 +125,7 @@ func TestCacheSaveFailedRuleMatchesEveryFailedSave(t *testing.T) {
 func renderLines(t *testing.T, run func()) []string {
 	t.Helper()
 	var buf bytes.Buffer
-	h, _ := slogx.NewHandler(slogx.Options{Output: &buf, Level: slog.LevelInfo})
+	h, _, _ := slogx.NewHandler(slogx.Options{Output: &buf, Format: slogx.Text, Level: slog.LevelInfo})
 	capture.SwapDefault(t, slog.New(h))
 	run()
 	return strings.Split(strings.TrimSpace(buf.String()), "\n")
