@@ -80,11 +80,18 @@ func (r *refusals) add(msg string, attrs ...any) {
 	slog.Error(msg, attrs...)
 }
 
-// misspelled refuses a setting whose value the app does not understand. Its default
-// can be wider than what was meant, and it decides what changes in Plex or which
-// backups stay. The line never has the value, which can be a misplaced secret.
+// misspelled refuses a setting whose value the app does not understand, where its
+// default could delete something. The line never has the value, as in takesDefault.
 func (r *refusals) misspelled(key envx.Key, want string) {
 	r.add("a setting has a value the app does not understand", "key", key.String(), "want", want)
+}
+
+// takesDefault warns of a setting whose value the app does not understand, and
+// says what counts in its place. The line never has the value, which can be a
+// misplaced secret.
+func takesDefault(key envx.Key, want, def string) {
+	slog.Warn("a setting has a value the app does not understand, using its default",
+		"key", key.String(), "want", want, "default", def)
 }
 
 func setupLog() *slog.LevelVar {
@@ -92,11 +99,12 @@ func setupLog() *slog.LevelVar {
 }
 
 // loadConfig reads environment variables into a config value, applying the
-// defaults. It ends the process via os.Exit(1), after an ERROR for each, when
-// settings are missing, unreadable or not understood. LOG_LEVEL alone falls back.
+// defaults, which also take the place of a value the app does not understand. It
+// ends the process via os.Exit(1), after an ERROR for each, when a setting it
+// needs is missing or unreadable, or when the default could delete backups.
 func loadConfig() config {
 	// The handler goes in before the first envx read, so a malformed value is told
-	// through it. LOG_LEVEL applies last, so no threshold hides a refusal.
+	// through it. LOG_LEVEL applies last, so no threshold hides a refusal or a default.
 	levelVar := setupLog()
 	var r refusals
 	cfg := config{
@@ -104,16 +112,16 @@ func loadConfig() config {
 		plexToken:        requireEnv(&r, envx.K("PLEX_TOKEN")),
 		proxy:            loadProxy(&r),
 		allowedHosts:     httpserver.SplitHostSetting(os.Getenv("ALLOWED_HOSTS")),
-		updateLevel:      oneOf(&r, envx.K("UPDATE_LEVEL"), defaultUpdateLevel, tracksync.LevelSeason),
-		updateStrategy:   oneOf(&r, envx.K("UPDATE_STRATEGY"), defaultUpdateStrategy, tracksync.StrategyNext),
-		triggerOnPlay:    onOff(&r, envx.K("TRIGGER_ON_PLAY")),
-		triggerOnScan:    onOff(&r, envx.K("TRIGGER_ON_SCAN")),
-		languageProfiles: onOff(&r, envx.K("LEARN_LANGUAGE_PROFILES")),
+		updateLevel:      oneOf(envx.K("UPDATE_LEVEL"), defaultUpdateLevel, tracksync.LevelSeason),
+		updateStrategy:   oneOf(envx.K("UPDATE_STRATEGY"), defaultUpdateStrategy, tracksync.StrategyNext),
+		triggerOnPlay:    onOff(envx.K("TRIGGER_ON_PLAY")),
+		triggerOnScan:    onOff(envx.K("TRIGGER_ON_SCAN")),
+		languageProfiles: onOff(envx.K("LEARN_LANGUAGE_PROFILES")),
 		caCertPath:       envx.String(envx.K("PLEX_CA_CERT_PATH")),
-		subtitleTier:     loadSubtitleTier(&r),
+		subtitleTier:     loadSubtitleTier(),
 		nightly:          loadNightly(&r),
 	}
-	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval(&r)
+	cfg.schedulerInterval, cfg.schedulerEnabled = loadSchedulerInterval()
 	cfg.metricsListenAddr = loadMetricsListenAddr()
 
 	if v := os.Getenv("IGNORE_LABELS"); v != "" {
@@ -139,35 +147,37 @@ func loadConfig() config {
 }
 
 // oneOf reads a setting with two values, the first of them its default.
-func oneOf(r *refusals, key envx.Key, first, second string) string {
+func oneOf(key envx.Key, first, second string) string {
 	switch v := envx.String(key); v {
 	case "":
 		return first
 	case first, second:
 		return v
 	}
-	r.misspelled(key, first+" or "+second)
+	takesDefault(key, first+" or "+second, first)
 	return first
 }
 
 // onOff reads a switch that is on when it is not set.
-func onOff(r *refusals, key envx.Key) bool {
+func onOff(key envx.Key) bool {
 	v, set, err := envx.BoolStrict(key)
 	if err != nil {
-		r.misspelled(key, "true, 1, yes or on, or false, 0, no or off")
+		takesDefault(key, "true, 1, yes or on, or false, 0, no or off", "true")
+		return true
 	}
 	return v || !set
 }
 
 // loadSubtitleTier parses SUBTITLE_MATCH_TIER.
-func loadSubtitleTier(r *refusals) langtag.Tier {
+func loadSubtitleTier() langtag.Tier {
 	raw := envx.String(envx.K("SUBTITLE_MATCH_TIER"))
 	if raw == "" {
 		return defaultSubtitleTier
 	}
 	tier, ok := langtag.ParseTier(raw)
 	if !ok {
-		r.misspelled(envx.K("SUBTITLE_MATCH_TIER"), "identical, same-language, other-region, other-script, intelligible or shared-literacy")
+		takesDefault(envx.K("SUBTITLE_MATCH_TIER"),
+			"identical, same-language, other-region, other-script, intelligible or shared-literacy", defaultSubtitleTier.String())
 		return defaultSubtitleTier
 	}
 	return tier
@@ -257,7 +267,7 @@ func splitTrim(s string) []string {
 
 // loadSchedulerInterval reads DEEP_SCAN_INTERVAL through scheduler.ParseInterval,
 // which owns its values; any mode but ModeBuiltin turns the deep scan off.
-func loadSchedulerInterval(r *refusals) (interval time.Duration, enabled bool) {
+func loadSchedulerInterval() (interval time.Duration, enabled bool) {
 	raw := os.Getenv("DEEP_SCAN_INTERVAL")
 	s := scheduler.ParseInterval(raw, defaultSchedulerInterval, scheduler.WithIntervalLogger(slog.New(slog.DiscardHandler)))
 	if s.Mode != scheduler.ModeBuiltin {
@@ -266,12 +276,15 @@ func loadSchedulerInterval(r *refusals) (interval time.Duration, enabled bool) {
 	// ParseInterval answers what it cannot use with the default.
 	raw = strings.TrimSpace(raw)
 	if d, err := time.ParseDuration(raw); raw != "" && (err != nil || d <= 0) {
-		r.misspelled(envx.K("DEEP_SCAN_INTERVAL"), "a duration such as 24h, or off")
+		takesDefault(envx.K("DEEP_SCAN_INTERVAL"), "a duration such as 24h, or off", s.Interval.String())
 	}
 	return s.Interval, true
 }
 
-// loadNightly reads BACKUP_HOUR and BACKUP_KEEP.
+// loadNightly reads BACKUP_HOUR and BACKUP_KEEP. Either one stops the start when it
+// is not understood: with the default the next night would delete a backup, of which
+// somebody wanted to keep more, or to make none with off. Without a nightly backup a
+// wrong BACKUP_KEEP deletes nothing, so it takes its default.
 func loadNightly(r *refusals) store.Nightly {
 	n := store.Nightly{Shared: sharedBackups, Hour: 2, Keep: 7}
 	switch raw := strings.TrimSpace(envx.String(envx.K("BACKUP_HOUR"))); strings.ToLower(raw) {
@@ -288,7 +301,12 @@ func loadNightly(r *refusals) store.Nightly {
 	}
 	switch keep, set, err := envx.IntStrict(envx.K("BACKUP_KEEP")); {
 	case err != nil, set && keep < 1:
-		r.misspelled(envx.K("BACKUP_KEEP"), "1 or more; BACKUP_HOUR=off makes none")
+		const want = "1 or more; BACKUP_HOUR=off makes none"
+		if n.Off {
+			takesDefault(envx.K("BACKUP_KEEP"), want, strconv.Itoa(n.Keep))
+			break
+		}
+		r.misspelled(envx.K("BACKUP_KEEP"), want)
 	case set:
 		n.Keep = keep
 	}
