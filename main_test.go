@@ -1860,13 +1860,13 @@ func TestAMisspelledSettingTakesItsDefault(t *testing.T) {
 		"BACKUP_KEEP=0", "BACKUP_KEEP=3O", "BACKUP_KEEP=" + token,
 	} {
 		key, _, _ := strings.Cut(one, "=")
-		line := fmt.Sprintf(` level=ERROR msg="a setting has a value the app does not understand" key=%s want=%q`+"\n", key, stops[key])
+		line := fmt.Sprintf(`level=ERROR msg="a setting has a value the app does not understand" key=%s want=%q`+"\n", key, stops[key])
 		out, stdout, err := runConfigChild(t, append(slices.Clone(base), one))
 		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
 			t.Errorf("with %s loadConfig = %v, want exit status 1", one, err)
 		}
-		if strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, line) || strings.Contains(out+stdout, token) {
-			t.Errorf("with %s the log is %q, want the one line %q and no value", one, out, line)
+		if _, got, _ := strings.Cut(out, " "); got != line || stdout != "" {
+			t.Errorf("with %s the log is %q and the output %q, want a time and %q alone", one, out, stdout, line)
 		}
 	}
 }
@@ -1881,6 +1881,8 @@ func TestAMisspelledSettingCountsAsUnset(t *testing.T) {
 	}
 	read := func(value string) counts {
 		setPlexEnv(t, "http://plex:32400")
+		unsetEnv(t, "BACKUP_HOUR")
+		unsetEnv(t, "BACKUP_KEEP")
 		for _, key := range keys {
 			t.Setenv(key, value)
 		}
